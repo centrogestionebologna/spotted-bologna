@@ -5827,7 +5827,7 @@ details summary {
   display: flex;
   align-items: center;
   gap: 7px;
-  max-width: min(300px, 48vw);
+  max-width: 100%;
   padding: 7px 14px 7px 10px;
   border: 1px solid rgba(255, 255, 255, 0.55);
   border-radius: 999px 999px 999px 8px;
@@ -5855,11 +5855,11 @@ details summary {
   line-height: 1;
 }
 
+/* Il testo si legge tutto: la foglia cresce in altezza. */
 .river-foglia-testo {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .river-vuoto {
@@ -6025,7 +6025,6 @@ details summary {
   }
 
   .river-foglia-corpo {
-    max-width: min(220px, 48vw);
     padding: 6px 12px 6px 9px;
     font-size: 12px;
   }
@@ -6229,10 +6228,9 @@ details summary {
 }
 
 .river-sasso-testo {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 @keyframes river-affondo {

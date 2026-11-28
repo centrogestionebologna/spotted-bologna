@@ -768,6 +768,14 @@ function RiverChat({ user, isAdmin = false }) {
               className="river-foglia"
               style={{
                 left: `${stile.corsia}%`,
+                /*
+                 * La foglia non esce mai dalla corrente: la sua
+                 * larghezza tiene conto della corsia, così il testo
+                 * si legge tutto senza finire tagliato sul bordo.
+                 */
+                maxWidth: `min(340px, 66vw, ${
+                  Math.min(stile.corsia, 100 - stile.corsia) * 2
+                }%)`,
                 "--river-salto": `${stile.salto}px`,
                 animationDelay: `-${secondi}s`
               }}
