@@ -5569,7 +5569,7 @@ details summary {
       rgba(244, 197, 66, 0.08),
       transparent 40%
     ),
-    #0a161c;
+    #0b232d;
 }
 
 .river-head {
@@ -5623,26 +5623,36 @@ details summary {
   height: 420px;
   transition: height 220ms ease;
   overflow: hidden;
-  border: 1px solid rgba(103, 232, 249, 0.18);
+  border: 1px solid rgba(207, 250, 254, 0.45);
   border-radius: 18px;
+
+  /*
+   * Acqua chiara da un capo all'altro: nessun angolo nero, nessuna
+   * foce buia. Il tratto lontano è quasi bianco, la corrente resta
+   * turchese fino in fondo.
+   */
   background:
     radial-gradient(
-      120% 55% at 50% -8%,
-      rgba(103, 232, 249, 0.18),
-      transparent 62%
+      120% 58% at 50% -8%,
+      rgba(236, 254, 255, 0.7),
+      transparent 64%
     ),
     radial-gradient(
-      90% 50% at 50% 112%,
-      rgba(244, 197, 66, 0.1),
-      transparent 72%
+      92% 52% at 50% 112%,
+      rgba(255, 244, 203, 0.34),
+      transparent 74%
     ),
     linear-gradient(
       180deg,
-      #0a2e3a 0%,
-      #0b3a48 32%,
-      #072530 64%,
-      #03151c 100%
+      #3cbbd2 0%,
+      #269fba 30%,
+      #1a87a3 62%,
+      #14748f 100%
     );
+
+  box-shadow:
+    0 18px 44px rgba(6, 72, 90, 0.35),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   isolation: isolate;
 }
 
@@ -5655,10 +5665,10 @@ details summary {
   background:
     linear-gradient(
       90deg,
-      rgba(165, 243, 252, 0.14),
+      rgba(240, 253, 255, 0.3),
       transparent 10%,
       transparent 90%,
-      rgba(165, 243, 252, 0.14)
+      rgba(240, 253, 255, 0.3)
     );
 
   pointer-events: none;
@@ -5669,9 +5679,9 @@ details summary {
   inset: 0;
   background:
     radial-gradient(
-      70% 44% at 50% 0%,
-      rgba(165, 243, 252, 0.24),
-      transparent 72%
+      72% 46% at 50% 0%,
+      rgba(238, 254, 255, 0.55),
+      transparent 74%
     );
 }
 
@@ -5707,8 +5717,8 @@ details summary {
 
 /*
  * L'acqua: la corrente scende dall'alto verso il basso, dal tratto
- * lontano e luminoso fino alla foce scura in basso. Tre nastri di
- * luce verticali scorrono a velocità diverse.
+ * lontano e luminoso fino alla foce, che resta chiara. I veli sono
+ * tutti di luce, mai di ombra: il fiume non ha zone scure.
  */
 .river-acqua {
   position: absolute;
@@ -5717,9 +5727,9 @@ details summary {
   background:
     linear-gradient(
       180deg,
-      rgba(10, 51, 64, 0) 0%,
-      rgba(6, 32, 41, 0.4) 52%,
-      rgba(3, 19, 26, 0.82) 100%
+      rgba(240, 254, 255, 0.16) 0%,
+      rgba(46, 172, 196, 0.1) 52%,
+      rgba(24, 132, 160, 0.18) 100%
     );
 }
 
@@ -5755,38 +5765,57 @@ details summary {
     repeating-linear-gradient(
       174deg,
       transparent 0 12px,
-      rgba(165, 243, 252, 0.24) 12px 14px,
+      rgba(255, 255, 255, 0.6) 12px 14px,
       transparent 14px 30px
     );
   filter: blur(1.4px);
   mix-blend-mode: screen;
-  opacity: 0.42;
+  opacity: 0.5;
   animation: river-scorrere 11s linear infinite;
 }
 
 .river-onda-a {
-  opacity: 0.42;
+  opacity: 0.5;
   animation-duration: 9s;
 }
 
 .river-onda-b {
-  opacity: 0.26;
+  opacity: 0.34;
   animation-duration: 15s;
   background:
     repeating-linear-gradient(
       184deg,
       transparent 0 16px,
-      rgba(244, 197, 66, 0.28) 16px 17px,
+      rgba(255, 246, 214, 0.62) 16px 17px,
       transparent 17px 34px
     );
 }
 
 .river-onda-c {
-  opacity: 0.16;
+  opacity: 0.24;
   animation-duration: 21s;
 }
 
-/* Foschia sulla foce, in basso: le foglie ci entrano piano. */
+/*
+ * Il nastro della piena: resta invisibile finché il fiume è calmo,
+ * poi si accende e si muove molto più delle altre onde.
+ */
+.river-onda-piena {
+  opacity: 0;
+  background:
+    repeating-linear-gradient(
+      168deg,
+      transparent 0 18px,
+      rgba(255, 255, 255, 0.78) 18px 21px,
+      transparent 21px 40px
+    );
+  filter: blur(1px);
+}
+
+/*
+ * Foschia sulla foce, in basso: non è fumo scuro, è vapore chiaro.
+ * Le foglie ci entrano piano e si sciolgono nel bianco.
+ */
 .river-brume {
   position: absolute;
   top: 62%;
@@ -5798,9 +5827,9 @@ details summary {
   background:
     linear-gradient(
       0deg,
-      rgba(4, 17, 23, 0.9),
-      rgba(5, 23, 30, 0.45) 46%,
-      rgba(6, 26, 34, 0.12) 78%,
+      rgba(232, 252, 255, 0.42),
+      rgba(214, 248, 255, 0.2) 46%,
+      rgba(204, 245, 255, 0.06) 78%,
       transparent
     );
 
@@ -5829,21 +5858,21 @@ details summary {
   gap: 7px;
   max-width: 100%;
   padding: 7px 14px 7px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.9);
   border-radius: 999px 999px 999px 8px;
   background:
     linear-gradient(
       135deg,
-      rgba(240, 253, 255, 0.97),
-      rgba(186, 244, 252, 0.9)
+      rgba(255, 255, 255, 0.98),
+      rgba(215, 250, 255, 0.96)
     );
-  color: #062a33;
+  color: #052733;
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.35;
   box-shadow:
-    0 8px 20px rgba(0, 0, 0, 0.4),
-    0 0 24px rgba(103, 232, 249, 0.22);
+    0 6px 16px rgba(5, 60, 76, 0.32),
+    0 0 22px rgba(255, 255, 255, 0.4);
   transform: rotate(var(--river-rot, 0deg));
   animation: river-dondolare 4.2s ease-in-out infinite;
   overflow-wrap: anywhere;
@@ -5869,7 +5898,7 @@ details summary {
   z-index: 5;
   margin: 0;
   padding: 0 16px;
-  color: rgba(203, 213, 225, 0.72);
+  color: rgba(5, 58, 74, 0.78);
   font-size: 13px;
   line-height: 1.6;
   text-align: center;
@@ -5989,6 +6018,38 @@ details summary {
   }
 }
 
+/* Ondate larghe, con spinta laterale: la piena che sbatte. */
+@keyframes river-frangersi {
+  0%,
+  100% {
+    transform: translate3d(-1.4%, -2%, 0) skewX(1.2deg) scaleY(1);
+  }
+
+  30% {
+    transform: translate3d(1.3%, 1.6%, 0) skewX(-1.8deg) scaleY(1.07);
+  }
+
+  55% {
+    transform: translate3d(1.9%, -1.2%, 0) skewX(2deg) scaleY(0.96);
+  }
+
+  80% {
+    transform: translate3d(-1.1%, 2.2%, 0) skewX(-1.2deg) scaleY(1.05);
+  }
+}
+
+/* Sciabordio: le onde normali ondeggiano di lato, non solo in giù. */
+@keyframes river-sciabordio {
+  0%,
+  100% {
+    transform: translate3d(-1.5%, -3%, 0) skewY(0.6deg);
+  }
+
+  50% {
+    transform: translate3d(1.5%, 3%, 0) skewY(-0.8deg);
+  }
+}
+
 @keyframes river-lucciola {
   0%,
   100% {
@@ -6081,6 +6142,13 @@ details summary {
   .river-vuoto {
     animation: none;
   }
+
+  .river-scena.is-piena .river-onda-a,
+  .river-scena.is-piena .river-onda-b,
+  .river-scena.is-piena .river-onda-c,
+  .river-scena.is-piena .river-onda-piena {
+    animation: none;
+  }
 }
 
 /* ---------------------------------------------------------------
@@ -6145,26 +6213,43 @@ details summary {
   background:
     linear-gradient(
       180deg,
-      rgba(165, 243, 252, 0.18) 0%,
-      rgba(12, 74, 92, 0.92) 38%,
-      #061e28 100%
+      rgba(244, 254, 255, 0.3) 0%,
+      rgba(64, 190, 212, 0.24) 38%,
+      rgba(38, 168, 196, 0.3) 100%
     );
 }
 
+/* Piena: le onde raddoppiano di presenza e si muovono di traverso. */
 .river-scena.is-piena .river-onda-a {
-  animation-duration: 5.5s;
+  opacity: 0.66;
+  animation-duration: 5.2s;
 }
 
 .river-scena.is-piena .river-onda-b {
-  animation-duration: 9s;
+  opacity: 0.52;
+  animation: river-sciabordio 4.4s ease-in-out infinite;
 }
 
 .river-scena.is-piena .river-onda-c {
-  animation-duration: 13s;
+  opacity: 0.4;
+  animation: river-sciabordio 6.6s ease-in-out infinite reverse;
+}
+
+.river-scena.is-piena .river-onda-piena {
+  opacity: 0.82;
+  animation: river-frangersi 2.6s ease-in-out infinite;
 }
 
 .river-scena.is-piena .river-brume {
   top: 54%;
+  background:
+    linear-gradient(
+      0deg,
+      rgba(226, 250, 255, 0.55),
+      rgba(214, 248, 255, 0.3) 46%,
+      rgba(206, 246, 255, 0.1) 78%,
+      transparent
+    );
 }
 
 /* In piena l'acqua in testa si illumina e respira. */
@@ -6181,9 +6266,9 @@ details summary {
       transparent 46%
     );
 
-  opacity: 0.8;
+  opacity: 0.9;
   pointer-events: none;
-  animation: river-respiro 3s ease-in-out infinite;
+  animation: river-respiro 2.2s ease-in-out infinite;
 }
 
 /* I sassi: foglie rifiutate che affondano subito. */
@@ -6610,8 +6695,8 @@ details summary {
   letter-spacing: 0.01em;
   white-space: nowrap;
   box-shadow:
-    0 6px 16px rgba(0, 0, 0, 0.35),
-    0 0 18px rgba(251, 191, 36, 0.25);
+    0 6px 16px rgba(6, 66, 82, 0.28),
+    0 0 20px rgba(255, 231, 170, 0.5);
   transform-origin: 50% 100%;
   animation: river-barca 4.6s ease-in-out infinite;
 }
@@ -6639,7 +6724,7 @@ details summary {
 }
 
 .river-rada-altre {
-  color: #fcd34d;
+  color: #4a2b05;
   font-size: 10.5px;
   font-weight: 700;
   opacity: 0.85;

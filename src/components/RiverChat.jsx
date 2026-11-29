@@ -1012,6 +1012,8 @@ function RiverChat({ user, isAdmin = false }) {
           <span className="river-onda river-onda-a" />
           <span className="river-onda river-onda-b" />
           <span className="river-onda river-onda-c" />
+          {/* Si accende solo in piena: le ondate che sbattono. */}
+          <span className="river-onda river-onda-piena" />
         </div>
 
         <div className="river-brume" aria-hidden="true" />
