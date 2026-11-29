@@ -127,6 +127,78 @@ const stileFoglia = (id) => {
   };
 };
 
+/*
+ * Appuntamenti: "ci vediamo alle 18:30". Il calendario mette in
+ * acqua una barchetta che resta ormeggiata nella rada finché non
+ * arriva l'ora scelta, poi salpa e sparisce.
+ */
+const BARCHETTE_IN_RADA = 3;
+const PARTENZA_BARCHETTA = 2600;
+
+const dueCifre = (numero) => String(numero).padStart(2, "0");
+
+const valorePerInput = (ms) => {
+  const quando = new Date(ms);
+
+  return `${quando.getFullYear()}-${dueCifre(
+    quando.getMonth() + 1
+  )}-${dueCifre(quando.getDate())}T${dueCifre(
+    quando.getHours()
+  )}:${dueCifre(quando.getMinutes())}`;
+};
+
+/* Di default un'ora avanti, sullo scatto del quarto d'ora. */
+const prossimoAppuntamento = () => {
+  const quando = new Date(Date.now() + 60 * 60 * 1000);
+
+  quando.setSeconds(0, 0);
+  quando.setMinutes(Math.ceil(quando.getMinutes() / 15) * 15);
+
+  return valorePerInput(quando.getTime());
+};
+
+const etichettaAppuntamento = (ms) => {
+  const quando = new Date(ms);
+
+  if (Number.isNaN(quando.getTime())) {
+    return "";
+  }
+
+  const ora = `${dueCifre(quando.getHours())}:${dueCifre(
+    quando.getMinutes()
+  )}`;
+  const oggi = new Date();
+  const inizioOggi = new Date(
+    oggi.getFullYear(),
+    oggi.getMonth(),
+    oggi.getDate()
+  ).getTime();
+  const inizioGiorno = new Date(
+    quando.getFullYear(),
+    quando.getMonth(),
+    quando.getDate()
+  ).getTime();
+  const giorni = Math.round((inizioGiorno - inizioOggi) / 86400000);
+
+  if (giorni === 0) {
+    return `oggi ${ora}`;
+  }
+
+  if (giorni === 1) {
+    return `domani ${ora}`;
+  }
+
+  if (giorni === -1) {
+    return `ieri ${ora}`;
+  }
+
+  return `${quando.toLocaleDateString("it-IT", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short"
+  })} ${ora}`;
+};
+
 const etaMessaggio = (messaggio, adesso) => {
   const istante = Number(messaggio.createdAtMs);
 
@@ -153,17 +225,23 @@ function RiverChat({ user, isAdmin = false }) {
   const [errore, setErrore] = useState("");
   const [avviso, setAvviso] = useState("");
   const [sassi, setSassi] = useState([]);
+  const [barchette, setBarchette] = useState([]);
   const [suono, setSuono] = useState(false);
   const [memoria, setMemoria] = useState(leggiMemoriaSalvata);
   const [memoriaAperta, setMemoriaAperta] = useState(false);
   const [inviate, setInviate] = useState({});
   const [scrivendo, setScrivendo] = useState(false);
+  const [appuntamentoAperto, setAppuntamentoAperto] = useState(false);
+  const [appuntamentoQuando, setAppuntamentoQuando] = useState(
+    prossimoAppuntamento
+  );
 
   const clientIdRef = useRef(creaClientId());
   const pulizieRef = useRef(new Set());
   const visteRef = useRef(new Map());
   const inputRef = useRef(null);
   const audioRef = useRef(null);
+  const appuntamentoRef = useRef(null);
 
   /* La corrente arriva in tempo reale: leggo solo l'ultimo tratto. */
   useEffect(() => {
@@ -198,6 +276,37 @@ function RiverChat({ user, isAdmin = false }) {
     );
   }, []);
 
+  /*
+   * La rada: solo i documenti con un'ora di appuntamento hanno
+   * appuntamentoMs, quindi l'ordine su quel campo pesca soltanto
+   * le barchette, senza filtri composti.
+   */
+  useEffect(() => {
+    const barcheQuery = query(
+      collection(db, COLLEZIONE),
+      orderBy("appuntamentoMs", "asc"),
+      limit(20)
+    );
+
+    return onSnapshot(
+      barcheQuery,
+      (snapshot) => {
+        setBarchette(
+          snapshot.docs.map((documento) => ({
+            id: documento.id,
+            ...documento.data()
+          }))
+        );
+      },
+      (erroreRada) => {
+        console.warn(
+          "La rada delle barchette non risponde:",
+          erroreRada
+        );
+      }
+    );
+  }, []);
+
   /* Un battito leggero fa sparire le foglie allo scadere dei 10 secondi. */
   useEffect(() => {
     const battito = window.setInterval(
@@ -227,6 +336,11 @@ function RiverChat({ user, isAdmin = false }) {
    */
   useEffect(() => {
     messaggi.forEach((messaggio) => {
+      /* Le barchette aspettano l'ora: non sono foglie. */
+      if (messaggio.tipo === "appuntamento") {
+        return;
+      }
+
       const eta = etaMessaggio(messaggio, Date.now());
 
       if (eta < DURATA + 4000) {
@@ -252,6 +366,10 @@ function RiverChat({ user, isAdmin = false }) {
           ...messaggio,
           eta: etaMessaggio(messaggio, adesso)
         }))
+        /* Le barchette non scendono con la corrente: stanno in rada. */
+        .filter(
+          (messaggio) => messaggio.tipo !== "appuntamento"
+        )
         .filter(
           (messaggio) =>
             messaggio.eta >= 0 && messaggio.eta < DURATA
@@ -259,6 +377,50 @@ function RiverChat({ user, isAdmin = false }) {
         .sort((prima, seconda) => seconda.eta - prima.eta),
     [messaggi, adesso]
   );
+
+  /*
+   * Una barchetta resta in acqua fino all'ora scelta: poi salpa,
+   * porta via la sua scia e viene tolta dal database.
+   */
+  const barchetteInAcqua = useMemo(
+    () =>
+      barchette
+        .filter((barchetta) => {
+          const quando = Number(barchetta.appuntamentoMs);
+
+          return (
+            Number.isFinite(quando) &&
+            adesso < quando + PARTENZA_BARCHETTA
+          );
+        })
+        .sort(
+          (prima, seconda) =>
+            Number(prima.appuntamentoMs) -
+            Number(seconda.appuntamentoMs)
+        ),
+    [barchette, adesso]
+  );
+
+  /* Le barchette salpate non restano appese al database. */
+  useEffect(() => {
+    barchette.forEach((barchetta) => {
+      const quando = Number(barchetta.appuntamentoMs);
+
+      if (
+        !Number.isFinite(quando) ||
+        adesso < quando + PARTENZA_BARCHETTA + 1500 ||
+        pulizieRef.current.has(barchetta.id)
+      ) {
+        return;
+      }
+
+      pulizieRef.current.add(barchetta.id);
+
+      deleteDoc(
+        doc(db, COLLEZIONE, barchetta.id)
+      ).catch(() => {});
+    });
+  }, [barchette, adesso]);
 
   /*
    * Quando una foglia esce dalla scena finisce nella memoria del
@@ -398,6 +560,34 @@ function RiverChat({ user, isAdmin = false }) {
       }
     };
   }, []);
+
+  /*
+   * Il riquadro si apre direttamente sul calendario di sistema:
+   * si sceglie giorno e ora, nient'altro da scrivere.
+   */
+  useEffect(() => {
+    if (!appuntamentoAperto) {
+      return;
+    }
+
+    const campo = appuntamentoRef.current;
+
+    if (!campo) {
+      return;
+    }
+
+    campo.focus({ preventScroll: true });
+
+    const attesa = window.setTimeout(() => {
+      try {
+        campo.showPicker?.();
+      } catch (erroreCalendario) {
+        /* Alcuni browser aprono il calendario solo al tocco. */
+      }
+    }, 80);
+
+    return () => window.clearTimeout(attesa);
+  }, [appuntamentoAperto]);
 
   const alternaSuono = () => {
     if (typeof window === "undefined") {
@@ -610,6 +800,74 @@ function RiverChat({ user, isAdmin = false }) {
   };
 
   /*
+   * L'appuntamento è una foglia speciale: porta l'ora in chiaro,
+   * così chi è nel fiume in quel momento sa quando trovarsi.
+   */
+  const inviaAppuntamento = async (evento) => {
+    evento.preventDefault();
+
+    if (invio) {
+      return;
+    }
+
+    const quando = new Date(appuntamentoQuando).getTime();
+
+    if (!Number.isFinite(quando)) {
+      setAvviso("Scegli il giorno e l'ora dell'appuntamento.");
+      return;
+    }
+
+    if (quando < Date.now() + 60000) {
+      setAvviso(
+        "Scegli un'ora futura: la barchetta deve avere il tempo di arrivare."
+      );
+      return;
+    }
+
+    const etichetta = etichettaAppuntamento(quando);
+
+    setInvio(true);
+    setErrore("");
+    setAvviso("");
+
+    const adessoInvio = Date.now();
+
+    try {
+      await addDoc(
+        collection(db, COLLEZIONE),
+        {
+          text: etichetta,
+          tipo: "appuntamento",
+          appuntamentoMs: quando,
+          appuntamento: new Date(quando).toISOString(),
+          createdAt: new Date(adessoInvio).toISOString(),
+          createdAtMs: adessoInvio,
+          authorId: user?.uid || "anonimo",
+          clientId: clientIdRef.current
+        }
+      );
+
+      setAdesso(Date.now());
+      setAppuntamentoQuando(prossimoAppuntamento());
+      setAppuntamentoAperto(false);
+      setAvviso(
+        `⛵ Barchetta in rada: ${etichetta}. Resta in acqua fino a quell'ora.`
+      );
+    } catch (erroreInvio) {
+      console.error(
+        "Appuntamento non affidato alla corrente:",
+        erroreInvio
+      );
+
+      setErrore(
+        `Appuntamento non inviato: ${erroreInvio.message}`
+      );
+    } finally {
+      setInvio(false);
+    }
+  };
+
+  /*
    * Dalla memoria del fiume allo spotted: si passa sempre dal
    * pending, nessuna foglia viene pubblicata da sola.
    */
@@ -731,7 +989,10 @@ function RiverChat({ user, isAdmin = false }) {
         resta sullo schermo dieci secondi, poi non esiste più.
         Nessuno può rileggerla, nemmeno tu. Puoi scriverne quante
         vuoi, una dopo l'altra: ognuna scende per conto suo. Le
-        foglie con link o pubblicità affondano come sassi.
+        foglie con link o pubblicità affondano come sassi. Se hai
+        un'ora in mente, il 📅 mette in acqua una barchetta: resta
+        ormeggiata in rada, con giorno e ora, finché non arriva quel
+        momento. Poi salpa.
       </p>
 
       <div
@@ -755,13 +1016,61 @@ function RiverChat({ user, isAdmin = false }) {
 
         <div className="river-brume" aria-hidden="true" />
 
+        {/*
+         * La rada: le barchette degli appuntamenti restano qui,
+         * ormeggiate, finché non arriva la loro ora.
+         */}
+        {barchetteInAcqua.length > 0 && (
+          <div
+            className="river-rada"
+            aria-label="Appuntamenti in attesa"
+          >
+            {barchetteInAcqua
+              .slice(0, BARCHETTE_IN_RADA)
+              .map((barchetta) => {
+                const quando = Number(barchetta.appuntamentoMs);
+                const partita = adesso >= quando;
+
+                return (
+                  <div
+                    key={barchetta.id}
+                    className={`river-barchetta${
+                      partita ? " is-partenza" : ""
+                    }`}
+                    title={
+                      partita
+                        ? "È l'ora: la barchetta salpa"
+                        : "Appuntamento in attesa"
+                    }
+                  >
+                    <span
+                      className="river-barchetta-glifo"
+                      aria-hidden="true"
+                    >
+                      ⛵
+                    </span>
+                    <span className="river-barchetta-ora">
+                      {etichettaAppuntamento(quando)}
+                    </span>
+                  </div>
+                );
+              })}
+
+            {barchetteInAcqua.length > BARCHETTE_IN_RADA && (
+              <span className="river-rada-altre">
+                +{barchetteInAcqua.length - BARCHETTE_IN_RADA} in
+                rada
+              </span>
+            )}
+          </div>
+        )}
+
         {visibili.map((messaggio) => {
           const stile = stileFoglia(messaggio.id);
           const secondi = Math.min(
             DURATA,
             Math.max(0, messaggio.eta)
           ) / 1000;
-
           return (
             <div
               key={messaggio.id}
@@ -815,6 +1124,7 @@ function RiverChat({ user, isAdmin = false }) {
 
         {visibili.length === 0 &&
           sassi.length === 0 &&
+          barchetteInAcqua.length === 0 &&
           !errore && (
             <p className="river-vuoto">
               La corrente è liscia.
@@ -824,10 +1134,84 @@ function RiverChat({ user, isAdmin = false }) {
           )}
       </div>
 
+      {appuntamentoAperto && (
+        <form
+          className="river-appuntamento"
+          onSubmit={inviaAppuntamento}
+        >
+          <div>
+            <span className="river-appuntamento-titolo">
+              ⛵ Un appuntamento
+            </span>
+            <p className="river-appuntamento-nota">
+              Scegli giorno e ora dal calendario: la barchetta
+              resta in acqua finché non arriva quel momento.
+            </p>
+          </div>
+
+          <label className="river-appuntamento-campo">
+            <span>Giorno e ora</span>
+            <input
+              ref={appuntamentoRef}
+              type="datetime-local"
+              value={appuntamentoQuando}
+              onChange={(evento) =>
+                setAppuntamentoQuando(evento.target.value)
+              }
+              required
+            />
+          </label>
+
+          {etichettaAppuntamento(
+            new Date(appuntamentoQuando).getTime()
+          ) && (
+            <p className="river-appuntamento-anteprima">
+              In rada: ⛵{" "}
+              {etichettaAppuntamento(
+                new Date(appuntamentoQuando).getTime()
+              )}
+            </p>
+          )}
+
+          <div className="river-appuntamento-azioni">
+            <button
+              type="submit"
+              className="river-appuntamento-invia"
+              disabled={invio}
+            >
+              Metti in acqua ⛵
+            </button>
+
+            <button
+              type="button"
+              className="river-appuntamento-annulla"
+              onClick={() => setAppuntamentoAperto(false)}
+            >
+              Annulla
+            </button>
+          </div>
+        </form>
+      )}
+
       <form
         className="river-composer"
         onSubmit={inviaMessaggio}
       >
+        <button
+          type="button"
+          className={`river-calendario${
+            appuntamentoAperto ? " is-on" : ""
+          }`}
+          aria-expanded={appuntamentoAperto}
+          aria-label="Aggiungi un appuntamento al fiume"
+          title="Dai un'ora: ci si trova"
+          onClick={() =>
+            setAppuntamentoAperto((aperto) => !aperto)
+          }
+        >
+          📅
+        </button>
+
         <input
           ref={inputRef}
           type="text"

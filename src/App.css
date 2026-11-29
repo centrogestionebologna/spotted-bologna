@@ -6423,3 +6423,287 @@ details summary {
     animation: none;
   }
 }
+
+/* ---------------------------------------------------------------
+   Il Fiume: appuntamenti
+   Il calendario trasforma un'ora in una foglia d'oro che scende
+   insieme alle altre.
+   --------------------------------------------------------------- */
+
+.river-calendario {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.river-calendario:hover,
+.river-calendario:focus-visible,
+.river-calendario.is-on {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: rgba(251, 191, 36, 0.2);
+  transform: translateY(-1px);
+}
+
+.river-appuntamento {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: 14px;
+  background:
+    linear-gradient(
+      150deg,
+      rgba(24, 39, 47, 0.96),
+      rgba(11, 27, 33, 0.96)
+    );
+  animation: river-fiorire 0.28s ease-out;
+}
+
+.river-appuntamento-titolo {
+  color: #fde68a;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.river-appuntamento-nota {
+  margin: 3px 0 0;
+  color: #94a3b8;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.river-appuntamento-campo {
+  display: grid;
+  gap: 4px;
+}
+
+.river-appuntamento-campo > span {
+  color: #fbbf24;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.river-appuntamento-campo input {
+  width: 100%;
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid rgba(251, 191, 36, 0.22);
+  border-radius: 10px;
+  background: #07151b;
+  color: #e2f7fb;
+  font-family: inherit;
+  font-size: 13.5px;
+}
+
+.river-appuntamento-campo input:focus {
+  border-color: #fbbf24;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.14);
+}
+
+.river-appuntamento-azioni {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.river-appuntamento-invia {
+  padding: 9px 14px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fde68a, #f59e0b);
+  color: #2a1602;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.river-appuntamento-invia:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.river-appuntamento-annulla {
+  padding: 9px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 999px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@keyframes river-fiorire {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.river-appuntamento-anteprima {
+  margin: 0;
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/*
+ * La rada: le barchette degli appuntamenti restano ormeggiate alla
+ * sorgente finché non arriva la loro ora, poi salpano.
+ */
+.river-rada {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  max-width: min(320px, 84%);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.river-barchetta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 5px 9px;
+  border: 1px solid rgba(253, 230, 138, 0.55);
+  border-radius: 12px 12px 20px 20px;
+  background:
+    linear-gradient(
+      160deg,
+      rgba(254, 243, 199, 0.96),
+      rgba(251, 191, 36, 0.86)
+    );
+  color: #3a2106;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.35),
+    0 0 18px rgba(251, 191, 36, 0.25);
+  transform-origin: 50% 100%;
+  animation: river-barca 4.6s ease-in-out infinite;
+}
+
+.river-barchetta:nth-child(2) {
+  animation-delay: -1.5s;
+}
+
+.river-barchetta:nth-child(3) {
+  animation-delay: -3s;
+}
+
+.river-barchetta-glifo {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.river-barchetta-ora {
+  font-variant-numeric: tabular-nums;
+}
+
+/* È l'ora: la barchetta prende la corrente e va alla foce. */
+.river-barchetta.is-partenza {
+  animation: river-salpo 2.6s ease-in forwards;
+}
+
+.river-rada-altre {
+  color: #fcd34d;
+  font-size: 10.5px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+@keyframes river-barca {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-1.1deg);
+  }
+
+  50% {
+    transform: translateY(-2px) rotate(1.1deg);
+  }
+}
+
+@keyframes river-salpo {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+
+  100% {
+    transform: translate(110px, 96px) rotate(10deg);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .river-calendario {
+    width: 38px;
+    height: 38px;
+    font-size: 15px;
+  }
+
+  .river-rada {
+    top: 8px;
+    gap: 4px;
+    max-width: 90%;
+  }
+
+  .river-barchetta {
+    padding: 3px 10px 4px 8px;
+    font-size: 11px;
+  }
+
+  .river-appuntamento {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .river-appuntamento-campo input {
+    font-size: 16px;
+  }
+
+  .river-appuntamento-azioni {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .river-appuntamento,
+  .river-barchetta {
+    animation: none;
+  }
+}
