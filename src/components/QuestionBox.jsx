@@ -79,11 +79,43 @@ const stileCardRuota = (offset) => {
   };
 };
 
+/*
+ * Formato della risposta scelto da chi crea la domanda: testo,
+ * testo con immagine oppure solo immagine.
+ */
+const TIPI_RISPOSTA = [
+  {
+    valore: "testo",
+    etichetta: "Solo testo"
+  },
+  {
+    valore: "testo-immagine",
+    etichetta: "Testo e immagine"
+  },
+  {
+    valore: "immagine",
+    etichetta: "Solo immagine"
+  }
+];
+
+const tipoRispostaDi = (domanda) =>
+  TIPI_RISPOSTA.some(
+    (tipo) => tipo.valore === domanda?.answerType
+  )
+    ? domanda.answerType
+    : "testo";
+
+const etichettaTipoRisposta = (tipo) =>
+  TIPI_RISPOSTA.find(
+    (voce) => voce.valore === tipo
+  )?.etichetta || "Solo testo";
+
 function QuestionBox({
   user,
   isAdmin,
   nickname,
-  pubblicaRisposta
+  pubblicaRisposta,
+  comprimiImmagine
 }) {
   const [domandeAttive, setDomandeAttive] =
     useState([]);
@@ -93,9 +125,18 @@ function QuestionBox({
     setDomandaSelezionata
   ] = useState("");
   const [risposta, setRisposta] = useState("");
+  const [fotoRisposta, setFotoRisposta] = useState("");
+  const [caricamentoFoto, setCaricamentoFoto] =
+    useState(false);
   const [nuovaDomanda, setNuovaDomanda] =
     useState("");
+  const [
+    tipoNuovaDomanda,
+    setTipoNuovaDomanda
+  ] = useState("testo");
   const [proposta, setProposta] = useState("");
+  const [tipoProposta, setTipoProposta] =
+    useState("testo");
   const [
     mostraProposta,
     setMostraProposta
@@ -253,6 +294,12 @@ function QuestionBox({
       (domanda) => domanda.id === domandaSelezionata
     ) || null;
 
+  const tipoRisposta = tipoRispostaDi(domandaAttiva);
+  const rispostaConTesto =
+    tipoRisposta !== "immagine";
+  const rispostaConFoto =
+    tipoRisposta !== "testo";
+
   const giraRuota = (passo) => {
     if (domandeAttive.length < 2) return;
 
@@ -275,6 +322,7 @@ function QuestionBox({
     }
 
     setRisposta("");
+    setFotoRisposta("");
     setDomandaSelezionata(domanda.id);
   };
 
@@ -348,14 +396,88 @@ function QuestionBox({
     setTrascinamentoAttivo(false);
   };
 
+  /*
+   * La foto della risposta resta in memoria come data URL compresso:
+   * viaggia insieme allo spotted, come le foto dei gruppi.
+   */
+  const selezionaFotoRisposta = async (evento) => {
+    const file = evento.target.files?.[0];
+
+    evento.target.value = "";
+
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      setErrore("Scegli un file immagine.");
+      return;
+    }
+
+    if (typeof comprimiImmagine !== "function") {
+      setErrore(
+        "Caricamento immagini non disponibile. Riprova più tardi."
+      );
+      return;
+    }
+
+    setCaricamentoFoto(true);
+    setErrore("");
+
+    try {
+      const base64 = await comprimiImmagine(
+        file,
+        900,
+        0.7
+      );
+
+      if (base64.length > 600000) {
+        setErrore(
+          "Immagine troppo pesante: scegline una più leggera."
+        );
+        return;
+      }
+
+      setFotoRisposta(base64);
+    } catch (erroreFoto) {
+      console.error(
+        "Errore caricamento immagine risposta:",
+        erroreFoto
+      );
+
+      setErrore(
+        "Non riesco a leggere l'immagine: riprova."
+      );
+    } finally {
+      setCaricamentoFoto(false);
+    }
+  };
+
   const inviaRisposta = async (event) => {
     event.preventDefault();
 
-    const testo = risposta.trim();
+    const testo = rispostaConTesto
+      ? risposta.trim()
+      : "";
+    const immagine = rispostaConFoto
+      ? fotoRisposta
+      : "";
 
-    if (!testo || !domandaSelezionata) {
+    if (!domandaSelezionata) {
+      setErrore(
+        "Scegli la domanda a cui rispondere."
+      );
+      return;
+    }
+
+    if (rispostaConTesto && !testo) {
       setErrore(
         "Scrivi una risposta prima di inviarla."
+      );
+      return;
+    }
+
+    if (rispostaConFoto && !immagine) {
+      setErrore(
+        "Aggiungi l'immagine della risposta."
       );
       return;
     }
@@ -388,9 +510,13 @@ function QuestionBox({
        * La risposta viene pubblicata nella collezione posts come
        * uno spotted normale: domanda + risposta, senza autore.
        */
-      await pubblicaRisposta(domanda, testo);
+      await pubblicaRisposta(domanda, {
+        testo,
+        immagine
+      });
 
       setRisposta("");
+      setFotoRisposta("");
       setDomandaSelezionata("");
       setMessaggio(
         "Risposta pubblicata come spotted anonimo. La trovi nel feed."
@@ -426,6 +552,7 @@ function QuestionBox({
         collection(db, "questions"),
         {
           text: testo.slice(0, 200),
+          answerType: tipoNuovaDomanda,
           status: "active",
           createdAt: new Date().toISOString(),
           authorId: user?.uid || "admin",
@@ -435,6 +562,7 @@ function QuestionBox({
       );
 
       setNuovaDomanda("");
+      setTipoNuovaDomanda("testo");
       setMessaggio(
         "Domanda pubblicata: ora è selezionabile da tutti."
       );
@@ -466,6 +594,7 @@ function QuestionBox({
         collection(db, "questions"),
         {
           text: testo.slice(0, 200),
+          answerType: tipoProposta,
           status: "pending",
           createdAt: new Date().toISOString(),
           authorId: user.uid,
@@ -475,6 +604,7 @@ function QuestionBox({
       );
 
       setProposta("");
+      setTipoProposta("testo");
       setMostraProposta(false);
       setMessaggio(
         "Proposta inviata: sarà visibile solo dopo l'approvazione di un admin."
@@ -676,27 +806,83 @@ function QuestionBox({
                 “{domandaAttiva.text}”
               </p>
 
-              <label htmlFor="risposta-domanda">
-                La tua risposta
-              </label>
+              <span className="question-answer-type">
+                Risposta richiesta:{" "}
+                {etichettaTipoRisposta(tipoRisposta)}
+              </span>
 
-              <textarea
-                id="risposta-domanda"
-                rows="4"
-                maxLength={500}
-                value={risposta}
-                onChange={(evento) =>
-                  setRisposta(
-                    evento.target.value
-                  )
-                }
-                placeholder="Scrivi qui la tua risposta anonima..."
-              />
+              {rispostaConTesto && (
+                <>
+                  <label htmlFor="risposta-domanda">
+                    La tua risposta
+                  </label>
+
+                  <textarea
+                    id="risposta-domanda"
+                    rows="4"
+                    maxLength={500}
+                    value={risposta}
+                    onChange={(evento) =>
+                      setRisposta(
+                        evento.target.value
+                      )
+                    }
+                    placeholder="Scrivi qui la tua risposta anonima..."
+                  />
+                </>
+              )}
+
+              {rispostaConFoto && (
+                <div className="question-image-field">
+                  <span className="question-image-label">
+                    Immagine della risposta
+                  </span>
+
+                  {fotoRisposta ? (
+                    <div className="question-image-preview">
+                      <img
+                        src={fotoRisposta}
+                        alt="Anteprima della risposta"
+                      />
+
+                      <button
+                        type="button"
+                        className="question-image-remove"
+                        onClick={() =>
+                          setFotoRisposta("")
+                        }
+                      >
+                        Cambia immagine
+                      </button>
+                    </div>
+                  ) : (
+                    <label className="question-image-picker">
+                      {caricamentoFoto
+                        ? "Carico l'immagine..."
+                        : "📷 Scegli un'immagine"}
+
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={
+                          selezionaFotoRisposta
+                        }
+                        disabled={caricamentoFoto}
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
 
               <p className="question-publish-note">
                 🕶️ La risposta sarà pubblicata come
-                spotted anonimo, con domanda e
-                risposta.
+                spotted anonimo, con domanda e{" "}
+                {tipoRisposta === "immagine"
+                  ? "immagine"
+                  : tipoRisposta === "testo-immagine"
+                  ? "testo con immagine"
+                  : "testo"}
+                .
               </p>
 
               <div className="question-form-footer">
@@ -707,7 +893,11 @@ function QuestionBox({
                   className="question-submit"
                   disabled={
                     invioRisposta ||
-                    !risposta.trim()
+                    caricamentoFoto ||
+                    (rispostaConTesto &&
+                      !risposta.trim()) ||
+                    (rispostaConFoto &&
+                      !fotoRisposta)
                   }
                 >
                   {invioRisposta
@@ -762,6 +952,33 @@ function QuestionBox({
             placeholder="Es. Qual è il tuo posto preferito a Bologna?"
           />
 
+          <label className="question-field">
+            <span>Risposta richiesta</span>
+
+            <select
+              value={tipoNuovaDomanda}
+              onChange={(evento) =>
+                setTipoNuovaDomanda(
+                  evento.target.value
+                )
+              }
+            >
+              {TIPI_RISPOSTA.map((tipo) => (
+                <option
+                  key={tipo.valore}
+                  value={tipo.valore}
+                >
+                  {tipo.etichetta}
+                </option>
+              ))}
+            </select>
+
+            <small className="question-field-hint">
+              Chi risponde può usare solo il formato
+              scelto.
+            </small>
+          </label>
+
           <div className="question-form-footer">
             <span>{nuovaDomanda.length}/200</span>
 
@@ -795,7 +1012,11 @@ function QuestionBox({
                   <small>
                     {domanda.authorName ||
                       "Utente"}{" "}
-                    · {dataBreve(domanda.createdAt)}
+                    · {dataBreve(domanda.createdAt)} ·
+                    risposta:{" "}
+                    {etichettaTipoRisposta(
+                      tipoRispostaDi(domanda)
+                    ).toLowerCase()}
                   </small>
 
                   <div className="question-pending-actions">
@@ -870,6 +1091,28 @@ function QuestionBox({
                 }
                 placeholder="Scrivi la domanda che vorresti vedere..."
               />
+
+              <label className="question-field">
+                <span>Risposta richiesta</span>
+
+                <select
+                  value={tipoProposta}
+                  onChange={(evento) =>
+                    setTipoProposta(
+                      evento.target.value
+                    )
+                  }
+                >
+                  {TIPI_RISPOSTA.map((tipo) => (
+                    <option
+                      key={tipo.valore}
+                      value={tipo.valore}
+                    >
+                      {tipo.etichetta}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
               <div className="question-form-footer">
                 <span>{proposta.length}/200</span>

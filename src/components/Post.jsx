@@ -71,7 +71,9 @@ function Post({
     Boolean(post.questionText);
 
   const testoCondivisione = isQuestionAnswer
-    ? `💬 ${post.questionText || "Domanda"}\n\n${post.text}`
+    ? `💬 ${post.questionText || "Domanda"}\n\n${
+        post.text || "Risposta con immagine"
+      }`
     : post.text;
 
   const postLikes = likes.filter((like) => like.postId === post.id);
@@ -193,9 +195,11 @@ const seguePost =
               Risposta anonima
             </span>
             {user ? (
-              <p className="post-answer-text">
-                {post.text}
-              </p>
+              post.text && (
+                <p className="post-answer-text">
+                  {post.text}
+                </p>
+              )
             ) : (
               <p className="post-answer-locked">
                 🔒 Accedi per visualizzare la risposta
@@ -207,7 +211,7 @@ const seguePost =
         post.text && <p>{post.text}</p>
       )}
 
-      {post.photo && (
+      {post.photo && (!isQuestionAnswer || user) && (
         <img
           className="post-photo"
           src={post.photo}

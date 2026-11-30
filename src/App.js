@@ -1611,17 +1611,46 @@ const confermaOnboardingNotifiche = async () => {
 
 const pubblicaRispostaDomanda = async (
   domanda,
-  risposta
+  contenuto
 ) => {
-  const testo = String(risposta || "").trim();
+  /*
+   * Il formato lo decide chi ha creato la domanda: squilibrio tra
+   * testo e immagine non è ammesso.
+   */
+  const tipo =
+    domanda?.answerType === "immagine" ||
+    domanda?.answerType === "testo-immagine"
+      ? domanda.answerType
+      : "testo";
+  const vuoleTesto = tipo !== "immagine";
+  const vuoleImmagine = tipo !== "testo";
+  const testo = vuoleTesto
+    ? String(contenuto?.testo || "").trim()
+    : "";
+  const immagine = vuoleImmagine
+    ? String(contenuto?.immagine || "").trim()
+    : "";
 
-  if (!domanda?.id || !testo) {
+  if (!domanda?.id) {
+    throw new Error("Scegli una domanda.");
+  }
+
+  if (vuoleTesto && !testo) {
     throw new Error(
       "Scegli una domanda e scrivi una risposta."
     );
   }
 
-  if (testo.length > 500) {
+  if (
+    vuoleImmagine &&
+    !immagine.startsWith("data:image/")
+  ) {
+    throw new Error(
+      "Aggiungi un'immagine alla risposta."
+    );
+  }
+
+  if (vuoleTesto && testo.length > 500) {
     throw new Error("Massimo 500 caratteri.");
   }
 
@@ -1631,6 +1660,10 @@ const pubblicaRispostaDomanda = async (
    */
   const nuovoPost = {
     text: testo,
+    ...(vuoleImmagine
+      ? { photo: immagine, hasPhoto: true }
+      : {}),
+    answerType: tipo,
     questionId: domanda.id,
     questionText: String(domanda.text || "").slice(
       0,
@@ -4831,6 +4864,7 @@ return (
   isAdmin={isAdmin}
   nickname={savedNickname}
   pubblicaRisposta={pubblicaRispostaDomanda}
+  comprimiImmagine={comprimiImmagine}
 />
 
 <RiverChat user={user} isAdmin={isAdmin} />

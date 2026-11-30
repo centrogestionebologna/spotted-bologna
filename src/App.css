@@ -4860,6 +4860,87 @@ details summary {
   line-height: 1.4;
 }
 
+.question-answer-type {
+  align-self: flex-start;
+  padding: 4px 10px;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  border-radius: 999px;
+  background: rgba(34, 211, 238, 0.08);
+  color: #a5f3fc;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Risposta con immagine: scelta del file e anteprima. */
+.question-image-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.question-image-label {
+  color: #f4c542;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.question-image-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 16px;
+  border: 1px dashed rgba(103, 232, 249, 0.5);
+  border-radius: 12px;
+  background: #0d1117;
+  color: #a5f3fc;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+}
+
+.question-image-picker:hover,
+.question-image-picker:focus-within {
+  border-color: #22d3ee;
+}
+
+.question-image-picker input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.question-image-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.question-image-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+.question-image-remove {
+  padding: 6px 12px;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  background: #0d1117;
+  color: #e2e8f0;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 @keyframes questionAnswerIn {
   from {
     opacity: 0;
@@ -4922,6 +5003,41 @@ details summary {
 
 .question-answer-form textarea {
   margin-top: 0;
+}
+
+/* Scelta del formato della risposta quando si crea una domanda. */
+.question-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 12px;
+  color: #f4c542;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.question-field select {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid #444;
+  border-radius: 12px;
+  background: #161616;
+  color: #fff;
+  font: inherit;
+  font-weight: 400;
+}
+
+.question-field select:focus {
+  border-color: #f4c542;
+  outline: none;
+  box-shadow: 0 0 12px rgba(244, 197, 66, 0.2);
+}
+
+.question-field-hint {
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
 }
 
 .question-form-footer {
