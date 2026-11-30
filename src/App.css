@@ -7074,12 +7074,24 @@ details summary {
   background: rgba(244, 197, 66, 0.12);
 }
 
-.form-notice-option input {
+/* I campi di testo hanno uno stile globale largo quanto la card: il
+   radio delle opzioni va riportato alla sua misura, altrimenti diventa
+   un'ellisse che schiaccia l'etichetta. */
+.form-notice-option input[type="radio"] {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
   margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
   accent-color: #f4c542;
 }
 
 .form-notice-option span {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
