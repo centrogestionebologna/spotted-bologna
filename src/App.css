@@ -4489,25 +4489,54 @@ details summary {
   pointer-events: none;
 }
 
+.composer-send-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .composer-photo-btn {
-  position: absolute;
-  left: 10px;
-  bottom: 6px;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 44px;
+  height: 44px;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  background: #0d1117;
   color: #94a3b8;
-  font-size: 20px;
   cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease,
+    background 0.15s ease;
 }
 
 .composer-photo-btn:hover,
 .composer-photo-btn:focus-within {
-  background: rgba(244, 197, 66, 0.12);
+  border-color: rgba(244, 197, 66, 0.6);
+  background: rgba(244, 197, 66, 0.08);
   color: #f4c542;
+}
+
+.composer-photo-icon {
+  width: 23px;
+  height: 23px;
+}
+
+.composer-photo-loading {
+  color: #f4c542;
+  font-size: 18px;
+}
+
+@media (max-width: 600px) {
+  .composer-send-group {
+    width: 100%;
+  }
+
+  .composer-send-group .composer-submit {
+    flex: 1 1 auto;
+    width: auto;
+  }
 }
 
 .composer-photo-input {

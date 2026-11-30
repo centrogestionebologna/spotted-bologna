@@ -4707,20 +4707,6 @@ return (
       placeholder="Scrivi il tuo spotted anonimo..."
     />
 
-    <label
-      className="composer-photo-btn"
-      title="Aggiungi una foto"
-    >
-      <input
-        type="file"
-        accept="image/*"
-        aria-label="Aggiungi una foto allo spotted"
-        className="composer-photo-input"
-        onChange={selezionaFotoSpotted}
-      />
-      {caricamentoFotoSpotted ? "…" : "📷"}
-    </label>
-
     <span className="composer-count">
       {spottedText.length}/1000
     </span>
@@ -4759,13 +4745,53 @@ return (
   )}
 
   <div className="composer-actions">
-    <button
-      type="button"
-      className="composer-submit"
-      onClick={inviaSpotted}
-    >
-      🚀 Invia Spotted
-    </button>
+    <div className="composer-send-group">
+      <button
+        type="button"
+        className="composer-submit"
+        onClick={inviaSpotted}
+      >
+        🚀 Invia
+      </button>
+
+      <label
+        className="composer-photo-btn"
+        title="Aggiungi una foto"
+      >
+        <input
+          type="file"
+          accept="image/*"
+          aria-label="Aggiungi una foto allo spotted"
+          className="composer-photo-input"
+          onChange={selezionaFotoSpotted}
+        />
+
+        {caricamentoFotoSpotted ? (
+          <span className="composer-photo-loading">…</span>
+        ) : (
+          <svg
+            className="composer-photo-icon"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <rect
+              x="3"
+              y="7"
+              width="18"
+              height="13"
+              rx="2.6"
+            />
+            <path d="M8.5 7 10 4.9h4L15.5 7" />
+            <circle cx="12" cy="13.2" r="3.4" />
+          </svg>
+        )}
+      </label>
+    </div>
 
     <div className="composer-links">
       {user && (
