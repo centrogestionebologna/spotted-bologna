@@ -7020,3 +7020,233 @@ details summary {
     animation: none;
   }
 }
+
+/* Sondaggi e feedback: card dorata nello stesso flusso degli spotted. */
+.form-notice .form-notice-questions {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.form-notice-question {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(244, 197, 66, 0.22);
+}
+
+.form-notice-question-text {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.form-notice-locked {
+  margin: 0;
+  color: #9a9a9a;
+  font-size: 13px;
+}
+
+.form-notice-options {
+  display: grid;
+  gap: 8px;
+}
+
+.form-notice-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.form-notice-option:hover {
+  border-color: rgba(244, 197, 66, 0.55);
+}
+
+.form-notice-option.is-scelta {
+  border-color: #f4c542;
+  background: rgba(244, 197, 66, 0.12);
+}
+
+.form-notice-option input {
+  margin: 0;
+  accent-color: #f4c542;
+}
+
+.form-notice-option span {
+  overflow-wrap: anywhere;
+}
+
+.form-notice-textarea {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.form-notice-submit {
+  margin-top: 14px;
+}
+
+.form-notice-thanks {
+  margin: 12px 0 0;
+  color: #86efac;
+  font-size: 13px;
+}
+
+.form-notice-results {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.form-notice-result-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.form-notice-result.is-scelta .form-notice-result-row {
+  color: #f4c542;
+  font-weight: 700;
+}
+
+.form-notice-bar {
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.form-notice-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #f4c542;
+}
+
+.form-notice-own-answer {
+  margin: 6px 0 0;
+  color: #cbd5e1;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.form-notice-admin {
+  margin-top: 14px;
+  font-size: 13px;
+}
+
+.form-notice-admin summary {
+  color: #f4c542;
+  cursor: pointer;
+}
+
+.form-notice-admin ul {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding-left: 16px;
+}
+
+.form-notice-admin-answer {
+  display: block;
+  color: #cbd5e1;
+  overflow-wrap: anywhere;
+}
+
+/* Costruttore del modulo nella finestra dell'admin. */
+.pannello-modulo {
+  max-width: 640px;
+  width: 100%;
+}
+
+.form-builder {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.form-builder-question {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid rgba(244, 197, 66, 0.28);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.form-builder-question-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.form-builder-question input[type="text"],
+.form-builder-question select {
+  width: 100%;
+}
+
+.form-builder-options {
+  display: grid;
+  gap: 6px;
+}
+
+.form-builder-option {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.form-builder-option input {
+  flex: 1 1 auto;
+}
+
+.form-builder-remove {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(244, 197, 66, 0.5);
+  border-radius: 50%;
+  background: transparent;
+  color: #f4c542;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.form-builder-add-option {
+  justify-self: start;
+  padding: 4px 10px;
+  border: 1px dashed rgba(244, 197, 66, 0.5);
+  border-radius: 999px;
+  background: transparent;
+  color: #f4c542;
+  font-size: 12px;
+}
+
+.form-builder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.form-builder-publish {
+  border-color: #f4c542;
+  background: #f4c542;
+  color: #161616;
+  font-weight: 800;
+}

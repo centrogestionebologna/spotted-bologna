@@ -457,6 +457,39 @@ const [
 ] = useState("");
 
 /*
+ * Sondaggi e feedback: moduli creati dagli admin che scorrono nel feed
+ * insieme agli spotted, con la stessa evidenza delle comunicazioni di
+ * servizio. Le risposte stanno in una collezione separata, un documento
+ * per utente e modulo, cosi' i conteggi si calcolano senza toccare il
+ * modulo pubblicato.
+ */
+const [moduliServizio, setModuliServizio] =
+  useState([]);
+
+const [risposteModuli, setRisposteModuli] =
+  useState([]);
+
+const [moduloAperto, setModuloAperto] =
+  useState("");
+
+const [testoModulo, setTestoModulo] =
+  useState("");
+
+const [domandeModulo, setDomandeModulo] =
+  useState([]);
+
+const [
+  invioModuloInCorso,
+  setInvioModuloInCorso
+] = useState(false);
+
+const [risposteBozza, setRisposteBozza] =
+  useState({});
+
+const [moduliInInvio, setModuliInInvio] =
+  useState({});
+
+/*
  * Spotted da aprire da una notifica (link ?spotted=<id> o messaggio del
  * service worker): serve a scorrere fino alla card giusta invece di
  * lasciare l'utente in cima alla home.
@@ -2097,6 +2130,318 @@ const eliminaComunicazioneServizio = async (
   }
 };
 
+/*
+ * Sondaggi e feedback. Un modulo ha un messaggio e una o piu' domande,
+ * ognuna a scelta multipla (una sola opzione) o a risposta libera.
+ */
+const nuovaDomandaModulo = (tipo) => ({
+  chiave: `domanda-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 7)}`,
+  tipo,
+  testo: "",
+  opzioni: tipo === "scelta" ? ["", ""] : []
+});
+
+const apriModuloServizio = (tipo) => {
+  if (moduloAperto === tipo) {
+    setModuloAperto("");
+    return;
+  }
+
+  setModuloAperto(tipo);
+  setTestoModulo("");
+  setDomandeModulo([
+    nuovaDomandaModulo(
+      tipo === "sondaggio" ? "scelta" : "testo"
+    )
+  ]);
+};
+
+const cambiaDomandaModulo = (
+  chiave,
+  modifiche
+) => {
+  setDomandeModulo((domande) =>
+    domande.map((domanda) =>
+      domanda.chiave === chiave
+        ? { ...domanda, ...modifiche }
+        : domanda
+    )
+  );
+};
+
+const aggiungiOpzioneModulo = (chiave) => {
+  setDomandeModulo((domande) =>
+    domande.map((domanda) =>
+      domanda.chiave === chiave &&
+      domanda.opzioni.length < 6
+        ? {
+            ...domanda,
+            opzioni: [...domanda.opzioni, ""]
+          }
+        : domanda
+    )
+  );
+};
+
+const rimuoviOpzioneModulo = (
+  chiave,
+  indice
+) => {
+  setDomandeModulo((domande) =>
+    domande.map((domanda) =>
+      domanda.chiave === chiave
+        ? {
+            ...domanda,
+            opzioni: domanda.opzioni.filter(
+              (_, posizione) =>
+                posizione !== indice
+            )
+          }
+        : domanda
+    )
+  );
+};
+
+const pubblicaModuloServizio = async () => {
+  if (!isAdmin) {
+    alert(
+      "Solo gli amministratori possono pubblicare sondaggi e feedback."
+    );
+    return;
+  }
+
+  const testo = testoModulo.trim();
+
+  if (!testo) {
+    alert("Scrivi il messaggio del modulo.");
+    return;
+  }
+
+  if (testo.length > 500) {
+    alert("Massimo 500 caratteri.");
+    return;
+  }
+
+  if (domandeModulo.length === 0) {
+    alert("Aggiungi almeno una domanda.");
+    return;
+  }
+
+  const domande = domandeModulo.map(
+    (domanda, indice) => ({
+      id: `q${indice + 1}`,
+      tipo: domanda.tipo,
+      testo: domanda.testo.trim(),
+      opzioni:
+        domanda.tipo === "scelta"
+          ? [
+              ...new Set(
+                domanda.opzioni
+                  .map((opzione) =>
+                    opzione.trim()
+                  )
+                  .filter(Boolean)
+              )
+            ]
+          : []
+    })
+  );
+
+  const incompleta = domande.find(
+    (domanda) =>
+      !domanda.testo ||
+      (domanda.tipo === "scelta" &&
+        domanda.opzioni.length < 2)
+  );
+
+  if (incompleta) {
+    alert(
+      "Completa ogni domanda: serve il testo e, per la scelta multipla, almeno due opzioni."
+    );
+    return;
+  }
+
+  setInvioModuloInCorso(true);
+
+  try {
+    await addDoc(
+      collection(db, "serviceForms"),
+      {
+        kind: moduloAperto,
+        text: testo,
+        questions: domande,
+        authorId: user?.uid || "",
+        authorName: savedNickname || "",
+        createdAt: new Date().toISOString()
+      }
+    );
+
+    setModuloAperto("");
+    setTestoModulo("");
+    setDomandeModulo([]);
+  } catch (errore) {
+    console.error(
+      "Errore pubblicazione sondaggio/feedback:",
+      errore
+    );
+
+    alert(
+      "Non è stato possibile pubblicare il modulo. Riprova."
+    );
+  } finally {
+    setInvioModuloInCorso(false);
+  }
+};
+
+const eliminaModuloServizio = async (id) => {
+  if (!isAdmin) return;
+
+  if (
+    !window.confirm(
+      "Eliminare questo modulo e tutte le risposte ricevute?"
+    )
+  ) {
+    return;
+  }
+
+  try {
+    const risposte = await getDocs(
+      query(
+        collection(db, "formAnswers"),
+        where("formId", "==", id)
+      )
+    );
+
+    await Promise.all(
+      risposte.docs.map((documento) =>
+        deleteDoc(documento.ref).catch(
+          (errore) => {
+            console.warn(
+              "Risposta non eliminata:",
+              documento.id,
+              errore
+            );
+          }
+        )
+      )
+    );
+
+    await deleteDoc(
+      doc(db, "serviceForms", id)
+    );
+  } catch (errore) {
+    console.error(
+      "Errore eliminazione modulo:",
+      errore
+    );
+
+    alert(
+      "Non è stato possibile eliminare il modulo."
+    );
+  }
+};
+
+const inviaRisposteModulo = async (
+  modulo
+) => {
+  if (!user) {
+    alert("Accedi per rispondere.");
+    return;
+  }
+
+  const bozza = risposteBozza[modulo.id] || {};
+
+  const domande = Array.isArray(
+    modulo.questions
+  )
+    ? modulo.questions
+    : [];
+
+  if (domande.length === 0) return;
+
+  const risposte = [];
+
+  for (const domanda of domande) {
+    const valore = String(
+      bozza[domanda.id] ?? ""
+    ).trim();
+
+    if (!valore) {
+      alert("Rispondi a tutte le domande.");
+      return;
+    }
+
+    if (domanda.tipo === "scelta") {
+      if (
+        !(domanda.opzioni || []).includes(
+          valore
+        )
+      ) {
+        alert(
+          "Scegli una delle opzioni proposte."
+        );
+        return;
+      }
+
+      risposte.push({
+        questionId: domanda.id,
+        option: valore,
+        text: ""
+      });
+    } else {
+      if (valore.length > 500) {
+        alert("Massimo 500 caratteri.");
+        return;
+      }
+
+      risposte.push({
+        questionId: domanda.id,
+        option: "",
+        text: valore
+      });
+    }
+  }
+
+  setModuliInInvio((stato) => ({
+    ...stato,
+    [modulo.id]: true
+  }));
+
+  try {
+    await setDoc(
+      doc(
+        db,
+        "formAnswers",
+        `${modulo.id}_${user.uid}`
+      ),
+      {
+        formId: modulo.id,
+        formKind: modulo.kind || "",
+        userId: user.uid,
+        nickname: savedNickname || "",
+        answers: risposte,
+        createdAt: new Date().toISOString()
+      }
+    );
+  } catch (errore) {
+    console.error(
+      "Errore invio risposte modulo:",
+      errore
+    );
+
+    alert(
+      "Non è stato possibile inviare le risposte. Riprova."
+    );
+  } finally {
+    setModuliInInvio((stato) => ({
+      ...stato,
+      [modulo.id]: false
+    }));
+  }
+};
+
 const inviaPropostaGruppo = async () => {
   if (!user) {
     alert("Devi essere registrato.");
@@ -3452,6 +3797,59 @@ useEffect(() => {
 }, []);
 
 /*
+ * Sondaggi, feedback e risposte: anche questi sono pubblici, cosi' la
+ * card e i risultati si vedono senza accesso (le risposte no).
+ */
+useEffect(() => {
+  const unsubscribeModuli = onSnapshot(
+    collection(db, "serviceForms"),
+    (snapshot) => {
+      const lista = snapshot.docs.map((docu) => ({
+        id: docu.id,
+        ...docu.data()
+      }));
+
+      lista.sort(
+        (a, b) =>
+          new Date(b.createdAt || 0) -
+          new Date(a.createdAt || 0)
+      );
+
+      setModuliServizio(lista);
+    },
+    (errore) => {
+      console.error(
+        "Errore listener sondaggi/feedback:",
+        errore
+      );
+    }
+  );
+
+  const unsubscribeRisposte = onSnapshot(
+    collection(db, "formAnswers"),
+    (snapshot) => {
+      const lista = snapshot.docs.map((docu) => ({
+        id: docu.id,
+        ...docu.data()
+      }));
+
+      setRisposteModuli(lista);
+    },
+    (errore) => {
+      console.error(
+        "Errore listener risposte moduli:",
+        errore
+      );
+    }
+  );
+
+  return () => {
+    unsubscribeModuli();
+    unsubscribeRisposte();
+  };
+}, []);
+
+/*
  * Richiesta di cambio nickname dell'utente collegato.
  *
  * Quando l'admin l'approva il Worker rinomina anche commenti e like: qui
@@ -3607,12 +4005,34 @@ const feed = [
       createdAt: comunicazione.createdAt,
       comunicazione
     })
-  )
+  ),
+  ...moduliServizio.map((modulo) => ({
+    chiave: `modulo-${modulo.id}`,
+    tipo: "modulo",
+    createdAt: modulo.createdAt,
+    modulo
+  }))
 ].sort(
   (a, b) =>
     new Date(b.createdAt || 0) -
     new Date(a.createdAt || 0)
 );
+
+const rispostaModuloUtente = (
+  moduloId
+) =>
+  risposteModuli.find(
+    (risposta) =>
+      risposta.formId === moduloId &&
+      user &&
+      risposta.userId === user.uid
+  ) || null;
+
+const risposteDelModulo = (moduloId) =>
+  risposteModuli.filter(
+    (risposta) =>
+      risposta.formId === moduloId
+  );
 
 const nonLette =
   notifications.filter(
@@ -4854,6 +5274,30 @@ return (
           + Comunicazione di servizio
         </button>
       )}
+
+      {isAdmin && (
+        <button
+          type="button"
+          className="composer-link composer-link-admin"
+          onClick={() =>
+            apriModuloServizio("sondaggio")
+          }
+        >
+          + Sondaggio
+        </button>
+      )}
+
+      {isAdmin && (
+        <button
+          type="button"
+          className="composer-link composer-link-admin"
+          onClick={() =>
+            apriModuloServizio("feedback")
+          }
+        >
+          + Feedback
+        </button>
+      )}
     </div>
   </div>
 
@@ -5107,6 +5551,257 @@ return (
       ? "Invio in corso..."
       : "📣 Pubblica e notifica tutti"}
   </button>
+
+    </div>
+
+  </div>
+</div>
+)}
+
+{isAdmin && moduloAperto && (
+<div
+  className="pannello-sfondo"
+  role="presentation"
+  onClick={() => setModuloAperto("")}
+>
+  <div
+    className="pannello pannello-modulo"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="modulo-servizio-titolo"
+    onClick={(evento) => evento.stopPropagation()}
+  >
+
+    <div className="pannello-testa">
+
+      <h2 id="modulo-servizio-titolo">
+        {moduloAperto === "sondaggio"
+          ? "📊 Nuovo sondaggio"
+          : "📝 Nuovo feedback"}
+      </h2>
+
+      <button
+        type="button"
+        className="pannello-chiudi"
+        aria-label="Chiudi"
+        onClick={() => setModuloAperto("")}
+      >
+        ×
+      </button>
+
+    </div>
+
+    <div className="pannello-corpo">
+
+      <p>
+        Compare tra gli spotted con il bordo dorato. Ogni
+        utente risponde una volta sola e vede i risultati
+        dopo l'invio.
+      </p>
+
+      <div className="question-field">
+        <span className="question-field-label">
+          Messaggio
+        </span>
+
+        <textarea
+          rows="3"
+          maxLength={500}
+          value={testoModulo}
+          onChange={(e) =>
+            setTestoModulo(e.target.value)
+          }
+          placeholder={
+            moduloAperto === "sondaggio"
+              ? "Es. Quale evento vorresti il prossimo mese?"
+              : "Es. Com'è andata la serata di sabato?"
+          }
+        />
+
+        <span className="question-field-hint">
+          {testoModulo.length}/500
+        </span>
+      </div>
+
+      <div className="form-builder">
+
+        {domandeModulo.map((domanda, indice) => (
+          <div
+            key={domanda.chiave}
+            className="form-builder-question"
+          >
+
+            <div className="form-builder-question-top">
+              <strong>Domanda {indice + 1}</strong>
+
+              {domandeModulo.length > 1 && (
+                <button
+                  type="button"
+                  className="form-builder-remove"
+                  aria-label="Rimuovi domanda"
+                  onClick={() =>
+                    setDomandeModulo((domande) =>
+                      domande.filter(
+                        (altra) =>
+                          altra.chiave !==
+                          domanda.chiave
+                      )
+                    )
+                  }
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <input
+              type="text"
+              maxLength={200}
+              value={domanda.testo}
+              placeholder="Testo della domanda"
+              onChange={(e) =>
+                cambiaDomandaModulo(
+                  domanda.chiave,
+                  { testo: e.target.value }
+                )
+              }
+            />
+
+            <select
+              value={domanda.tipo}
+              aria-label="Tipo di risposta"
+              onChange={(e) => {
+                const tipo = e.target.value;
+
+                cambiaDomandaModulo(
+                  domanda.chiave,
+                  {
+                    tipo,
+                    opzioni:
+                      tipo === "scelta"
+                        ? domanda.opzioni.length >=
+                          2
+                          ? domanda.opzioni
+                          : ["", ""]
+                        : []
+                  }
+                );
+              }}
+            >
+              <option value="scelta">
+                Scelta multipla
+              </option>
+              <option value="testo">
+                Risposta libera
+              </option>
+            </select>
+
+            {domanda.tipo === "scelta" && (
+              <div className="form-builder-options">
+
+                {domanda.opzioni.map(
+                  (opzione, posizione) => (
+                    <div
+                      key={posizione}
+                      className="form-builder-option"
+                    >
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={opzione}
+                        placeholder={`Opzione ${
+                          posizione + 1
+                        }`}
+                        onChange={(e) => {
+                          const opzioni = [
+                            ...domanda.opzioni
+                          ];
+
+                          opzioni[posizione] =
+                            e.target.value;
+
+                          cambiaDomandaModulo(
+                            domanda.chiave,
+                            { opzioni }
+                          );
+                        }}
+                      />
+
+                      {domanda.opzioni.length >
+                        2 && (
+                        <button
+                          type="button"
+                          className="form-builder-remove"
+                          aria-label="Rimuovi opzione"
+                          onClick={() =>
+                            rimuoviOpzioneModulo(
+                              domanda.chiave,
+                              posizione
+                            )
+                          }
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  )
+                )}
+
+                {domanda.opzioni.length < 6 && (
+                  <button
+                    type="button"
+                    className="form-builder-add-option"
+                    onClick={() =>
+                      aggiungiOpzioneModulo(
+                        domanda.chiave
+                      )
+                    }
+                  >
+                    + Opzione
+                  </button>
+                )}
+
+              </div>
+            )}
+
+          </div>
+        ))}
+
+      </div>
+
+      <div className="form-builder-actions">
+
+        <button
+          type="button"
+          onClick={() =>
+            setDomandeModulo((domande) => [
+              ...domande,
+              nuovaDomandaModulo(
+                moduloAperto === "sondaggio"
+                  ? "scelta"
+                  : "testo"
+              )
+            ])
+          }
+          disabled={domandeModulo.length >= 6}
+        >
+          + Domanda
+        </button>
+
+        <button
+          type="button"
+          className="form-builder-publish"
+          onClick={pubblicaModuloServizio}
+          disabled={invioModuloInCorso}
+        >
+          {invioModuloInCorso
+            ? "Pubblicazione..."
+            : moduloAperto === "sondaggio"
+            ? "📊 Pubblica sondaggio"
+            : "📝 Pubblica feedback"}
+        </button>
+
+      </div>
 
     </div>
 
@@ -5633,6 +6328,317 @@ setRicercaSpotted(e.target.value)
       })}
     </small>
   </article>
+  ) : elemento.tipo === "modulo" ? (
+  (() => {
+    const modulo = elemento.modulo;
+
+    const rispostaUtente =
+      rispostaModuloUtente(modulo.id);
+
+    const risposte =
+      risposteDelModulo(modulo.id);
+
+    const domande = Array.isArray(
+      modulo.questions
+    )
+      ? modulo.questions
+      : [];
+
+    const bozza =
+      risposteBozza[modulo.id] || {};
+
+    return (
+  <article
+    key={elemento.chiave}
+    className={`service-notice form-notice form-notice-${
+      modulo.kind === "sondaggio"
+        ? "sondaggio"
+        : "feedback"
+    }`}
+  >
+    <div className="service-notice-top">
+      <span className="service-notice-label">
+        {modulo.kind === "sondaggio"
+          ? "📊 SONDAGGIO"
+          : "📝 FEEDBACK"}
+      </span>
+
+      {isAdmin && (
+        <button
+          className="service-notice-delete"
+          onClick={() =>
+            eliminaModuloServizio(modulo.id)
+          }
+          aria-label="Elimina modulo"
+          title="Elimina modulo"
+        >
+          ✕
+        </button>
+      )}
+    </div>
+
+    <p className="service-notice-text">
+      {modulo.text}
+    </p>
+
+    <div className="form-notice-questions">
+      {domande.map((domanda, indice) => {
+        const rispostaData = (
+          rispostaUtente?.answers || []
+        ).find(
+          (risposta) =>
+            risposta.questionId === domanda.id
+        );
+
+        const opzioni = Array.isArray(
+          domanda.opzioni
+        )
+          ? domanda.opzioni
+          : [];
+
+        const mostraRisultati =
+          Boolean(rispostaUtente) || isAdmin;
+
+        return (
+          <div
+            key={domanda.id}
+            className="form-notice-question"
+          >
+            <p className="form-notice-question-text">
+              {indice + 1}. {domanda.testo}
+            </p>
+
+            {!user && (
+              <p className="form-notice-locked">
+                🔒 Accedi per rispondere
+              </p>
+            )}
+
+            {user &&
+              !rispostaUtente &&
+              domanda.tipo === "scelta" && (
+              <div
+                className="form-notice-options"
+                role="radiogroup"
+                aria-label={domanda.testo}
+              >
+                {opzioni.map((opzione) => {
+                  const scelta =
+                    bozza[domanda.id] ===
+                    opzione;
+
+                  return (
+                    <label
+                      key={opzione}
+                      className={`form-notice-option${
+                        scelta
+                          ? " is-scelta"
+                          : ""
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name={`${modulo.id}-${domanda.id}`}
+                        checked={scelta}
+                        onChange={() =>
+                          setRisposteBozza(
+                            (stato) => ({
+                              ...stato,
+                              [modulo.id]: {
+                                ...(stato[
+                                  modulo.id
+                                ] || {}),
+                                [domanda.id]:
+                                  opzione
+                              }
+                            })
+                          )
+                        }
+                      />
+
+                      <span>{opzione}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            {user &&
+              !rispostaUtente &&
+              domanda.tipo === "testo" && (
+              <textarea
+                className="form-notice-textarea"
+                rows="3"
+                maxLength={500}
+                value={
+                  bozza[domanda.id] || ""
+                }
+                placeholder="Scrivi la tua risposta..."
+                onChange={(e) =>
+                  setRisposteBozza(
+                    (stato) => ({
+                      ...stato,
+                      [modulo.id]: {
+                        ...(stato[
+                          modulo.id
+                        ] || {}),
+                        [domanda.id]:
+                          e.target.value
+                      }
+                    })
+                  )
+                }
+              />
+            )}
+
+            {mostraRisultati &&
+              domanda.tipo === "scelta" && (
+              <ul className="form-notice-results">
+                {opzioni.map((opzione) => {
+                  const totale = risposte.length;
+
+                  const voti = risposte.filter(
+                    (risposta) =>
+                      (
+                        risposta.answers || []
+                      ).some(
+                        (rispostaDomanda) =>
+                          rispostaDomanda.questionId ===
+                            domanda.id &&
+                          rispostaDomanda.option ===
+                            opzione
+                      )
+                  ).length;
+
+                  const percentuale = totale
+                    ? Math.round(
+                        (voti / totale) * 100
+                      )
+                    : 0;
+
+                  return (
+                    <li
+                      key={opzione}
+                      className={`form-notice-result${
+                        rispostaData?.option ===
+                        opzione
+                          ? " is-scelta"
+                          : ""
+                      }`}
+                    >
+                      <div className="form-notice-result-row">
+                        <span>{opzione}</span>
+                        <span>
+                          {voti} · {percentuale}%
+                        </span>
+                      </div>
+
+                      <div className="form-notice-bar">
+                        <span
+                          style={{
+                            width: `${percentuale}%`
+                          }}
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {mostraRisultati &&
+              domanda.tipo === "testo" &&
+              rispostaData?.text && (
+              <p className="form-notice-own-answer">
+                La tua risposta: “
+                {rispostaData.text}”
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+
+    {user && !rispostaUtente && (
+      <button
+        type="button"
+        className="form-notice-submit"
+        onClick={() =>
+          inviaRisposteModulo(modulo)
+        }
+        disabled={Boolean(
+          moduliInInvio[modulo.id]
+        )}
+      >
+        {moduliInInvio[modulo.id]
+          ? "Invio..."
+          : "Invia risposte"}
+      </button>
+    )}
+
+    {rispostaUtente && (
+      <p className="form-notice-thanks">
+        ✅ Risposta inviata · {risposte.length}{" "}
+        {risposte.length === 1
+          ? "partecipante"
+          : "partecipanti"}
+      </p>
+    )}
+
+    {isAdmin && risposte.length > 0 && (
+      <details className="form-notice-admin">
+        <summary>
+          Risposte ricevute ({risposte.length})
+        </summary>
+
+        <ul>
+          {risposte.slice(0, 50).map((risposta) => (
+            <li key={risposta.id}>
+              <strong>
+                {risposta.nickname || "Anonimo"}
+              </strong>
+
+              {domande.map((domanda) => {
+                const rispostaData = (
+                  risposta.answers || []
+                ).find(
+                  (rispostaDomanda) =>
+                    rispostaDomanda.questionId ===
+                    domanda.id
+                );
+
+                if (!rispostaData) return null;
+
+                return (
+                  <span
+                    key={domanda.id}
+                    className="form-notice-admin-answer"
+                  >
+                    {domanda.testo}:{" "}
+                    {rispostaData.option ||
+                      rispostaData.text}
+                  </span>
+                );
+              })}
+            </li>
+          ))}
+        </ul>
+      </details>
+    )}
+
+    <small className="service-notice-date">
+      {new Date(
+        modulo.createdAt
+      ).toLocaleString("it-IT", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit"
+      })}
+    </small>
+  </article>
+    );
+  })()
   ) : (
   <Post
     key={elemento.chiave}
