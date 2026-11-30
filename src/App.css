@@ -3522,6 +3522,329 @@ details summary {
   cursor: default;
 }
 
+.community-rules-wide {
+  grid-column: 1 / -1;
+}
+
+.community-card-badge.is-connected {
+  border-color: rgba(74, 222, 128, 0.28);
+  background: rgba(74, 222, 128, 0.08);
+
+  color: #4ade80;
+}
+
+.instagram-profile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  margin-bottom: 12px;
+  padding: 10px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 14px;
+  background: #181818;
+}
+
+.instagram-profile-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 38px;
+
+  width: 38px;
+  height: 38px;
+
+  border-radius: 50%;
+  background: rgba(244, 197, 66, 0.12);
+
+  font-size: 18px;
+}
+
+.instagram-profile-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  min-width: 0;
+}
+
+.instagram-profile-copy strong {
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.instagram-profile-copy small {
+  color: #8f8f8f;
+  font-size: 10.5px;
+}
+
+.instagram-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+
+  margin-bottom: 4px;
+}
+
+.instagram-meta-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+
+  padding: 9px 10px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 12px;
+  background: #181818;
+}
+
+.instagram-meta-grid span {
+  color: #8f8f8f;
+  font-size: 9.5px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.instagram-meta-grid strong {
+  color: #eeeeee;
+  font-size: 12px;
+}
+
+.instagram-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  margin-top: 12px;
+}
+
+.instagram-hashtag-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 12px;
+  background: #181818;
+
+  color: #eeeeee;
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.instagram-hashtag-input:focus {
+  border-color: rgba(244, 197, 66, 0.45);
+  outline: none;
+}
+
+.instagram-feedback {
+  margin: 10px 0 0;
+
+  color: #4ade80;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.instagram-feedback.is-error {
+  color: #f87171;
+}
+
+.instagram-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.instagram-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+
+  padding: 9px 10px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 12px;
+  background: #181818;
+
+  color: #cccccc;
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.instagram-row.is-link:hover {
+  border-color: rgba(244, 197, 66, 0.3);
+}
+
+.instagram-row-text {
+  min-width: 0;
+  overflow: hidden;
+
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instagram-row-badge {
+  flex: 0 0 auto;
+
+  color: #8f8f8f;
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.community-instagram-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.instagram-ai-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+
+  margin-bottom: 4px;
+}
+
+.instagram-ai-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.instagram-ai-controls label span {
+  color: #8f8f8f;
+  font-size: 9.5px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.instagram-ai-controls select {
+  padding: 7px 10px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 10px;
+  background: #181818;
+
+  color: #eeeeee;
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.instagram-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.instagram-skill {
+  padding: 10px 12px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 14px;
+  background: #181818;
+}
+
+.instagram-skill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.instagram-skill-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+
+  min-width: 0;
+}
+
+.instagram-skill-copy strong {
+  color: #eeeeee;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.instagram-skill-copy small {
+  color: #8f8f8f;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.instagram-skill-switch.community-switch-row {
+  flex: 0 0 auto;
+
+  width: auto;
+  margin: 0;
+  padding: 0;
+
+  border: 0;
+  background: transparent;
+}
+
+.instagram-skill-dettagli {
+  margin-top: 8px;
+
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  padding-top: 8px;
+}
+
+.instagram-skill-dettagli summary {
+  color: var(--community-gold);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.instagram-skill-dettagli p {
+  margin: 8px 0 0;
+
+  color: #b5b5b5;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.instagram-bozze {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.instagram-bozza {
+  padding: 12px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 14px;
+  background: #181818;
+}
+
+.instagram-bozza-testo {
+  margin: 0 0 10px;
+
+  color: #f2f2f2;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.instagram-bozza-label {
+  display: block;
+  margin-bottom: 6px;
+
+  color: #8f8f8f;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
 .community-danger-btn {
   display: inline-flex;
   align-items: center;
@@ -4852,5 +5175,1703 @@ details summary {
 
   .admin-pending-actions button {
     width: 100%;
+  }
+}
+
+/* Invito ad accedere quando il visitatore ha visto gli ultimi spotted. */
+.spotted-visitors-lock {
+  margin: 22px 0 8px;
+  padding: 16px 18px;
+
+  border: 1px dashed rgba(244, 197, 66, 0.45);
+  border-radius: 18px;
+  background: rgba(244, 197, 66, 0.06);
+
+  color: #f4c542;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* Autore e segnalatori di uno spotted: visibili solo agli admin. */
+.post-admin-meta {
+  margin: 0 0 6px;
+
+  color: #b8b8b8;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+/* =========================================================
+   Gruppi interni: scelta link/gruppo e chat popup
+   ========================================================= */
+
+.proposta-tipo {
+  display: flex;
+  gap: 8px;
+
+  margin: 0 0 14px;
+}
+
+.proposta-tipo button {
+  flex: 1;
+
+  padding: 10px 8px;
+
+  border-radius: 12px;
+  border: 1px solid #333;
+  background: #1b1b1b;
+
+  color: #d4d4d4;
+  font-size: 13px;
+}
+
+.proposta-tipo button.attivo {
+  border-color: #f4c542;
+  background: rgba(244, 197, 66, 0.14);
+
+  color: #f4c542;
+  font-weight: 700;
+}
+
+.group-chat-open {
+  margin-top: 8px;
+  padding: 10px 16px;
+
+  border: 1px solid rgba(0, 168, 132, 0.5);
+  border-radius: 12px;
+  background: rgba(0, 168, 132, 0.16);
+
+  color: #7ce7c7;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.group-chat-open:hover {
+  background: rgba(0, 168, 132, 0.26);
+}
+
+.chat-sfondo {
+  z-index: 80;
+}
+
+.chat-finestra {
+  display: flex;
+  flex-direction: column;
+
+  width: min(520px, 100%);
+  height: min(680px, 86vh);
+
+  overflow: hidden;
+
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 22px;
+
+  background: #0b141a;
+
+  box-shadow: 0 26px 60px rgba(0, 0, 0, 0.55);
+}
+
+.chat-testa {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  padding: 12px 14px;
+
+  background: #1f2c34;
+}
+
+.chat-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+
+  width: 40px;
+  height: 40px;
+
+  border-radius: 50%;
+  background: #00a884;
+
+  font-size: 19px;
+}
+
+.chat-testa-testi {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-testa-testi h2 {
+  margin: 0;
+
+  overflow: hidden;
+
+  color: #e9edef;
+  font-size: 15px;
+  letter-spacing: 0;
+
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-testa-testi small {
+  color: #8696a0;
+  font-size: 11.5px;
+}
+
+.chat-chiudi {
+  margin-left: auto;
+}
+
+.chat-messaggi {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+
+  overflow-y: auto;
+
+  padding: 14px 12px;
+
+  background:
+    radial-gradient(
+      circle at 20% 10%,
+      rgba(0, 168, 132, 0.08),
+      transparent 45%
+    ),
+    #0b141a;
+}
+
+.chat-vuota {
+  margin: auto;
+
+  color: #8696a0;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.chat-bolla {
+  max-width: 78%;
+  padding: 7px 10px 5px;
+
+  border-radius: 10px;
+
+  background: #202c33;
+
+  color: #e9edef;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.chat-bolla-mia {
+  align-self: flex-end;
+
+  border-bottom-right-radius: 3px;
+
+  background: #005c4b;
+}
+
+.chat-bolla-altrui {
+  align-self: flex-start;
+
+  border-bottom-left-radius: 3px;
+}
+
+.chat-autore {
+  display: block;
+
+  margin-bottom: 2px;
+
+  color: #53bdeb;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.chat-testo {
+  display: block;
+
+  white-space: pre-wrap;
+}
+
+.chat-ora {
+  display: block;
+
+  margin-top: 2px;
+
+  color: rgba(233, 237, 239, 0.55);
+  font-size: 10.5px;
+  text-align: right;
+}
+
+.chat-errore {
+  margin: 0;
+  padding: 8px 14px;
+
+  background: rgba(211, 47, 47, 0.18);
+
+  color: #ffb3b3;
+  font-size: 12.5px;
+}
+
+.chat-emoji-panel {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 2px;
+
+  padding: 8px 10px;
+
+  background: #111b21;
+}
+
+.chat-emoji-panel button {
+  padding: 4px;
+
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.chat-emoji-panel button:hover {
+  background: #202c33;
+}
+
+.chat-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  padding: 10px;
+
+  background: #1f2c34;
+}
+
+.chat-emoji-btn {
+  flex: 0 0 40px;
+
+  width: 40px;
+  height: 40px;
+  padding: 0;
+
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+
+  font-size: 20px;
+}
+
+.chat-input {
+  flex: 1;
+  min-width: 0;
+
+  padding: 11px 16px;
+
+  border: 0;
+  border-radius: 22px;
+  background: #2a3942;
+
+  color: #e9edef;
+  font-size: 14px;
+}
+
+.chat-input::placeholder {
+  color: #8696a0;
+}
+
+.chat-invia {
+  flex: 0 0 42px;
+
+  width: 42px;
+  height: 42px;
+  padding: 0;
+
+  border: 0;
+  border-radius: 50%;
+  background: #00a884;
+
+  color: #ffffff;
+  font-size: 16px;
+}
+
+.chat-invia:disabled {
+  opacity: 0.45;
+}
+
+@media (max-width: 640px) {
+  .chat-finestra {
+    width: 100%;
+    height: 88vh;
+
+    border-radius: 22px 22px 0 0;
+  }
+}
+
+/* ------------------------------------------------------------------
+   Testi lunghi e link dentro gli spotted.
+   Gli URL senza spazi non vanno fuori dalla card su mobile.
+------------------------------------------------------------------ */
+.post-card,
+.post-card p,
+.post-card a,
+.post-card .post-question-text,
+.post-card .post-answer-text,
+.post-card .post-question-block,
+.post-card .post-answer-block,
+.comment-card,
+.comment-card p,
+.comment-card a,
+.like-panel,
+.like-panel p,
+.notification-card,
+.notification-card p,
+.notification-card a {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.post-card a,
+.comment-card a {
+  display: inline;
+}
+
+/* ------------------------------------------------------------------
+   Pannelli (nickname, notifiche, schede community).
+   Su telefono sono finestre centrate, con margini di sicurezza e
+   altezza calcolata sulla viewport reale del browser.
+------------------------------------------------------------------ */
+.pannello,
+.pannello-corpo,
+.pannello-corpo .impostazioni-notifiche,
+.pannello-corpo .notifications-layout,
+.pannello-corpo .notifications-left,
+.pannello-corpo .notifications-right {
+  min-width: 0;
+}
+
+.pannello-corpo img {
+  max-width: 100%;
+  height: auto;
+}
+
+.pannello-corpo input,
+.pannello-corpo textarea,
+.pannello-corpo select {
+  max-width: 100%;
+}
+
+.pannello-corpo .notifications-head button {
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+@media (max-width: 768px) {
+  .pannello-sfondo {
+    align-items: center;
+    justify-content: center;
+
+    padding: 12px;
+    padding:
+      max(12px, env(safe-area-inset-top))
+      12px
+      max(12px, env(safe-area-inset-bottom));
+  }
+
+  .pannello {
+    width: 100%;
+    max-width: 560px;
+
+    max-height: 86vh;
+    max-height: calc(100dvh - 24px);
+
+    border-radius: 20px;
+    border: 1px solid rgba(244, 197, 66, 0.26);
+  }
+
+  .pannello-testa {
+    padding: 13px 16px;
+  }
+
+  .pannello-corpo {
+    padding: 14px 16px 18px;
+
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .pannello-corpo .notifications-layout {
+    gap: 14px;
+  }
+
+  .pannello-corpo .notifications-right {
+    padding-top: 14px;
+  }
+
+  .pannello-corpo .notification-row {
+    gap: 12px;
+  }
+}
+
+@media (max-width: 380px) {
+  .pannello-sfondo {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .pannello-corpo {
+    padding-left: 13px;
+    padding-right: 13px;
+  }
+}
+
+/* ---------------------------------------------------------------
+   Il Fiume: chat effimera, le foglie scorrono e svaniscono in 10s
+   --------------------------------------------------------------- */
+
+.river-card {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(103, 232, 249, 0.26);
+  background:
+    radial-gradient(
+      circle at 88% -10%,
+      rgba(103, 232, 249, 0.14),
+      transparent 46%
+    ),
+    radial-gradient(
+      circle at 4% 104%,
+      rgba(244, 197, 66, 0.08),
+      transparent 40%
+    ),
+    #0b232d;
+}
+
+.river-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.river-head h2 {
+  margin: 0;
+  color: #a5f3fc;
+}
+
+.river-eyebrow {
+  display: block;
+  margin-bottom: 6px;
+  color: #67e8f9;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.river-badge {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid rgba(244, 197, 66, 0.4);
+  border-radius: 999px;
+  background: rgba(244, 197, 66, 0.1);
+  color: #f4d77a;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.river-intro {
+  max-width: 660px;
+  margin: 10px 0 16px;
+  color: #94a3b8;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+/*
+ * La scena: solo acqua, dal tratto lontano alla foce. I bordi sono
+ * acqua anche loro: nessuna riva scura, solo un filo di riflesso.
+ */
+.river-scena {
+  position: relative;
+  height: 420px;
+  transition: height 220ms ease;
+  overflow: hidden;
+  border: 1px solid rgba(207, 250, 254, 0.45);
+  border-radius: 18px;
+
+  /*
+   * Acqua chiara da un capo all'altro: nessun angolo nero, nessuna
+   * foce buia. Il tratto lontano è quasi bianco, la corrente resta
+   * turchese fino in fondo.
+   */
+  background:
+    radial-gradient(
+      120% 58% at 50% -8%,
+      rgba(236, 254, 255, 0.7),
+      transparent 64%
+    ),
+    radial-gradient(
+      92% 52% at 50% 112%,
+      rgba(255, 244, 203, 0.34),
+      transparent 74%
+    ),
+    linear-gradient(
+      180deg,
+      #3cbbd2 0%,
+      #269fba 30%,
+      #1a87a3 62%,
+      #14748f 100%
+    );
+
+  box-shadow:
+    0 18px 44px rgba(6, 72, 90, 0.35),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  isolation: isolate;
+}
+
+.river-scena::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+
+  background:
+    linear-gradient(
+      90deg,
+      rgba(240, 253, 255, 0.3),
+      transparent 10%,
+      transparent 90%,
+      rgba(240, 253, 255, 0.3)
+    );
+
+  pointer-events: none;
+}
+
+.river-cielo {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      72% 46% at 50% 0%,
+      rgba(238, 254, 255, 0.55),
+      transparent 74%
+    );
+}
+
+/* Scintille sull'acqua, non più lucciole nel cielo. */
+.river-lucciola {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #fff6d6;
+  box-shadow: 0 0 10px 2px rgba(244, 197, 66, 0.45);
+  animation: river-lucciola 7s ease-in-out infinite;
+}
+
+.river-lucciola-a {
+  top: 24%;
+  left: 16%;
+}
+
+.river-lucciola-b {
+  top: 46%;
+  left: 38%;
+  animation-delay: -2.4s;
+  animation-duration: 9s;
+}
+
+.river-lucciola-c {
+  top: 32%;
+  left: 78%;
+  animation-delay: -4.1s;
+  animation-duration: 11s;
+}
+
+/*
+ * L'acqua: la corrente scende dall'alto verso il basso, dal tratto
+ * lontano e luminoso fino alla foce, che resta chiara. I veli sono
+ * tutti di luce, mai di ombra: il fiume non ha zone scure.
+ */
+.river-acqua {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(240, 254, 255, 0.16) 0%,
+      rgba(46, 172, 196, 0.1) 52%,
+      rgba(24, 132, 160, 0.18) 100%
+    );
+}
+
+/* Controluce caldo sulla corrente, al posto della luna. */
+.river-riflesso {
+  position: absolute;
+  top: -6%;
+  left: 50%;
+  width: 76%;
+  height: 36%;
+
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      ellipse at center,
+      rgba(255, 243, 205, 0.2) 0%,
+      rgba(103, 232, 249, 0.16) 44%,
+      transparent 74%
+    );
+
+  filter: blur(16px);
+  transform: translateX(-50%);
+  animation: river-respiro 9s ease-in-out infinite;
+}
+
+.river-onda {
+  position: absolute;
+  top: -40%;
+  left: 0;
+  width: 100%;
+  height: 180%;
+  background:
+    repeating-linear-gradient(
+      174deg,
+      transparent 0 12px,
+      rgba(255, 255, 255, 0.6) 12px 14px,
+      transparent 14px 30px
+    );
+  filter: blur(1.4px);
+  mix-blend-mode: screen;
+  opacity: 0.5;
+  animation: river-scorrere 11s linear infinite;
+}
+
+.river-onda-a {
+  opacity: 0.5;
+  animation-duration: 9s;
+}
+
+.river-onda-b {
+  opacity: 0.34;
+  animation-duration: 15s;
+  background:
+    repeating-linear-gradient(
+      184deg,
+      transparent 0 16px,
+      rgba(255, 246, 214, 0.62) 16px 17px,
+      transparent 17px 34px
+    );
+}
+
+.river-onda-c {
+  opacity: 0.24;
+  animation-duration: 21s;
+}
+
+/*
+ * Il nastro della piena: resta invisibile finché il fiume è calmo,
+ * poi si accende e si muove molto più delle altre onde.
+ */
+.river-onda-piena {
+  opacity: 0;
+  background:
+    repeating-linear-gradient(
+      168deg,
+      transparent 0 18px,
+      rgba(255, 255, 255, 0.78) 18px 21px,
+      transparent 21px 40px
+    );
+  filter: blur(1px);
+}
+
+/*
+ * Foschia sulla foce, in basso: non è fumo scuro, è vapore chiaro.
+ * Le foglie ci entrano piano e si sciolgono nel bianco.
+ */
+.river-brume {
+  position: absolute;
+  top: 62%;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+
+  background:
+    linear-gradient(
+      0deg,
+      rgba(232, 252, 255, 0.42),
+      rgba(214, 248, 255, 0.2) 46%,
+      rgba(204, 245, 255, 0.06) 78%,
+      transparent
+    );
+
+  pointer-events: none;
+}
+
+/*
+ * Le foglie-messaggio: partono dalla sorgente, galleggiano piano per
+ * tutti i dieci secondi e vengono portate via fino alla foce. Restano
+ * sempre leggibili: niente dissolvenze.
+ */
+.river-foglia {
+  position: absolute;
+  top: 8%;
+  left: 50%;
+  z-index: 3;
+  translate: -50% var(--river-salto, 0px);
+  animation: river-corsa 10s linear forwards;
+  will-change: top, scale;
+  pointer-events: none;
+}
+
+.river-foglia-corpo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 7px 14px 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 999px 999px 999px 8px;
+  background:
+    linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.98),
+      rgba(215, 250, 255, 0.96)
+    );
+  color: #052733;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  box-shadow:
+    0 6px 16px rgba(5, 60, 76, 0.32),
+    0 0 22px rgba(255, 255, 255, 0.4);
+  transform: rotate(var(--river-rot, 0deg));
+  animation: river-dondolare 4.2s ease-in-out infinite;
+  overflow-wrap: anywhere;
+}
+
+.river-foglia-glifo {
+  flex: 0 0 auto;
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* Il testo si legge tutto: la foglia cresce in altezza. */
+.river-foglia-testo {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.river-vuoto {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 5;
+  margin: 0;
+  padding: 0 16px;
+  color: rgba(5, 58, 74, 0.78);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+  transform: translate(-50%, -50%);
+  animation: river-respiro 5s ease-in-out infinite;
+}
+
+/* Riva da cui si lancia il messaggio. */
+.river-composer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.river-input {
+  flex: 1;
+  width: auto;
+  margin: 0;
+  padding: 12px 16px;
+  border-color: rgba(103, 232, 249, 0.24);
+  border-radius: 999px;
+  background: #07151b;
+  font-size: 14px;
+}
+
+.river-input:focus {
+  border-color: #67e8f9;
+  box-shadow: 0 0 0 3px rgba(103, 232, 249, 0.12);
+}
+
+.river-invia {
+  flex: 0 0 auto;
+  padding: 11px 18px;
+  border: 1px solid rgba(165, 243, 252, 0.5);
+  background:
+    linear-gradient(135deg, #a5f3fc, #22d3ee);
+  color: #04222b;
+  font-size: 13.5px;
+  font-weight: 800;
+  box-shadow: 0 10px 24px rgba(34, 211, 238, 0.18);
+}
+
+/* Nell'intestazione il glifo resta nascosto: c'è già la parola. */
+.river-invia-glifo {
+  display: none;
+}
+
+.river-invia:disabled {
+  cursor: default;
+  opacity: 0.55;
+  box-shadow: none;
+}
+
+.river-piede {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.river-conteggio {
+  color: #a5f3fc;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.river-nota {
+  color: #64748b;
+  font-size: 11.5px;
+}
+
+.river-errore {
+  margin-top: 10px;
+  color: #fca5a5;
+  font-size: 12.5px;
+}
+
+@keyframes river-corsa {
+  0% {
+    top: 6%;
+    scale: 0.96;
+  }
+
+  /* Il primo tratto è lento: la foglia galleggia. */
+  60% {
+    top: 34%;
+    scale: 1;
+  }
+
+  /* Poi la corrente la prende e la porta fino alla foce. */
+  100% {
+    top: 100%;
+    scale: 1.02;
+  }
+}
+
+@keyframes river-dondolare {
+  0%,
+  100% {
+    transform: translateY(-3px) rotate(var(--river-rot, 0deg));
+  }
+
+  50% {
+    transform: translateY(3px) rotate(calc(var(--river-rot, 0deg) * -0.6));
+  }
+}
+
+@keyframes river-scorrere {
+  from {
+    transform: translateY(-8%);
+  }
+
+  to {
+    transform: translateY(8%);
+  }
+}
+
+/* Ondate larghe, con spinta laterale: la piena che sbatte. */
+@keyframes river-frangersi {
+  0%,
+  100% {
+    transform: translate3d(-1.4%, -2%, 0) skewX(1.2deg) scaleY(1);
+  }
+
+  30% {
+    transform: translate3d(1.3%, 1.6%, 0) skewX(-1.8deg) scaleY(1.07);
+  }
+
+  55% {
+    transform: translate3d(1.9%, -1.2%, 0) skewX(2deg) scaleY(0.96);
+  }
+
+  80% {
+    transform: translate3d(-1.1%, 2.2%, 0) skewX(-1.2deg) scaleY(1.05);
+  }
+}
+
+/* Sciabordio: le onde normali ondeggiano di lato, non solo in giù. */
+@keyframes river-sciabordio {
+  0%,
+  100% {
+    transform: translate3d(-1.5%, -3%, 0) skewY(0.6deg);
+  }
+
+  50% {
+    transform: translate3d(1.5%, 3%, 0) skewY(-0.8deg);
+  }
+}
+
+@keyframes river-lucciola {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translate3d(0, 0, 0) scale(0.8);
+  }
+
+  50% {
+    opacity: 0.95;
+    transform: translate3d(6px, -10px, 0) scale(1.1);
+  }
+}
+
+@keyframes river-respiro {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (max-width: 640px) {
+  .river-scena {
+    height: 330px;
+    border-radius: 16px;
+  }
+
+  .river-intro {
+    font-size: 13.5px;
+    margin-bottom: 12px;
+  }
+
+  .river-foglia-corpo {
+    padding: 6px 12px 6px 9px;
+    font-size: 12px;
+  }
+
+  /*
+   * Riga unica anche sul telefono: la tastiera e il testo restano
+   * vicini, senza il pulsante che allunga la colonna.
+   */
+  .river-composer {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .river-input {
+    padding: 11px 14px;
+  }
+
+  .river-invia {
+    width: auto;
+    padding: 11px 14px;
+  }
+
+  .river-invia-parola {
+    display: none;
+  }
+
+  .river-invia-glifo {
+    display: inline;
+  }
+
+  /* Mentre si scrive l'intestazione si stringe: entra tutto. */
+  .river-card.is-scrivendo .river-intro,
+  .river-card.is-scrivendo .river-piede {
+    display: none;
+  }
+
+  .river-card.is-scrivendo .river-scena {
+    height: 210px;
+  }
+
+  .river-piede {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .river-onda,
+  .river-lucciola,
+  .river-foglia-corpo,
+  .river-vuoto {
+    animation: none;
+  }
+
+  .river-scena.is-piena .river-onda-a,
+  .river-scena.is-piena .river-onda-b,
+  .river-scena.is-piena .river-onda-c,
+  .river-scena.is-piena .river-onda-piena {
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------
+   Il Fiume: suono, piena, sassi e memoria
+   --------------------------------------------------------------- */
+
+.river-head-azioni {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.river-suono {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+
+  border: 1px solid rgba(103, 232, 249, 0.3);
+  border-radius: 999px;
+  background: rgba(7, 21, 27, 0.8);
+
+  color: #a5f3fc;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+
+  transition:
+    border-color 0.25s ease,
+    background 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.river-suono:hover {
+  border-color: rgba(165, 243, 252, 0.65);
+}
+
+.river-suono.is-on {
+  border-color: rgba(244, 197, 66, 0.6);
+  background: rgba(244, 197, 66, 0.14);
+  color: #f4d77a;
+  box-shadow: 0 0 18px rgba(244, 197, 66, 0.22);
+}
+
+.river-badge.is-piena {
+  border-color: rgba(34, 211, 238, 0.7);
+  background: rgba(34, 211, 238, 0.18);
+  color: #cffafe;
+  animation: river-respiro 2.4s ease-in-out infinite;
+}
+
+/* Piena: l'acqua sale e la corrente si fa più veloce. */
+.river-acqua {
+  transition: background 0.9s ease;
+}
+
+.river-scena.is-piena .river-acqua {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(244, 254, 255, 0.3) 0%,
+      rgba(64, 190, 212, 0.24) 38%,
+      rgba(38, 168, 196, 0.3) 100%
+    );
+}
+
+/* Piena: le onde raddoppiano di presenza e si muovono di traverso. */
+.river-scena.is-piena .river-onda-a {
+  opacity: 0.66;
+  animation-duration: 5.2s;
+}
+
+.river-scena.is-piena .river-onda-b {
+  opacity: 0.52;
+  animation: river-sciabordio 4.4s ease-in-out infinite;
+}
+
+.river-scena.is-piena .river-onda-c {
+  opacity: 0.4;
+  animation: river-sciabordio 6.6s ease-in-out infinite reverse;
+}
+
+.river-scena.is-piena .river-onda-piena {
+  opacity: 0.82;
+  animation: river-frangersi 2.6s ease-in-out infinite;
+}
+
+.river-scena.is-piena .river-brume {
+  top: 54%;
+  background:
+    linear-gradient(
+      0deg,
+      rgba(226, 250, 255, 0.55),
+      rgba(214, 248, 255, 0.3) 46%,
+      rgba(206, 246, 255, 0.1) 78%,
+      transparent
+    );
+}
+
+/* In piena l'acqua in testa si illumina e respira. */
+.river-scena.is-piena::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+
+  background:
+    linear-gradient(
+      180deg,
+      rgba(233, 251, 255, 0.2),
+      transparent 46%
+    );
+
+  opacity: 0.9;
+  pointer-events: none;
+  animation: river-respiro 2.2s ease-in-out infinite;
+}
+
+/* I sassi: foglie rifiutate che affondano subito. */
+.river-sasso {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  z-index: 5;
+
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(300px, 70vw);
+  padding: 6px 13px 6px 10px;
+
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 999px 999px 8px 999px;
+  background:
+    linear-gradient(
+      135deg,
+      rgba(71, 85, 105, 0.95),
+      rgba(30, 41, 59, 0.95)
+    );
+
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+
+  transform: translate(-50%, 0);
+  animation: river-affondo 3.4s
+    cubic-bezier(0.4, 0.05, 0.7, 0.4) forwards;
+  pointer-events: none;
+}
+
+.river-sasso-glifo {
+  flex: 0 0 auto;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.river-sasso-testo {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@keyframes river-affondo {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -18px) scale(0.96);
+  }
+
+  12% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+
+  70% {
+    opacity: 0.85;
+    transform: translate(-50%, 22px) rotate(-2deg);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 46px) rotate(-4deg) scale(0.9);
+  }
+}
+
+.river-avviso {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+
+  border-left: 2px solid rgba(244, 197, 66, 0.6);
+  border-radius: 0 10px 10px 0;
+  background: rgba(244, 197, 66, 0.09);
+
+  color: #f4d77a;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* Memoria del fiume: le foglie passate, con la strada del pending. */
+.river-memoria {
+  margin-top: 14px;
+  padding-top: 10px;
+
+  border-top: 1px solid rgba(103, 232, 249, 0.14);
+}
+
+.river-memoria-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+
+  border: 1px solid rgba(103, 232, 249, 0.22);
+  border-radius: 999px;
+  background: rgba(7, 21, 27, 0.75);
+
+  color: #a5f3fc;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.river-memoria-toggle:hover {
+  border-color: rgba(165, 243, 252, 0.5);
+}
+
+.river-memoria-conteggio {
+  padding: 0 7px;
+
+  border-radius: 999px;
+  background: rgba(103, 232, 249, 0.18);
+
+  font-size: 11px;
+}
+
+.river-memoria-freccia {
+  margin-left: auto;
+
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.river-memoria-corpo {
+  margin-top: 10px;
+}
+
+.river-memoria-nota {
+  margin: 0 0 10px;
+
+  color: #7c8ea0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.river-memoria-vuoto {
+  margin: 0;
+
+  color: #64748b;
+  font-size: 12.5px;
+  font-style: italic;
+}
+
+.river-memoria-lista {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+
+  list-style: none;
+}
+
+.river-memoria-voce {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+
+  border: 1px solid rgba(103, 232, 249, 0.14);
+  border-radius: 14px;
+  background: rgba(8, 26, 34, 0.85);
+}
+
+.river-memoria-testo {
+  min-width: 0;
+  margin: 0;
+
+  color: #dbeafe;
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.river-memoria-azione {
+  flex: 0 0 auto;
+  padding: 6px 11px;
+
+  border: 1px solid rgba(165, 243, 252, 0.35);
+  border-radius: 999px;
+  background: rgba(103, 232, 249, 0.12);
+
+  color: #a5f3fc;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.river-memoria-azione:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.river-memoria-azione.is-fatto {
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.14);
+  color: #86efac;
+}
+
+.river-memoria-azione.is-errore {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.14);
+  color: #fca5a5;
+}
+
+@media (max-width: 640px) {
+  .river-head {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .river-head-azioni {
+    margin-left: auto;
+  }
+
+  .river-memoria-voce {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .river-memoria-azione {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .river-sasso,
+  .river-badge.is-piena {
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------
+   Il Fiume: appuntamenti
+   Il calendario trasforma un'ora in una foglia d'oro che scende
+   insieme alle altre.
+   --------------------------------------------------------------- */
+
+.river-calendario {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.1);
+  color: #fde68a;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.river-calendario:hover,
+.river-calendario:focus-visible,
+.river-calendario.is-on {
+  border-color: rgba(251, 191, 36, 0.72);
+  background: rgba(251, 191, 36, 0.2);
+  transform: translateY(-1px);
+}
+
+.river-appuntamento {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  border-radius: 14px;
+  background:
+    linear-gradient(
+      150deg,
+      rgba(24, 39, 47, 0.96),
+      rgba(11, 27, 33, 0.96)
+    );
+  animation: river-fiorire 0.28s ease-out;
+}
+
+.river-appuntamento-titolo {
+  color: #fde68a;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.river-appuntamento-nota {
+  margin: 3px 0 0;
+  color: #94a3b8;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.river-appuntamento-campo {
+  display: grid;
+  gap: 4px;
+}
+
+.river-appuntamento-campo > span {
+  color: #fbbf24;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.river-appuntamento-campo input {
+  width: 100%;
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid rgba(251, 191, 36, 0.22);
+  border-radius: 10px;
+  background: #07151b;
+  color: #e2f7fb;
+  font-family: inherit;
+  font-size: 13.5px;
+}
+
+.river-appuntamento-campo input:focus {
+  border-color: #fbbf24;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.14);
+}
+
+.river-appuntamento-azioni {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.river-appuntamento-invia {
+  padding: 9px 14px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fde68a, #f59e0b);
+  color: #2a1602;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.river-appuntamento-invia:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.river-appuntamento-annulla {
+  padding: 9px 12px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 999px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@keyframes river-fiorire {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.river-appuntamento-anteprima {
+  margin: 0;
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/*
+ * La rada: le barchette degli appuntamenti restano ormeggiate alla
+ * sorgente finché non arriva la loro ora, poi salpano.
+ */
+.river-rada {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  max-width: min(320px, 84%);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.river-barchetta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 5px 9px;
+  border: 1px solid rgba(253, 230, 138, 0.55);
+  border-radius: 12px 12px 20px 20px;
+  background:
+    linear-gradient(
+      160deg,
+      rgba(254, 243, 199, 0.96),
+      rgba(251, 191, 36, 0.86)
+    );
+  color: #3a2106;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow:
+    0 6px 16px rgba(6, 66, 82, 0.28),
+    0 0 20px rgba(255, 231, 170, 0.5);
+  transform-origin: 50% 100%;
+  animation: river-barca 4.6s ease-in-out infinite;
+}
+
+.river-barchetta:nth-child(2) {
+  animation-delay: -1.5s;
+}
+
+.river-barchetta:nth-child(3) {
+  animation-delay: -3s;
+}
+
+.river-barchetta-glifo {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.river-barchetta-ora {
+  font-variant-numeric: tabular-nums;
+}
+
+/* È l'ora: la barchetta prende la corrente e va alla foce. */
+.river-barchetta.is-partenza {
+  animation: river-salpo 2.6s ease-in forwards;
+}
+
+.river-rada-altre {
+  color: #4a2b05;
+  font-size: 10.5px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+@keyframes river-barca {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-1.1deg);
+  }
+
+  50% {
+    transform: translateY(-2px) rotate(1.1deg);
+  }
+}
+
+@keyframes river-salpo {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+
+  100% {
+    transform: translate(110px, 96px) rotate(10deg);
+    opacity: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .river-calendario {
+    width: 38px;
+    height: 38px;
+    font-size: 15px;
+  }
+
+  .river-rada {
+    top: 8px;
+    gap: 4px;
+    max-width: 90%;
+  }
+
+  .river-barchetta {
+    padding: 3px 10px 4px 8px;
+    font-size: 11px;
+  }
+
+  .river-appuntamento {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .river-appuntamento-campo input {
+    font-size: 16px;
+  }
+
+  .river-appuntamento-azioni {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .river-appuntamento,
+  .river-barchetta {
+    animation: none;
   }
 }

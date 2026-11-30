@@ -1,0 +1,1368 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query
+} from "firebase/firestore";
+
+import { db } from "../firebase";
+import { analizzaPubblicita } from "../utils/moderazione";
+import {
+  notificaNuovoPending,
+  notificaSpottedAnonimo
+} from "../services/pushSender";
+
+/*
+ * Il Fiume: una chat effimera dove chiunque lascia un pensiero che
+ * scivola via con la corrente e sparisce dopo dieci secondi.
+ * I messaggi vivono in riverMessages e vengono cancellati appena
+ * escono dalla scena, così il fiume resta sempre pulito.
+ */
+const COLLEZIONE = "riverMessages";
+const DURATA = 10000;
+const CARATTERI_MASSIMI = 80;
+const RITMO_AGGIORNAMENTO = 200;
+
+/* Con quattro voci contemporanee il fiume entra in piena. */
+const SOGLIA_PIENA = 4;
+
+/* Quante foglie passate restano nella memoria del fiume. */
+const MEMORIA_MASSIMA = 12;
+const CHIAVE_MEMORIA = "spotted-fiume-memoria";
+
+/* Ogni voce è una foglia diversa: il glifo dipende dal client. */
+const GLIFI = ["🍃", "🪶", "🌾", "🕊️", "🐟", "🌙"];
+
+const creaClientId = () => {
+  if (typeof window === "undefined") {
+    return "fiume";
+  }
+
+  try {
+    const salvato = window.sessionStorage.getItem(
+      "spotted-fiume-client"
+    );
+
+    if (salvato) {
+      return salvato;
+    }
+
+    const nuovo = `f-${Math.random()
+      .toString(36)
+      .slice(2, 10)}`;
+
+    window.sessionStorage.setItem(
+      "spotted-fiume-client",
+      nuovo
+    );
+
+    return nuovo;
+  } catch (errore) {
+    return "fiume";
+  }
+};
+
+/* La memoria sopravvive a un ricarico della pagina. */
+const leggiMemoriaSalvata = () => {
+  if (typeof window === "undefined") {
+    return [];
+  }
+
+  try {
+    const salvata = JSON.parse(
+      window.sessionStorage.getItem(CHIAVE_MEMORIA) || "[]"
+    );
+
+    if (!Array.isArray(salvata)) {
+      return [];
+    }
+
+    return salvata
+      .filter(
+        (voce) =>
+          voce &&
+          typeof voce.id === "string" &&
+          typeof voce.text === "string" &&
+          voce.text.trim()
+      )
+      .slice(0, MEMORIA_MASSIMA);
+  } catch (errore) {
+    return [];
+  }
+};
+
+const hashTesto = (valore) => {
+  let hash = 0;
+
+  for (let i = 0; i < valore.length; i += 1) {
+    hash = (hash * 31 + valore.charCodeAt(i)) % 100000;
+  }
+
+  return hash;
+};
+
+/*
+ * Corsia, inclinazione e ritardo visivo: la corrente scende dall'alto
+ * verso il basso e non è mai dritta.
+ */
+const stileFoglia = (id) => {
+  const hash = hashTesto(id);
+  const corsie = [26, 36, 46, 56, 66, 74];
+  const corsia = corsie[hash % corsie.length];
+  const scarto = (hash % 3) - 1;
+  const rotazione = ((hash % 11) - 5) * 0.6;
+
+  return {
+    corsia: corsia + scarto,
+    /* Uno scarto verticale evita che due foglie si accavallino. */
+    salto: (hash % 7) * 10,
+    rotazione,
+    glifo: GLIFI[hash % GLIFI.length]
+  };
+};
+
+/*
+ * Appuntamenti: "ci vediamo alle 18:30". Il calendario mette in
+ * acqua una barchetta che resta ormeggiata nella rada finché non
+ * arriva l'ora scelta, poi salpa e sparisce.
+ */
+const BARCHETTE_IN_RADA = 3;
+const PARTENZA_BARCHETTA = 2600;
+
+const dueCifre = (numero) => String(numero).padStart(2, "0");
+
+const valorePerInput = (ms) => {
+  const quando = new Date(ms);
+
+  return `${quando.getFullYear()}-${dueCifre(
+    quando.getMonth() + 1
+  )}-${dueCifre(quando.getDate())}T${dueCifre(
+    quando.getHours()
+  )}:${dueCifre(quando.getMinutes())}`;
+};
+
+/* Di default un'ora avanti, sullo scatto del quarto d'ora. */
+const prossimoAppuntamento = () => {
+  const quando = new Date(Date.now() + 60 * 60 * 1000);
+
+  quando.setSeconds(0, 0);
+  quando.setMinutes(Math.ceil(quando.getMinutes() / 15) * 15);
+
+  return valorePerInput(quando.getTime());
+};
+
+const etichettaAppuntamento = (ms) => {
+  const quando = new Date(ms);
+
+  if (Number.isNaN(quando.getTime())) {
+    return "";
+  }
+
+  const ora = `${dueCifre(quando.getHours())}:${dueCifre(
+    quando.getMinutes()
+  )}`;
+  const oggi = new Date();
+  const inizioOggi = new Date(
+    oggi.getFullYear(),
+    oggi.getMonth(),
+    oggi.getDate()
+  ).getTime();
+  const inizioGiorno = new Date(
+    quando.getFullYear(),
+    quando.getMonth(),
+    quando.getDate()
+  ).getTime();
+  const giorni = Math.round((inizioGiorno - inizioOggi) / 86400000);
+
+  if (giorni === 0) {
+    return `oggi ${ora}`;
+  }
+
+  if (giorni === 1) {
+    return `domani ${ora}`;
+  }
+
+  if (giorni === -1) {
+    return `ieri ${ora}`;
+  }
+
+  return `${quando.toLocaleDateString("it-IT", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short"
+  })} ${ora}`;
+};
+
+const etaMessaggio = (messaggio, adesso) => {
+  const istante = Number(messaggio.createdAtMs);
+
+  if (Number.isFinite(istante) && istante > 0) {
+    return adesso - istante;
+  }
+
+  const data = new Date(messaggio.createdAt || 0).getTime();
+
+  return Number.isNaN(data) ? DURATA : adesso - data;
+};
+
+/* Chiave per non ripetere due volte la stessa foglia in memoria. */
+const chiaveTesto = (testo) =>
+  String(testo || "")
+    .trim()
+    .toLowerCase();
+
+function RiverChat({ user, isAdmin = false }) {
+  const [messaggi, setMessaggi] = useState([]);
+  const [adesso, setAdesso] = useState(() => Date.now());
+  const [testo, setTesto] = useState("");
+  const [invio, setInvio] = useState(false);
+  const [errore, setErrore] = useState("");
+  const [avviso, setAvviso] = useState("");
+  const [sassi, setSassi] = useState([]);
+  const [barchette, setBarchette] = useState([]);
+  const [suono, setSuono] = useState(false);
+  const [memoria, setMemoria] = useState(leggiMemoriaSalvata);
+  const [memoriaAperta, setMemoriaAperta] = useState(false);
+  const [inviate, setInviate] = useState({});
+  const [scrivendo, setScrivendo] = useState(false);
+  const [appuntamentoAperto, setAppuntamentoAperto] = useState(false);
+  const [appuntamentoQuando, setAppuntamentoQuando] = useState(
+    prossimoAppuntamento
+  );
+
+  const clientIdRef = useRef(creaClientId());
+  const pulizieRef = useRef(new Set());
+  const visteRef = useRef(new Map());
+  const inputRef = useRef(null);
+  const audioRef = useRef(null);
+  const appuntamentoRef = useRef(null);
+
+  /* La corrente arriva in tempo reale: leggo solo l'ultimo tratto. */
+  useEffect(() => {
+    const messaggiQuery = query(
+      collection(db, COLLEZIONE),
+      orderBy("createdAtMs", "desc"),
+      limit(40)
+    );
+
+    return onSnapshot(
+      messaggiQuery,
+      (snapshot) => {
+        setMessaggi(
+          snapshot.docs.map((documento) => ({
+            id: documento.id,
+            ...documento.data()
+          }))
+        );
+
+        setErrore("");
+      },
+      (erroreFiume) => {
+        console.error(
+          "Errore nel caricamento del fiume:",
+          erroreFiume
+        );
+
+        setErrore(
+          `Il fiume è in secca: ${erroreFiume.message}`
+        );
+      }
+    );
+  }, []);
+
+  /*
+   * La rada: solo i documenti con un'ora di appuntamento hanno
+   * appuntamentoMs, quindi l'ordine su quel campo pesca soltanto
+   * le barchette, senza filtri composti.
+   */
+  useEffect(() => {
+    const barcheQuery = query(
+      collection(db, COLLEZIONE),
+      orderBy("appuntamentoMs", "asc"),
+      limit(20)
+    );
+
+    return onSnapshot(
+      barcheQuery,
+      (snapshot) => {
+        setBarchette(
+          snapshot.docs.map((documento) => ({
+            id: documento.id,
+            ...documento.data()
+          }))
+        );
+      },
+      (erroreRada) => {
+        console.warn(
+          "La rada delle barchette non risponde:",
+          erroreRada
+        );
+      }
+    );
+  }, []);
+
+  /* Un battito leggero fa sparire le foglie allo scadere dei 10 secondi. */
+  useEffect(() => {
+    const battito = window.setInterval(
+      () => setAdesso(Date.now()),
+      RITMO_AGGIORNAMENTO
+    );
+
+    return () => window.clearInterval(battito);
+  }, []);
+
+  /* Il fiume ricorda anche dopo un ricarico. */
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        CHIAVE_MEMORIA,
+        JSON.stringify(memoria)
+      );
+    } catch (erroreSalvataggio) {
+      /* Uno spazio pieno non deve fermare il fiume. */
+    }
+  }, [memoria]);
+
+  /*
+   * Le foglie passate da un pezzo vengono tolte dal database.
+   * Se le regole non lo permettono, il messaggio resta invisibile
+   * lato client: nessun errore mostrato all'utente.
+   */
+  useEffect(() => {
+    messaggi.forEach((messaggio) => {
+      /* Le barchette aspettano l'ora: non sono foglie. */
+      if (messaggio.tipo === "appuntamento") {
+        return;
+      }
+
+      const eta = etaMessaggio(messaggio, Date.now());
+
+      if (eta < DURATA + 4000) {
+        return;
+      }
+
+      if (pulizieRef.current.has(messaggio.id)) {
+        return;
+      }
+
+      pulizieRef.current.add(messaggio.id);
+
+      deleteDoc(doc(db, COLLEZIONE, messaggio.id)).catch(
+        () => {}
+      );
+    });
+  }, [messaggi]);
+
+  const visibili = useMemo(
+    () =>
+      messaggi
+        .map((messaggio) => ({
+          ...messaggio,
+          eta: etaMessaggio(messaggio, adesso)
+        }))
+        /* Le barchette non scendono con la corrente: stanno in rada. */
+        .filter(
+          (messaggio) => messaggio.tipo !== "appuntamento"
+        )
+        .filter(
+          (messaggio) =>
+            messaggio.eta >= 0 && messaggio.eta < DURATA
+        )
+        .sort((prima, seconda) => seconda.eta - prima.eta),
+    [messaggi, adesso]
+  );
+
+  /*
+   * Una barchetta resta in acqua fino all'ora scelta: poi salpa,
+   * porta via la sua scia e viene tolta dal database.
+   */
+  const barchetteInAcqua = useMemo(
+    () =>
+      barchette
+        .filter((barchetta) => {
+          const quando = Number(barchetta.appuntamentoMs);
+
+          return (
+            Number.isFinite(quando) &&
+            adesso < quando + PARTENZA_BARCHETTA
+          );
+        })
+        .sort(
+          (prima, seconda) =>
+            Number(prima.appuntamentoMs) -
+            Number(seconda.appuntamentoMs)
+        ),
+    [barchette, adesso]
+  );
+
+  /* Le barchette salpate non restano appese al database. */
+  useEffect(() => {
+    barchette.forEach((barchetta) => {
+      const quando = Number(barchetta.appuntamentoMs);
+
+      if (
+        !Number.isFinite(quando) ||
+        adesso < quando + PARTENZA_BARCHETTA + 1500 ||
+        pulizieRef.current.has(barchetta.id)
+      ) {
+        return;
+      }
+
+      pulizieRef.current.add(barchetta.id);
+
+      deleteDoc(
+        doc(db, COLLEZIONE, barchetta.id)
+      ).catch(() => {});
+    });
+  }, [barchette, adesso]);
+
+  /*
+   * Quando una foglia esce dalla scena finisce nella memoria del
+   * fiume: da lì può diventare uno spotted, mai pubblicato da solo.
+   */
+  useEffect(() => {
+    /* La memoria è roba da amministratori: per gli altri non esiste. */
+    if (!isAdmin) {
+      visteRef.current.clear();
+      return;
+    }
+
+    const presenti = new Set(
+      visibili.map((messaggio) => messaggio.id)
+    );
+    const uscite = [];
+
+    visteRef.current.forEach((voce, id) => {
+      if (!presenti.has(id)) {
+        uscite.push(voce);
+        visteRef.current.delete(id);
+      }
+    });
+
+    visibili.forEach((messaggio) => {
+      visteRef.current.set(messaggio.id, {
+        id: messaggio.id,
+        text: messaggio.text
+      });
+    });
+
+    if (uscite.length === 0) {
+      return;
+    }
+
+    setMemoria((precedenti) => {
+      const unite = [...uscite, ...precedenti];
+      const senzaDoppioni = unite.filter(
+        (voce, indice, elenco) =>
+          elenco.findIndex(
+            (altra) =>
+              chiaveTesto(altra.text) === chiaveTesto(voce.text)
+          ) === indice
+      );
+
+      return senzaDoppioni.slice(0, MEMORIA_MASSIMA);
+    });
+  }, [visibili, isAdmin]);
+
+  /* Chiudo il fiume sonoro quando la card sparisce. */
+  useEffect(() => {
+    return () => {
+      const audio = audioRef.current;
+      audioRef.current = null;
+
+      if (!audio) {
+        return;
+      }
+
+      try {
+        audio.sorgente.stop();
+        audio.respiro.stop();
+        audio.ctx.close();
+      } catch (erroreChiusura) {
+        /* Il contesto era già chiuso: niente da fare. */
+      }
+    };
+  }, []);
+
+  /*
+   * Sul telefono la tastiera si apre e sposta tutta la pagina. Torno
+   * a incollare la riga di scrittura sopra la tastiera, così si
+   * vedono insieme la tastiera e il fiume, senza vuoti in mezzo.
+   */
+  useEffect(() => {
+    const input = inputRef.current;
+    const vista = window.visualViewport;
+
+    if (!input) {
+      return;
+    }
+
+    const sopraLaTastiera = () => {
+      if (document.activeElement !== input) {
+        return;
+      }
+
+      const riga = input.closest(".river-composer");
+
+      if (!riga) {
+        return;
+      }
+
+      const fondo = vista
+        ? vista.offsetTop + vista.height
+        : window.innerHeight;
+
+      /* Otto pixel di respiro tra la riga e la tastiera. */
+      const scarto = riga.getBoundingClientRect().bottom - (fondo - 8);
+
+      if (Math.abs(scarto) > 2) {
+        window.scrollBy({ top: scarto, behavior: "auto" });
+      }
+    };
+
+    let attesa = null;
+
+    const accendi = () => {
+      window.clearTimeout(attesa);
+      setScrivendo(true);
+      window.requestAnimationFrame(sopraLaTastiera);
+    };
+
+    /*
+     * Tocco sul pulsante: la pagina si allarga un attimo dopo, così il
+     * dito trova ancora il pulsante dove l'ha toccato.
+     */
+    const spegni = () => {
+      attesa = window.setTimeout(() => setScrivendo(false), 220);
+    };
+
+    input.addEventListener("focus", accendi);
+    input.addEventListener("blur", spegni);
+
+    /* La tastiera impiega un attimo ad aprirsi: riallineo quando cambia. */
+    if (vista) {
+      vista.addEventListener("resize", sopraLaTastiera);
+    }
+
+    return () => {
+      window.clearTimeout(attesa);
+      input.removeEventListener("focus", accendi);
+      input.removeEventListener("blur", spegni);
+
+      if (vista) {
+        vista.removeEventListener("resize", sopraLaTastiera);
+      }
+    };
+  }, []);
+
+  /*
+   * Il riquadro si apre direttamente sul calendario di sistema:
+   * si sceglie giorno e ora, nient'altro da scrivere.
+   */
+  useEffect(() => {
+    if (!appuntamentoAperto) {
+      return;
+    }
+
+    const campo = appuntamentoRef.current;
+
+    if (!campo) {
+      return;
+    }
+
+    campo.focus({ preventScroll: true });
+
+    const attesa = window.setTimeout(() => {
+      try {
+        campo.showPicker?.();
+      } catch (erroreCalendario) {
+        /* Alcuni browser aprono il calendario solo al tocco. */
+      }
+    }, 80);
+
+    return () => window.clearTimeout(attesa);
+  }, [appuntamentoAperto]);
+
+  const alternaSuono = () => {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    if (suono) {
+      const audio = audioRef.current;
+      audioRef.current = null;
+      setSuono(false);
+
+      if (!audio) {
+        return;
+      }
+
+      try {
+        audio.guadagno.gain.cancelScheduledValues(
+          audio.ctx.currentTime
+        );
+        audio.guadagno.gain.setTargetAtTime(
+          0,
+          audio.ctx.currentTime,
+          0.15
+        );
+
+        window.setTimeout(() => {
+          try {
+            audio.sorgente.stop();
+            audio.respiro.stop();
+            audio.ctx.close();
+          } catch (erroreChiusura) {
+            /* Già fermo. */
+          }
+        }, 700);
+      } catch (erroreSuono) {
+        console.warn(
+          "Suono del fiume non fermato:",
+          erroreSuono
+        );
+      }
+
+      return;
+    }
+
+    const Contesto =
+      window.AudioContext || window.webkitAudioContext;
+
+    if (!Contesto) {
+      setAvviso(
+        "Questo browser non sa far scorrere il fiume in audio."
+      );
+
+      return;
+    }
+
+    try {
+      const ctx = new Contesto();
+      const buffer = ctx.createBuffer(
+        1,
+        ctx.sampleRate * 2,
+        ctx.sampleRate
+      );
+      const dati = buffer.getChannelData(0);
+      let precedente = 0;
+
+      for (let i = 0; i < dati.length; i += 1) {
+        const bianco = Math.random() * 2 - 1;
+        precedente = (precedente + 0.02 * bianco) / 1.02;
+        dati[i] = precedente * 3.4;
+      }
+
+      const sorgente = ctx.createBufferSource();
+      sorgente.buffer = buffer;
+      sorgente.loop = true;
+
+      const filtro = ctx.createBiquadFilter();
+      filtro.type = "lowpass";
+      filtro.frequency.value = 1100;
+      filtro.Q.value = 0.7;
+
+      const guadagno = ctx.createGain();
+      guadagno.gain.value = 0;
+
+      /* Un respiro lento fa salire e scendere l'acqua. */
+      const respiro = ctx.createOscillator();
+      respiro.frequency.value = 0.09;
+
+      const respiroGain = ctx.createGain();
+      respiroGain.gain.value = 0.03;
+
+      sorgente.connect(filtro);
+      filtro.connect(guadagno);
+      respiro.connect(respiroGain);
+      respiroGain.connect(guadagno.gain);
+      guadagno.connect(ctx.destination);
+
+      sorgente.start();
+      respiro.start();
+
+      if (ctx.state === "suspended") {
+        ctx.resume();
+      }
+
+      guadagno.gain.linearRampToValueAtTime(
+        0.06,
+        ctx.currentTime + 1.6
+      );
+
+      audioRef.current = {
+        ctx,
+        sorgente,
+        respiro,
+        guadagno
+      };
+
+      setSuono(true);
+      setAvviso("");
+    } catch (erroreSuono) {
+      console.warn(
+        "Suono del fiume non avviato:",
+        erroreSuono
+      );
+
+      setAvviso(
+        "Il fiume non riesce a suonare in questo momento."
+      );
+    }
+  };
+
+  const piena = visibili.length >= SOGLIA_PIENA;
+
+  const inviaMessaggio = async (evento) => {
+    evento.preventDefault();
+
+    const pulito = testo.trim().slice(0, CARATTERI_MASSIMI);
+
+    if (!pulito || invio) {
+      return;
+    }
+
+    /*
+     * Link, contatti e linguaggio promozionale non scendono nel
+     * fiume: la foglia diventa un sasso e affonda subito.
+     */
+    const analisi = analizzaPubblicita(pulito);
+
+    if (analisi.rilevata) {
+      const sasso = {
+        id: `sasso-${Date.now()}`,
+        text: pulito
+      };
+
+      setTesto("");
+      setErrore("");
+      setSassi((precedenti) => [...precedenti, sasso]);
+      setAvviso(
+        "Quella foglia era un sasso: niente link, contatti o pubblicità. Riprova senza."
+      );
+
+      window.setTimeout(() => {
+        setSassi((precedenti) =>
+          precedenti.filter((voce) => voce.id !== sasso.id)
+        );
+      }, 3400);
+
+      return;
+    }
+
+    setInvio(true);
+    setErrore("");
+    setAvviso("");
+
+    const adessoInvio = Date.now();
+
+    try {
+      const creato = await addDoc(
+        collection(db, COLLEZIONE),
+        {
+          text: pulito,
+          createdAt: new Date(adessoInvio).toISOString(),
+          createdAtMs: adessoInvio,
+          authorId: user?.uid || "anonimo",
+          clientId: clientIdRef.current
+        }
+      );
+
+      setTesto("");
+      setAdesso(Date.now());
+      /* Il cursore resta in acqua: la tastiera non si chiude. */
+      inputRef.current?.focus({ preventScroll: true });
+
+      /* La foglia si toglie dal fiume appena supera la foce. */
+      window.setTimeout(() => {
+        deleteDoc(doc(db, COLLEZIONE, creato.id)).catch(
+          () => {}
+        );
+      }, DURATA + 2500);
+    } catch (erroreInvio) {
+      console.error(
+        "Messaggio non affidato alla corrente:",
+        erroreInvio
+      );
+
+      setErrore(
+        `Messaggio non inviato: ${erroreInvio.message}`
+      );
+    } finally {
+      setInvio(false);
+    }
+  };
+
+  /*
+   * L'appuntamento è una foglia speciale: porta l'ora in chiaro,
+   * così chi è nel fiume in quel momento sa quando trovarsi.
+   */
+  const inviaAppuntamento = async (evento) => {
+    evento.preventDefault();
+
+    if (invio) {
+      return;
+    }
+
+    const quando = new Date(appuntamentoQuando).getTime();
+
+    if (!Number.isFinite(quando)) {
+      setAvviso("Scegli il giorno e l'ora dell'appuntamento.");
+      return;
+    }
+
+    if (quando < Date.now() + 60000) {
+      setAvviso(
+        "Scegli un'ora futura: la barchetta deve avere il tempo di arrivare."
+      );
+      return;
+    }
+
+    const etichetta = etichettaAppuntamento(quando);
+
+    setInvio(true);
+    setErrore("");
+    setAvviso("");
+
+    const adessoInvio = Date.now();
+
+    try {
+      await addDoc(
+        collection(db, COLLEZIONE),
+        {
+          text: etichetta,
+          tipo: "appuntamento",
+          appuntamentoMs: quando,
+          appuntamento: new Date(quando).toISOString(),
+          createdAt: new Date(adessoInvio).toISOString(),
+          createdAtMs: adessoInvio,
+          authorId: user?.uid || "anonimo",
+          clientId: clientIdRef.current
+        }
+      );
+
+      setAdesso(Date.now());
+      setAppuntamentoQuando(prossimoAppuntamento());
+      setAppuntamentoAperto(false);
+      setAvviso(
+        `⛵ Barchetta in rada: ${etichetta}. Resta in acqua fino a quell'ora.`
+      );
+    } catch (erroreInvio) {
+      console.error(
+        "Appuntamento non affidato alla corrente:",
+        erroreInvio
+      );
+
+      setErrore(
+        `Appuntamento non inviato: ${erroreInvio.message}`
+      );
+    } finally {
+      setInvio(false);
+    }
+  };
+
+  /*
+   * Dalla memoria del fiume allo spotted: si passa sempre dal
+   * pending, nessuna foglia viene pubblicata da sola.
+   */
+  const mandaInPending = async (voce) => {
+    if (!isAdmin) {
+      return;
+    }
+
+    if (
+      inviate[voce.id] === "invio" ||
+      inviate[voce.id] === "fatto"
+    ) {
+      return;
+    }
+
+    setInviate((precedenti) => ({
+      ...precedenti,
+      [voce.id]: "invio"
+    }));
+    setAvviso("");
+    setErrore("");
+
+    try {
+      const creato = await addDoc(
+        collection(db, "pendingPosts"),
+        {
+          text: voce.text,
+          authorId: user?.uid || "anonimo",
+          createdAt: new Date().toISOString(),
+          status: "pending",
+          reports: 0,
+          reportedBy: [],
+          flagReason: null,
+          origine: "fiume"
+        }
+      );
+
+      const notifica = user
+        ? notificaNuovoPending(creato.id)
+        : notificaSpottedAnonimo({
+            pendingPostId: creato.id
+          });
+
+      notifica.catch((erroreNotifica) => {
+        console.warn(
+          "Spotted dalla memoria del fiume, notifica non inviata:",
+          erroreNotifica
+        );
+      });
+
+      setInviate((precedenti) => ({
+        ...precedenti,
+        [voce.id]: "fatto"
+      }));
+      setAvviso(
+        "Foglia salvata: è in approvazione, nessuno la vede prima di un admin."
+      );
+    } catch (errorePending) {
+      console.error(
+        "Foglia non salvata dalla memoria del fiume:",
+        errorePending
+      );
+
+      setInviate((precedenti) => ({
+        ...precedenti,
+        [voce.id]: "errore"
+      }));
+      setAvviso(
+        `Non è stato possibile salvare la foglia: ${errorePending.message}`
+      );
+    }
+  };
+
+  return (
+    <section
+      className={`section-card river-card${
+        scrivendo ? " is-scrivendo" : ""
+      }`}
+    >
+      <div className="river-head">
+        <div>
+          <span className="river-eyebrow">
+            Dieci secondi, poi acqua
+          </span>
+          <h2>🌊 Il Fiume</h2>
+        </div>
+
+        <div className="river-head-azioni">
+          <button
+            type="button"
+            className={`river-suono${suono ? " is-on" : ""}`}
+            onClick={alternaSuono}
+            aria-pressed={suono}
+            title={
+              suono
+                ? "Zittisci il fiume"
+                : "Ascolta il fiume"
+            }
+          >
+            {suono ? "🔊" : "🔈"}
+            <span className="river-suono-testo">
+              {suono ? "Zitto" : "Ascolta"}
+            </span>
+          </button>
+
+          <span
+            className={`river-badge${
+              piena ? " is-piena" : ""
+            }`}
+          >
+            {piena ? "🌊 Piena" : "⏳ 10s"}
+          </span>
+        </div>
+      </div>
+
+      <p className="river-intro">
+        Una chat che non resta. Scrivi quello che ti passa per la
+        testa e affidalo alla corrente: la foglia scende piano e
+        resta sullo schermo dieci secondi, poi non esiste più.
+        Nessuno può rileggerla, nemmeno tu. Puoi scriverne quante
+        vuoi, una dopo l'altra: ognuna scende per conto suo. Le
+        foglie con link o pubblicità affondano come sassi. Se hai
+        un'ora in mente, il 📅 mette in acqua una barchetta: resta
+        ormeggiata in rada, con giorno e ora, finché non arriva quel
+        momento. Poi salpa.
+      </p>
+
+      <div
+        className={`river-scena${piena ? " is-piena" : ""}`}
+        role="log"
+        aria-live="polite"
+        aria-label="Messaggi che scorrono nel fiume"
+      >
+        <div className="river-cielo" aria-hidden="true">
+          <span className="river-lucciola river-lucciola-a" />
+          <span className="river-lucciola river-lucciola-b" />
+          <span className="river-lucciola river-lucciola-c" />
+        </div>
+
+        <div className="river-acqua" aria-hidden="true">
+          <span className="river-riflesso" />
+          <span className="river-onda river-onda-a" />
+          <span className="river-onda river-onda-b" />
+          <span className="river-onda river-onda-c" />
+          {/* Si accende solo in piena: le ondate che sbattono. */}
+          <span className="river-onda river-onda-piena" />
+        </div>
+
+        <div className="river-brume" aria-hidden="true" />
+
+        {/*
+         * La rada: le barchette degli appuntamenti restano qui,
+         * ormeggiate, finché non arriva la loro ora.
+         */}
+        {barchetteInAcqua.length > 0 && (
+          <div
+            className="river-rada"
+            aria-label="Appuntamenti in attesa"
+          >
+            {barchetteInAcqua
+              .slice(0, BARCHETTE_IN_RADA)
+              .map((barchetta) => {
+                const quando = Number(barchetta.appuntamentoMs);
+                const partita = adesso >= quando;
+
+                return (
+                  <div
+                    key={barchetta.id}
+                    className={`river-barchetta${
+                      partita ? " is-partenza" : ""
+                    }`}
+                    title={
+                      partita
+                        ? "È l'ora: la barchetta salpa"
+                        : "Appuntamento in attesa"
+                    }
+                  >
+                    <span
+                      className="river-barchetta-glifo"
+                      aria-hidden="true"
+                    >
+                      ⛵
+                    </span>
+                    <span className="river-barchetta-ora">
+                      {etichettaAppuntamento(quando)}
+                    </span>
+                  </div>
+                );
+              })}
+
+            {barchetteInAcqua.length > BARCHETTE_IN_RADA && (
+              <span className="river-rada-altre">
+                +{barchetteInAcqua.length - BARCHETTE_IN_RADA} in
+                rada
+              </span>
+            )}
+          </div>
+        )}
+
+        {visibili.map((messaggio) => {
+          const stile = stileFoglia(messaggio.id);
+          const secondi = Math.min(
+            DURATA,
+            Math.max(0, messaggio.eta)
+          ) / 1000;
+          return (
+            <div
+              key={messaggio.id}
+              className="river-foglia"
+              style={{
+                left: `${stile.corsia}%`,
+                /*
+                 * La foglia non esce mai dalla corrente: la sua
+                 * larghezza tiene conto della corsia, così il testo
+                 * si legge tutto senza finire tagliato sul bordo.
+                 */
+                maxWidth: `min(340px, 66vw, ${
+                  Math.min(stile.corsia, 100 - stile.corsia) * 2
+                }%)`,
+                "--river-salto": `${stile.salto}px`,
+                animationDelay: `-${secondi}s`
+              }}
+            >
+              <div
+                className="river-foglia-corpo"
+                style={{
+                  "--river-rot": `${stile.rotazione}deg`
+                }}
+              >
+                <span
+                  className="river-foglia-glifo"
+                  aria-hidden="true"
+                >
+                  {stile.glifo}
+                </span>
+                <span className="river-foglia-testo">
+                  {messaggio.text}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+
+        {sassi.map((sasso) => (
+          <div
+            key={sasso.id}
+            className="river-sasso"
+            aria-hidden="true"
+          >
+            <span className="river-sasso-glifo">🪨</span>
+            <span className="river-sasso-testo">
+              {sasso.text}
+            </span>
+          </div>
+        ))}
+
+        {visibili.length === 0 &&
+          sassi.length === 0 &&
+          barchetteInAcqua.length === 0 &&
+          !errore && (
+            <p className="river-vuoto">
+              La corrente è liscia.
+              <br />
+              Lancia la prima foglia 🌿
+            </p>
+          )}
+      </div>
+
+      {appuntamentoAperto && (
+        <form
+          className="river-appuntamento"
+          onSubmit={inviaAppuntamento}
+        >
+          <div>
+            <span className="river-appuntamento-titolo">
+              ⛵ Un appuntamento
+            </span>
+            <p className="river-appuntamento-nota">
+              Scegli giorno e ora dal calendario: la barchetta
+              resta in acqua finché non arriva quel momento.
+            </p>
+          </div>
+
+          <label className="river-appuntamento-campo">
+            <span>Giorno e ora</span>
+            <input
+              ref={appuntamentoRef}
+              type="datetime-local"
+              value={appuntamentoQuando}
+              onChange={(evento) =>
+                setAppuntamentoQuando(evento.target.value)
+              }
+              required
+            />
+          </label>
+
+          {etichettaAppuntamento(
+            new Date(appuntamentoQuando).getTime()
+          ) && (
+            <p className="river-appuntamento-anteprima">
+              In rada: ⛵{" "}
+              {etichettaAppuntamento(
+                new Date(appuntamentoQuando).getTime()
+              )}
+            </p>
+          )}
+
+          <div className="river-appuntamento-azioni">
+            <button
+              type="submit"
+              className="river-appuntamento-invia"
+              disabled={invio}
+            >
+              Metti in acqua ⛵
+            </button>
+
+            <button
+              type="button"
+              className="river-appuntamento-annulla"
+              onClick={() => setAppuntamentoAperto(false)}
+            >
+              Annulla
+            </button>
+          </div>
+        </form>
+      )}
+
+      <form
+        className="river-composer"
+        onSubmit={inviaMessaggio}
+      >
+        <button
+          type="button"
+          className={`river-calendario${
+            appuntamentoAperto ? " is-on" : ""
+          }`}
+          aria-expanded={appuntamentoAperto}
+          aria-label="Aggiungi un appuntamento al fiume"
+          title="Dai un'ora: ci si trova"
+          onClick={() =>
+            setAppuntamentoAperto((aperto) => !aperto)
+          }
+        >
+          📅
+        </button>
+
+        <input
+          ref={inputRef}
+          type="text"
+          className="river-input"
+          value={testo}
+          maxLength={CARATTERI_MASSIMI}
+          placeholder="Affida un pensiero alla corrente…"
+          aria-label="Messaggio per il fiume"
+          onChange={(evento) =>
+            setTesto(evento.target.value)
+          }
+        />
+
+        {/*
+         * Il tocco non deve togliere il fuoco all'input: senza il
+         * preventDefault la tastiera si chiuderebbe a ogni invio.
+         */}
+        <button
+          type="submit"
+          className="river-invia"
+          aria-label="Lascia andare il messaggio nel fiume"
+          disabled={invio || !testo.trim()}
+          onPointerDown={(evento) => evento.preventDefault()}
+        >
+          {invio ? (
+            "…"
+          ) : (
+            <>
+              <span className="river-invia-parola">
+                Lascia andare
+              </span>
+              <span className="river-invia-glifo">🌿</span>
+            </>
+          )}
+        </button>
+      </form>
+
+      <div className="river-piede">
+        <span className="river-conteggio">
+          {visibili.length === 0
+            ? "Nessuna voce nella corrente"
+            : `${visibili.length} ${
+                visibili.length === 1 ? "voce" : "voci"
+              } nella corrente`}
+        </span>
+
+        <span className="river-nota">
+          Foglie anonime · dieci secondi in acqua
+        </span>
+      </div>
+
+      {isAdmin && (
+        <div className="river-memoria">
+          <button
+            type="button"
+            className="river-memoria-toggle"
+            aria-expanded={memoriaAperta}
+            onClick={() =>
+              setMemoriaAperta((aperta) => !aperta)
+            }
+          >
+            🫧 Memoria del fiume
+            {memoria.length > 0 && (
+              <span className="river-memoria-conteggio">
+                {memoria.length}
+              </span>
+            )}
+            <span className="river-memoria-freccia">
+              {memoriaAperta ? "▾" : "▸"}
+            </span>
+          </button>
+
+          {memoriaAperta && (
+            <div className="river-memoria-corpo">
+              <p className="river-memoria-nota">
+                Solo gli admin vedono questa memoria. Le foglie
+                appena passate si possono mandare come spotted:
+                finiscono sempre in approvazione, mai online da
+                sole.
+              </p>
+
+              {memoria.length === 0 ? (
+                <p className="river-memoria-vuoto">
+                  Il fiume non ricorda ancora niente.
+                </p>
+              ) : (
+                <ul className="river-memoria-lista">
+                  {memoria.map((voce) => {
+                    const stato = inviate[voce.id] || "";
+
+                    return (
+                      <li
+                        key={voce.id}
+                        className="river-memoria-voce"
+                      >
+                        <p className="river-memoria-testo">
+                          {voce.text}
+                        </p>
+
+                        <button
+                          type="button"
+                          className={`river-memoria-azione${
+                            stato === "fatto"
+                              ? " is-fatto"
+                              : ""
+                          }${
+                            stato === "errore"
+                              ? " is-errore"
+                              : ""
+                          }`}
+                          disabled={
+                            stato === "invio" ||
+                            stato === "fatto"
+                          }
+                          onClick={() =>
+                            mandaInPending(voce)
+                          }
+                        >
+                          {stato === "fatto"
+                            ? "In approvazione ✓"
+                            : stato === "invio"
+                            ? "Invio…"
+                            : stato === "errore"
+                            ? "Riprova"
+                            : "📩 Spotted"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {avviso && (
+        <p className="river-avviso" role="status">
+          {avviso}
+        </p>
+      )}
+
+      {errore && (
+        <p className="river-errore" role="alert">
+          {errore}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export default RiverChat;

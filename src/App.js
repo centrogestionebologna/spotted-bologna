@@ -9,6 +9,7 @@ import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
 import NotificationSettings from "./components/NotificationSettings";
 import QuestionBox from "./components/QuestionBox";
+import RiverChat from "./components/RiverChat";
 
 import "./App.css";
 
@@ -59,7 +60,6 @@ import {
   ascoltaNotificheInPrimoPiano,
   mostraNotificaInPrimoPiano,
   sincronizzaTokenPush,
-  attivaNotifichePush,
   verificaNotifichePush,
   infoSupportoPush
 } from "./services/pushNotifications";
@@ -374,6 +374,10 @@ const [followRequestInProgress, setFollowRequestInProgress] = useState({});
   useState(0);  const [postVisibili, setPostVisibili] =
   useState(10);
   const [
+  spottedVisitatoriVisibili,
+  setSpottedVisitatoriVisibili
+  ] = useState(5);
+  const [
   postScreenshotVisibili,
   setPostScreenshotVisibili
   ] = useState(3); 
@@ -496,18 +500,10 @@ const [avvioConcluso, setAvvioConcluso] = useState(false);
 const [passoNotifiche, setPassoNotifiche] = useState(false);
 const [salvataggioNotifiche, setSalvataggioNotifiche] =
   useState(false);
-const [attivazionePushOnboarding, setAttivazionePushOnboarding] =
-  useState(false);
 const [messaggioPushOnboarding, setMessaggioPushOnboarding] =
   useState("");
-const [pushAttiveOnboarding, setPushAttiveOnboarding] =
+const [pushOnboardingFallita, setPushOnboardingFallita] =
   useState(false);
-const [verificaPushOnboarding, setVerificaPushOnboarding] =
-  useState(false);
-const [
-  messaggioVerificaPushOnboarding,
-  setMessaggioVerificaPushOnboarding
-] = useState("");
 
   const [newsletter, setNewsletter] =
   useState("mai");
@@ -572,6 +568,21 @@ const [
   setApprovalEnabledGroups
 ] = useState(true);
 
+/*
+ * Instagram: con la pubblicazione automatica attiva l'admin deve
+ * solo approvare lo spotted, mentre gli hashtag aggiuntivi vengono
+ * uniti a quelli fissi nella descrizione.
+ */
+const [
+  instagramAutoPublish,
+  setInstagramAutoPublish
+] = useState(true);
+
+const [
+  instagramHashtags,
+  setInstagramHashtags
+] = useState("");
+
 const [
   approvalEnabledPhotos,
   setApprovalEnabledPhotos
@@ -590,6 +601,20 @@ const [
 const [
   propostaLink,
   setPropostaLink
+] = useState("");
+
+/*
+ * Le proposte gruppo possono avere un link esterno oppure essere
+ * gruppi interni, con la chat che si apre in un popup.
+ */
+const [
+  propostaTipo,
+  setPropostaTipo
+] = useState("link");
+
+const [
+  propostaNomeGruppo,
+  setPropostaNomeGruppo
 ] = useState("");
 
 const [
@@ -989,6 +1014,14 @@ const caricaImpostazioni = async () => {
 
   setApprovalEnabledPhotos(
     snap.data().approvalEnabledPhotos ?? true
+  );
+
+  setInstagramAutoPublish(
+    snap.data().instagramAutoPublish ?? true
+  );
+
+  setInstagramHashtags(
+    snap.data().instagramHashtags || ""
   );
 
 }
@@ -1501,91 +1534,79 @@ const salvaNickname = async () => {
 };
 
 /*
- * Chiude il passo delle notifiche salvando la frequenza scelta. Il
- * fallimento non deve bloccare l'ingresso nell'app: le preferenze
- * restano modificabili dal profilo.
+ * Chiude il passo delle notifiche salvando la frequenza scelta. Lo
+ * stesso clic attiva le push (con la richiesta di permesso del browser)
+ * e invia subito la notifica di prova, qualunque riepilogo sia stato
+ * scelto: anche chi sceglie “Mai” riceve cosi' le notifiche degli
+ * spotted che segue. Il fallimento non deve bloccare l'ingresso
+ * nell'app: le preferenze restano modificabili dal profilo e un secondo
+ * tocco su Continua entra senza push.
  */
 const confermaOnboardingNotifiche = async () => {
+  const provaPush = !pushOnboardingFallita;
+
   setSalvataggioNotifiche(true);
-
-  try {
-    if (user) {
-      await setDoc(
-        doc(db, "users", user.uid),
-        {
-          newsletter,
-          notificheImpostate: true
-        },
-        { merge: true }
-      );
-    }
-  } catch (errore) {
-    console.warn(
-      "Preferenze notifiche non salvate:",
-      errore
-    );
-  } finally {
-    setSalvataggioNotifiche(false);
-    setPassoNotifiche(false);
-  }
-};
-
-const attivaPushOnboarding = async () => {
-  setAttivazionePushOnboarding(true);
   setMessaggioPushOnboarding("");
 
-  try {
-    await attivaNotifichePush();
+  const salvaPreferenze = async () => {
+    try {
+      if (user) {
+        await setDoc(
+          doc(db, "users", user.uid),
+          {
+            newsletter,
+            notificheImpostate: true
+          },
+          { merge: true }
+        );
+      }
+    } catch (errore) {
+      console.warn(
+        "Preferenze notifiche non salvate:",
+        errore
+      );
+    }
+  };
 
-    setPushAttiveOnboarding(true);
+  /*
+   * La richiesta di permesso parte subito dopo il clic, prima di ogni
+   * altra attesa: alcuni browser la accettano solo mentre il tocco e'
+   * ancora “fresco”. verificaNotifichePush attiva il token del
+   * dispositivo e chiede al Worker la push di prova, che arriva con il
+   * messaggio “Le notifiche sono attive!”.
+   */
+  if (provaPush) {
     setMessaggioPushOnboarding(
-      "✅ Notifiche push attivate su questo dispositivo."
-    );
-  } catch (errore) {
-    console.warn(
-      "Attivazione push dal primo accesso fallita:",
-      errore
+      "🔔 Consenti le notifiche nel messaggio del browser."
     );
 
-    setMessaggioPushOnboarding(
-      `❌ ${errore.message}`
-    );
-  } finally {
-    setAttivazionePushOnboarding(false);
+    try {
+      await verificaNotifichePush();
+
+      setPushOnboardingFallita(false);
+    } catch (errore) {
+      console.warn(
+        "Push dal primo accesso non attivate:",
+        errore
+      );
+
+      /* La frequenza scelta non va persa anche se le push falliscono. */
+      await salvaPreferenze();
+
+      setPushOnboardingFallita(true);
+      setSalvataggioNotifiche(false);
+      setMessaggioPushOnboarding(
+        `❌ ${errore.message}`
+      );
+
+      return;
+    }
   }
-};
 
-const verificaNotificheOnboarding = async () => {
-  setVerificaPushOnboarding(true);
-  setMessaggioVerificaPushOnboarding("");
+  await salvaPreferenze();
 
-  try {
-    const risultato = await verificaNotifichePush();
-
-    setPushAttiveOnboarding(true);
-    const totale =
-      risultato.totalDevices ||
-      risultato.sent;
-
-    setMessaggioVerificaPushOnboarding(
-      `✅ Notifica di prova inviata${
-        totale > 1
-          ? ` (${risultato.sent} su ${totale} dispositivi)`
-          : ""
-      }. Controlla la notifica sul dispositivo.`
-    );
-  } catch (errore) {
-    console.warn(
-      "Verifica push dal primo accesso fallita:",
-      errore
-    );
-
-    setMessaggioVerificaPushOnboarding(
-      `❌ ${errore.message}`
-    );
-  } finally {
-    setVerificaPushOnboarding(false);
-  }
+  setSalvataggioNotifiche(false);
+  setPassoNotifiche(false);
 };
 
 const pubblicaRispostaDomanda = async (
@@ -2055,17 +2076,29 @@ const inviaPropostaGruppo = async () => {
   const linkPulito =
     propostaLink.trim();
 
+  const vuoleChatInterna =
+    propostaTipo === "interno";
+
+  const nomePulito =
+    propostaNomeGruppo.trim();
+
   if (!descrizionePulita) {
     alert("Inserisci una descrizione.");
     return;
   }
 
-  if (!linkPulito) {
+  if (vuoleChatInterna && !nomePulito) {
+    alert("Inserisci il nome del gruppo.");
+    return;
+  }
+
+  if (!vuoleChatInterna && !linkPulito) {
     alert("Inserisci un link.");
     return;
   }
 
   if (
+    !vuoleChatInterna &&
     !/^https?:\/\/.+/i.test(linkPulito)
   ) {
     alert(
@@ -2095,8 +2128,16 @@ const inviaPropostaGruppo = async () => {
 
   const nuovaProposta = {
     type: "groupProposal",
+    groupKind: vuoleChatInterna
+      ? "interno"
+      : "link",
+    groupName: vuoleChatInterna
+      ? nomePulito
+      : "",
     text: descrizionePulita,
-    groupLink: linkPulito,
+    groupLink: vuoleChatInterna
+      ? ""
+      : linkPulito,
     requiredLikes: Math.max(
       1,
       Number(propostaTargetLike) || 10
@@ -2162,6 +2203,8 @@ const inviaPropostaGruppo = async () => {
 
     setPropostaDescrizione("");
     setPropostaLink("");
+    setPropostaTipo("link");
+    setPropostaNomeGruppo("");
     setPropostaTargetLike(10);
     setMostraPropostaGruppo(false);
   } catch (errore) {
@@ -2982,6 +3025,42 @@ async () => {
 
 };
 
+const toggleInstagramAutoPublish =
+async () => {
+
+  await updateDoc(
+    doc(db, "settings", "general"),
+    {
+      instagramAutoPublish:
+        !instagramAutoPublish
+    }
+  );
+
+  setInstagramAutoPublish(
+    !instagramAutoPublish
+  );
+
+};
+
+const salvaInstagramHashtags = async (
+  valore
+) => {
+
+  const hashtags = String(
+    valore || ""
+  ).trim();
+
+  await updateDoc(
+    doc(db, "settings", "general"),
+    {
+      instagramHashtags: hashtags
+    }
+  );
+
+  setInstagramHashtags(hashtags);
+
+};
+
 const salvaNewsletter = async () => {
 
   if (!user) return;
@@ -3459,6 +3538,21 @@ useEffect(() => {
  * segue la stessa paginazione di “Mostra altri spotted”.
  */
 const testoRicerca = ricercaSpotted.toLowerCase();
+
+/*
+ * Chi non ha fatto accesso vede al massimo gli ultimi 15 spotted: la
+ * paginazione parte da 5 e si allarga di 5 alla volta, poi al posto di
+ * “Mostra altri spotted” compare l'invito ad accedere.
+ */
+const LIMITE_SPOTTED_VISITATORI = 15;
+const PASSO_SPOTTED_VISITATORI = 5;
+
+const limiteSpotted = user
+  ? postVisibili
+  : Math.min(
+      spottedVisitatoriVisibili,
+      LIMITE_SPOTTED_VISITATORI
+    );
 
 const feed = [
   ...posts
@@ -4024,12 +4118,15 @@ if (!avvioConcluso) {
   );
 }
 
-const supportoPushOnboarding = infoSupportoPush();
+/*
+ * Primo accesso: finche' l'utente non ha scelto il nickname e poi le
+ * preferenze di notifica si mostra solo il passaggio di onboarding,
+ * senza gruppi ne' feed degli spotted.
+ */
+const onboardingInCorso =
+  Boolean(user) && (!savedNickname || passoNotifiche);
 
-const pushGiaAttive =
-  pushAttiveOnboarding ||
-  (typeof Notification !== "undefined" &&
-    Notification.permission === "granted");
+const supportoPushOnboarding = infoSupportoPush();
 
 const analisiPubblicitaSpotted =
   analizzaPubblicita(spottedText);
@@ -4534,32 +4631,12 @@ return (
       like sugli spotted che segui, più le novità importanti.
     </p>
 
-    <button
-      type="button"
-      onClick={attivaPushOnboarding}
-      disabled={
-        attivazionePushOnboarding || pushGiaAttive
-      }
-    >
-      {attivazionePushOnboarding
-        ? "Attivazione..."
-        : pushGiaAttive
-        ? "🔔 Push attive su questo dispositivo"
-        : "🔔 Attiva notifiche push"}
-    </button>
-
-    <button
-      type="button"
-      onClick={verificaNotificheOnboarding}
-      disabled={
-        verificaPushOnboarding ||
-        attivazionePushOnboarding
-      }
-    >
-      {verificaPushOnboarding
-        ? "Invio della prova..."
-        : "📨 Invia notifica di prova"}
-    </button>
+    <p>
+      “Continua” attiva le notifiche su questo dispositivo e ti invia
+      subito una notifica di prova, qualunque riepilogo tu scelga: cosi'
+      ricevi commenti e like sugli spotted che segui anche scegliendo
+      “Mai”.
+    </p>
 
     {supportoPushOnboarding.iOS &&
       !supportoPushOnboarding.standalone && (
@@ -4576,12 +4653,6 @@ return (
       </p>
     )}
 
-    {messaggioVerificaPushOnboarding && (
-      <p className="push-notifications-message">
-        {messaggioVerificaPushOnboarding}
-      </p>
-    )}
-
     <div className="onboarding-notifiche-actions">
       <button
         type="button"
@@ -4589,7 +4660,9 @@ return (
         disabled={salvataggioNotifiche}
       >
         {salvataggioNotifiche
-          ? "Salvataggio..."
+          ? "Attivazione notifiche..."
+          : pushOnboardingFallita
+          ? "Continua senza notifiche push"
           : "Continua"}
       </button>
     </div>
@@ -4597,7 +4670,7 @@ return (
   </div>
 )}
 
-{user && (!savedNickname || passoNotifiche) ? null : (
+{onboardingInCorso ? null : (
 <>
 
 <div className="section-card spotted-composer">
@@ -4734,15 +4807,82 @@ return (
   pubblicaRisposta={pubblicaRispostaDomanda}
 />
 
-{user && mostraPropostaGruppo && (
-<div className="section-card">
+<RiverChat user={user} isAdmin={isAdmin} />
 
-  <h2>📚 Proponi un gruppo</h2>
+{user && mostraPropostaGruppo && (
+<div
+  className="pannello-sfondo"
+  role="presentation"
+  onClick={() => setMostraPropostaGruppo(false)}
+>
+  <div
+    className="pannello"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="proposta-gruppo-titolo"
+    onClick={(evento) => evento.stopPropagation()}
+  >
+
+    <div className="pannello-testa">
+
+      <h2 id="proposta-gruppo-titolo">
+        📚 Proponi un gruppo
+      </h2>
+
+      <button
+        type="button"
+        className="pannello-chiudi"
+        aria-label="Chiudi"
+        onClick={() => setMostraPropostaGruppo(false)}
+      >
+        ×
+      </button>
+
+    </div>
+
+    <div className="pannello-corpo">
 
   <p>
-    Descrivi bene il gruppo.
-    Non saranno disponibili commenti.
+    Puoi proporre un gruppo con un link esterno oppure
+    un gruppo interno a Spotted Bologna, con la chat che
+    si apre in un popup. Non saranno disponibili commenti.
   </p>
+
+  <div className="proposta-tipo">
+    <button
+      type="button"
+      className={
+        propostaTipo === "link" ? "attivo" : ""
+      }
+      onClick={() => setPropostaTipo("link")}
+    >
+      🔗 Link esterno
+    </button>
+
+    <button
+      type="button"
+      className={
+        propostaTipo === "interno" ? "attivo" : ""
+      }
+      onClick={() => setPropostaTipo("interno")}
+    >
+      💬 Gruppo interno
+    </button>
+  </div>
+
+  {propostaTipo === "interno" && (
+    <input
+      type="text"
+      maxLength={60}
+      value={propostaNomeGruppo}
+      onChange={(e) =>
+        setPropostaNomeGruppo(
+          e.target.value
+        )
+      }
+      placeholder="Nome del gruppo"
+    />
+  )}
 
   <textarea
     rows="5"
@@ -4755,16 +4895,25 @@ return (
     placeholder="Descrivi il gruppo..."
   />
 
-  <input
-    type="text"
-    value={propostaLink}
-    onChange={(e) =>
-      setPropostaLink(
-        e.target.value
-      )
-    }
-    placeholder="Link WhatsApp, Telegram o Instagram"
-  />
+  {propostaTipo === "link" && (
+    <input
+      type="text"
+      value={propostaLink}
+      onChange={(e) =>
+        setPropostaLink(
+          e.target.value
+        )
+      }
+      placeholder="Link WhatsApp, Telegram o Instagram"
+    />
+  )}
+
+  {propostaTipo === "interno" && (
+    <p style={{ color: "#999", fontSize: "14px" }}>
+      Il gruppo avrà una chat interna, solo testo ed emoji,
+      che si apre dopo il numero di like scelto.
+    </p>
+  )}
 
 <label
   style={{
@@ -4775,7 +4924,10 @@ return (
     fontWeight: "bold"
   }}
 >
-  ❤️ Numero di like necessari per rendere disponibile il link
+  ❤️ Numero di like necessari per{" "}
+  {propostaTipo === "interno"
+    ? "aprire la chat"
+    : "rendere disponibile il link"}
 </label>
 
 <p
@@ -4784,7 +4936,10 @@ return (
     fontSize: "14px"
   }}
 >
-  Il link resterà nascosto fino al raggiungimento di questo numero di like.
+  {propostaTipo === "interno"
+    ? "Il gruppo resterà nascosto"
+    : "Il link resterà nascosto"}{" "}
+  fino al raggiungimento di questo numero di like.
 </p>
 
 <input
@@ -4804,14 +4959,47 @@ return (
   📩 Invia proposta
 </button>
 
+    </div>
+
+  </div>
 </div>
 
 )}
 
 {isAdmin && mostraComunicazioneServizio && (
-<div className="section-card service-notice-form">
+<div
+  className="pannello-sfondo"
+  role="presentation"
+  onClick={() => setMostraComunicazioneServizio(false)}
+>
+  <div
+    className="pannello"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="comunicazione-servizio-titolo"
+    onClick={(evento) => evento.stopPropagation()}
+  >
 
-  <h2>🔧 Comunicazione di servizio</h2>
+    <div className="pannello-testa">
+
+      <h2 id="comunicazione-servizio-titolo">
+        🔧 Comunicazione di servizio
+      </h2>
+
+      <button
+        type="button"
+        className="pannello-chiudi"
+        aria-label="Chiudi"
+        onClick={() =>
+          setMostraComunicazioneServizio(false)
+        }
+      >
+        ×
+      </button>
+
+    </div>
+
+    <div className="pannello-corpo">
 
   <p>
     Compare tra gli spotted con il bordo dorato e arriva subito come
@@ -4860,6 +5048,9 @@ return (
       : "📣 Pubblica e notifica tutti"}
   </button>
 
+    </div>
+
+  </div>
 </div>
 )}
 
@@ -4950,6 +5141,9 @@ return (
     pubblicaInstagram={
       pubblicaSpottedAncheSuInstagram
     }
+    instagramAuto={instagramAutoPublish}
+    instagramHashtags={instagramHashtags}
+    utenti={utenti}
   />
 
 </details>
@@ -4994,6 +5188,14 @@ return (
     descriviNewsletter={descriviNewsletter}
     descriviSiNo={descriviSiNo}
     altriDatiUtente={altriDatiUtente}
+    instagramAutoPublish={instagramAutoPublish}
+    toggleInstagramAutoPublish={
+      toggleInstagramAutoPublish
+    }
+    instagramHashtags={instagramHashtags}
+    salvaInstagramHashtags={
+      salvaInstagramHashtags
+    }
   />
 
 </details>
@@ -5044,7 +5246,7 @@ return (
   </>
 )}
 
-{user && (
+{user && !onboardingInCorso && (
   <details className="admin-dashboard">
 
 <summary
@@ -5311,7 +5513,10 @@ return (
 
 )}
   </details>
-)}  
+)}
+
+{!onboardingInCorso && (
+<>
 
 <h2>Spotted pubblicati</h2>
 {isAdmin && (
@@ -5325,7 +5530,7 @@ setRicercaSpotted(e.target.value)
 />
 )}
 {feed
-  .slice(0, postVisibili)
+  .slice(0, limiteSpotted)
   .map((elemento) =>
   elemento.tipo === "comunicazione" ? (
   <article
@@ -5386,11 +5591,13 @@ setRicercaSpotted(e.target.value)
     postFollowers={postFollowers}
     toggleFollowPost={toggleFollowPost}
     followRequestInProgress={followRequestInProgress}
+    utenti={utenti}
+    nickname={savedNickname}
   />
   )
 )}
 
-{feed.length > postVisibili && (
+{user && feed.length > postVisibili && (
   <button
     onClick={() =>
       setPostVisibili(
@@ -5400,6 +5607,37 @@ setRicercaSpotted(e.target.value)
   >
     Mostra altri spotted
   </button>
+)}
+
+{!user &&
+  limiteSpotted <
+    Math.min(
+      feed.length,
+      LIMITE_SPOTTED_VISITATORI
+    ) && (
+    <button
+      onClick={() =>
+        setSpottedVisitatoriVisibili(
+          spottedVisitatoriVisibili +
+            PASSO_SPOTTED_VISITATORI
+        )
+      }
+    >
+      Mostra altri spotted
+    </button>
+  )}
+
+{!user &&
+  limiteSpotted >=
+    LIMITE_SPOTTED_VISITATORI &&
+  feed.length > LIMITE_SPOTTED_VISITATORI && (
+    <p className="spotted-visitors-lock">
+      🔒 Accedi per visualizzare gli altri
+      spotted
+    </p>
+  )}
+
+</>
 )}
 
     </div>
