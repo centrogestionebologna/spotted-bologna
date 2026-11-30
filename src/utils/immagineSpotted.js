@@ -987,6 +987,182 @@ const disegnaCard = (
   context.restore();
 };
 
+const caricaFotoSpotted = (sorgente) =>
+  new Promise((resolve) => {
+    if (
+      !sorgente ||
+      typeof Image === "undefined"
+    ) {
+      resolve(null);
+      return;
+    }
+
+    const immagine = new Image();
+
+    immagine.onload = () => resolve(immagine);
+    immagine.onerror = () => resolve(null);
+    immagine.src = sorgente;
+  });
+
+const finalizzaImmagine = async (canvas, tema) => {
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob((immagine) => {
+      if (immagine) {
+        resolve(immagine);
+      } else {
+        reject(
+          new Error(
+            "Creazione immagine non riuscita"
+          )
+        );
+      }
+    }, "image/png");
+  });
+
+  return { blob, canvas, tema };
+};
+
+/*
+ * Card di uno spotted con foto: la foto riempie il riquadro (ritaglio
+ * centrale), un velo scuro in basso rende leggibile la didascalia che
+ * resta ancorata al fondo, con data e invito ai commenti.
+ */
+const disegnaCardConFoto = (
+  context,
+  {
+    foto,
+    x,
+    y,
+    larghezza,
+    altezza,
+    raggio,
+    padding,
+    testo,
+    data,
+    fontTesto,
+    interlinea,
+    massimoRighe,
+    fontData,
+    fontCta
+  }
+) => {
+  const rapportoRiquadro = larghezza / altezza;
+  const rapportoFoto = foto.width / foto.height;
+
+  let sx = 0;
+  let sy = 0;
+  let sw = foto.width;
+  let sh = foto.height;
+
+  if (rapportoFoto > rapportoRiquadro) {
+    sw = foto.height * rapportoRiquadro;
+    sx = (foto.width - sw) / 2;
+  } else {
+    sh = foto.width / rapportoRiquadro;
+    sy = (foto.height - sh) / 2;
+  }
+
+  context.save();
+  context.beginPath();
+  context.roundRect(x, y, larghezza, altezza, raggio);
+  context.clip();
+  context.drawImage(
+    foto,
+    sx,
+    sy,
+    sw,
+    sh,
+    x,
+    y,
+    larghezza,
+    altezza
+  );
+
+  const velo = context.createLinearGradient(
+    0,
+    y + altezza * 0.32,
+    0,
+    y + altezza
+  );
+
+  velo.addColorStop(0, "rgba(6,6,12,0)");
+  velo.addColorStop(0.55, "rgba(6,6,12,0.58)");
+  velo.addColorStop(1, "rgba(6,6,12,0.94)");
+
+  context.fillStyle = velo;
+  context.fillRect(x, y, larghezza, altezza);
+  context.restore();
+
+  context.save();
+  context.beginPath();
+  context.roundRect(x, y, larghezza, altezza, raggio);
+  context.strokeStyle = "rgba(255,255,255,0.55)";
+  context.lineWidth = 2;
+  context.stroke();
+  context.restore();
+
+  const textX = x + padding;
+  const maxWidth = larghezza - padding * 2;
+  const ctaY = y + altezza - padding;
+  const dateY = ctaY - 44;
+  const textBottom = dateY - 46;
+  const pulito = String(testo || "").trim();
+
+  context.save();
+  context.textAlign = "left";
+  context.textBaseline = "alphabetic";
+
+  if (pulito) {
+    context.font = fontTesto;
+
+    let righe = spezzaTestoInRighe(
+      context,
+      pulito,
+      maxWidth
+    );
+
+    if (righe.length > massimoRighe) {
+      righe = righe.slice(0, massimoRighe);
+      righe[righe.length - 1] = troncaRiga(
+        context,
+        righe[righe.length - 1],
+        maxWidth
+      );
+    }
+
+    const inizioY =
+      textBottom - (righe.length - 1) * interlinea;
+
+    context.fillStyle = "#ffffff";
+    context.shadowColor = "rgba(0,0,0,0.45)";
+    context.shadowBlur = 10;
+
+    righe.forEach((riga, indice) => {
+      context.fillText(
+        riga,
+        textX,
+        inizioY + indice * interlinea
+      );
+    });
+
+    context.shadowBlur = 0;
+  }
+
+  context.fillStyle = "rgba(255,255,255,0.72)";
+  context.font = fontData;
+  context.fillText(data, textX, dateY);
+
+  context.fillStyle = "#f5d02b";
+  context.font = fontCta;
+  context.fillText(
+    "Commenti e like nel link in Bio",
+    textX,
+    ctaY
+  );
+
+  context.restore();
+};
+
 async function creaImmagineSpottedVerticale(post) {
   await caricaFontSpotted();
 
@@ -1017,6 +1193,58 @@ async function creaImmagineSpottedVerticale(post) {
   );
   disegnaParoleGiganti(context, width, height);
   disegnaIntestazione(context);
+
+  const tema = {
+    chiave: modello.chiave,
+    etichetta: modello.etichetta
+  };
+
+  const dataPost = post.createdAt
+    ? new Date(post.createdAt)
+    : null;
+  const data =
+    dataPost && !Number.isNaN(dataPost.getTime())
+      ? dataPost.toLocaleDateString("it-IT")
+      : "";
+
+  const foto = await caricaFotoSpotted(post.photo);
+
+  /*
+   * Con una foto la card e' la foto stessa: testo, data e invito ai
+   * commenti stanno sul velo scuro in basso.
+   */
+  if (foto) {
+    disegnaCardConFoto(context, {
+      foto,
+      x: 114,
+      y: 690,
+      larghezza: 856,
+      altezza: 810,
+      raggio: 52,
+      padding: 52,
+      testo,
+      data,
+      fontTesto: `700 46px ${FONT_TESTO}`,
+      interlinea: 66,
+      massimoRighe: 3,
+      fontData: `400 33px ${FONT_TESTO}`,
+      fontCta: `600 34px ${FONT_TESTO}`
+    });
+
+    context.textAlign = "right";
+    context.fillStyle = "rgba(255,255,255,0.88)";
+    context.font = `400 25px ${FONT_TESTO}`;
+    context.shadowColor = "rgba(0,0,0,0.35)";
+    context.shadowBlur = 6;
+    context.fillText(
+      "@spotted.bologna.official",
+      1022,
+      1880
+    );
+    context.shadowBlur = 0;
+
+    return finalizzaImmagine(canvas, tema);
+  }
 
   const cardX = 114;
   const cardWidth = 856;
@@ -1239,14 +1467,6 @@ async function creaImmagineSpottedVerticale(post) {
 
   context.shadowBlur = 0;
 
-  const dataPost = post.createdAt
-    ? new Date(post.createdAt)
-    : null;
-  const data =
-    dataPost && !Number.isNaN(dataPost.getTime())
-      ? dataPost.toLocaleDateString("it-IT")
-      : "";
-
   context.fillStyle = "rgba(255,255,255,0.55)";
   context.font = `400 33px ${FONT_TESTO}`;
   context.fillText(data, textX, dateY);
@@ -1271,28 +1491,7 @@ async function creaImmagineSpottedVerticale(post) {
   );
   context.shadowBlur = 0;
 
-  const blob = await new Promise((resolve, reject) => {
-    canvas.toBlob((immagine) => {
-      if (immagine) {
-        resolve(immagine);
-      } else {
-        reject(
-          new Error(
-            "Creazione immagine non riuscita"
-          )
-        );
-      }
-    }, "image/png");
-  });
-
-  return {
-    blob,
-    canvas,
-    tema: {
-      chiave: modello.chiave,
-      etichetta: modello.etichetta
-    }
-  };
+  return finalizzaImmagine(canvas, tema);
 }
 
 const disegnaParoleGigantiQuadrate = (
@@ -1432,6 +1631,54 @@ async function creaImmagineSpottedInstagram(post) {
   );
   disegnaParoleGigantiQuadrate(context, width);
   disegnaIntestazioneQuadrata(context);
+
+  const tema = {
+    chiave: modello.chiave,
+    etichetta: modello.etichetta
+  };
+
+  const dataPost = post.createdAt
+    ? new Date(post.createdAt)
+    : null;
+  const data =
+    dataPost && !Number.isNaN(dataPost.getTime())
+      ? dataPost.toLocaleDateString("it-IT")
+      : "";
+
+  const foto = await caricaFotoSpotted(post.photo);
+
+  if (foto) {
+    disegnaCardConFoto(context, {
+      foto,
+      x: 85,
+      y: 420,
+      larghezza: 910,
+      altezza: 590,
+      raggio: 52,
+      padding: 48,
+      testo,
+      data,
+      fontTesto: `700 38px ${FONT_TESTO}`,
+      interlinea: 54,
+      massimoRighe: 2,
+      fontData: `400 28px ${FONT_TESTO}`,
+      fontCta: `600 30px ${FONT_TESTO}`
+    });
+
+    context.textAlign = "right";
+    context.fillStyle = "rgba(255,255,255,0.88)";
+    context.font = `400 23px ${FONT_TESTO}`;
+    context.shadowColor = "rgba(0,0,0,0.35)";
+    context.shadowBlur = 6;
+    context.fillText(
+      "@spotted.bologna.official",
+      1010,
+      1035
+    );
+    context.shadowBlur = 0;
+
+    return finalizzaImmagine(canvas, tema);
+  }
 
   const cardX = 85;
   const cardWidth = 910;
@@ -1654,14 +1901,6 @@ async function creaImmagineSpottedInstagram(post) {
 
   context.shadowBlur = 0;
 
-  const dataPost = post.createdAt
-    ? new Date(post.createdAt)
-    : null;
-  const data =
-    dataPost && !Number.isNaN(dataPost.getTime())
-      ? dataPost.toLocaleDateString("it-IT")
-      : "";
-
   context.fillStyle = "rgba(255,255,255,0.55)";
   context.font = `400 30px ${FONT_TESTO}`;
   context.fillText(data, textX, dateY);
@@ -1686,28 +1925,7 @@ async function creaImmagineSpottedInstagram(post) {
   );
   context.shadowBlur = 0;
 
-  const blob = await new Promise((resolve, reject) => {
-    canvas.toBlob((immagine) => {
-      if (immagine) {
-        resolve(immagine);
-      } else {
-        reject(
-          new Error(
-            "Creazione immagine non riuscita"
-          )
-        );
-      }
-    }, "image/png");
-  });
-
-  return {
-    blob,
-    canvas,
-    tema: {
-      chiave: modello.chiave,
-      etichetta: modello.etichetta
-    }
-  };
+  return finalizzaImmagine(canvas, tema);
 }
 
 export async function scaricaImmagineSpotted(

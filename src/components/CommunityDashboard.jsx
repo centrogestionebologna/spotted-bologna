@@ -779,8 +779,10 @@ function CommunityDashboard({
   richiesteNickname = [],
   approvalEnabledPosts = true,
   approvalEnabledGroups = true,
+  approvalEnabledPhotos = true,
   toggleApprovalPosts = () => {},
   toggleApprovalGroups = () => {},
+  toggleApprovalPhotos = () => {},
   paroleVietate = [],
   nuovaParola = "",
   setNuovaParola = () => {},
@@ -1848,6 +1850,37 @@ function CommunityDashboard({
                 <span />
               </span>
             </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={approvalEnabledPhotos}
+              className={`community-switch-row ${
+                approvalEnabledPhotos ? "is-on" : ""
+              }`}
+              onClick={toggleApprovalPhotos}
+            >
+              <span className="community-switch-copy">
+                <strong>📷 Spotted con foto</strong>
+                <small>
+                  {approvalEnabledPhotos
+                    ? "Sempre in approvazione, anche con pubblicazione automatica"
+                    : "Pubblicazione automatica come gli altri spotted"}
+                </small>
+              </span>
+
+              <span
+                className="community-switch"
+                aria-hidden="true"
+              >
+                <span />
+              </span>
+            </button>
+
+            <p className="community-chart-note">
+              Le foto non si possono controllare con le parole vietate:
+              con l'interruttore attivo passano sempre dalla moderazione.
+            </p>
 
             <p className="community-chart-note">
               Le modifiche sono immediate per tutti gli utenti.

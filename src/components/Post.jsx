@@ -160,7 +160,16 @@ const seguePost =
           </div>
         </div>
       ) : (
-        <p>{post.text}</p>
+        post.text && <p>{post.text}</p>
+      )}
+
+      {post.photo && (
+        <img
+          className="post-photo"
+          src={post.photo}
+          alt="Foto allegata allo spotted"
+          loading="lazy"
+        />
       )}
 
       {post.createdAt && (

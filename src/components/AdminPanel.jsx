@@ -245,6 +245,8 @@ function AdminPanel({
               <h3>
                 {post.type === "groupProposal"
                   ? "📚 Proposta Gruppo"
+                  : post.photo
+                  ? "📷 Spotted con foto"
                   : "📝 Spotted Normale"}
               </h3>
 
@@ -270,8 +272,20 @@ function AdminPanel({
               </div>
             )}
 
+            {post.photo && (
+              <img
+                className="admin-pending-photo"
+                src={post.photo}
+                alt="Foto allegata allo spotted"
+                loading="lazy"
+              />
+            )}
+
             <p className="admin-pending-text">
-              {post.text || "Testo non disponibile."}
+              {post.text ||
+                (post.photo
+                  ? "Spotted con foto, senza testo."
+                  : "Testo non disponibile.")}
             </p>
 
             {post.type === "groupProposal" && (

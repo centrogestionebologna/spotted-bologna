@@ -2722,6 +2722,13 @@ async function recuperaAnteprimePost({
             allDescendants: false
           }
         ],
+        select: {
+          fields: [
+            { fieldPath: "text" },
+            { fieldPath: "createdAt" },
+            { fieldPath: "hasPhoto" }
+          ]
+        },
         where: {
           fieldFilter: {
             field: {
@@ -2767,15 +2774,19 @@ async function recuperaAnteprimePost({
       const documento = elemento.document;
       const fields = documento.fields || {};
       const testo = valoreFirestore(fields.text);
+      const haFoto =
+        valoreFirestore(fields.hasPhoto) === true;
       const createdAt = valoreFirestore(
         fields.createdAt
       );
 
-      if (!testo) return null;
+      if (!testo && !haFoto) return null;
 
       return {
         postId: documento.name.split("/").pop(),
-        text: anteprimaTesto(testo, 140),
+        text: `${haFoto ? "📷 " : ""}${
+          testo ? anteprimaTesto(testo, 140) : "Foto"
+        }`,
         createdAt:
           typeof createdAt === "string"
             ? createdAt
@@ -4573,6 +4584,10 @@ if (
             "questionAnswer" ||
           Boolean(domanda);
 
+        const haFoto = Boolean(
+          valoreFirestore(campi.photo)
+        );
+
         await notificaAmministratoriServer({
           env,
           accessToken,
@@ -4590,7 +4605,9 @@ if (
                 isQuestionAnswer && domanda
                   ? `“${domanda}”\n${testo}`
                   : testo ||
-                    "È stato pubblicato un nuovo spotted."
+                    (haFoto
+                      ? "📷 Spotted con foto."
+                      : "È stato pubblicato un nuovo spotted.")
               ).slice(0, 240)
             : "Richiede approvazione",
           postId: identificativo,

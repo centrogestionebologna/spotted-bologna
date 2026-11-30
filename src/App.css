@@ -4166,6 +4166,89 @@ details summary {
   pointer-events: none;
 }
 
+.composer-photo-btn {
+  position: absolute;
+  left: 10px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: #94a3b8;
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.composer-photo-btn:hover,
+.composer-photo-btn:focus-within {
+  background: rgba(244, 197, 66, 0.12);
+  color: #f4c542;
+}
+
+.composer-photo-input {
+  display: none;
+}
+
+.composer-photo-preview {
+  position: relative;
+  margin-top: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(244, 197, 66, 0.28);
+  border-radius: 14px;
+  background: #0d1117;
+}
+
+.composer-photo-preview img {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: cover;
+}
+
+.composer-photo-remove {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.composer-photo-note {
+  margin: 8px 0 0;
+  color: #f4c542;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.post-photo {
+  display: block;
+  width: 100%;
+  max-height: 520px;
+  margin-top: 12px;
+  border: 1px solid #2a2a2a;
+  border-radius: 14px;
+  background: #111;
+  object-fit: cover;
+}
+
+.admin-pending-photo {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  margin: 12px 0;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
 .composer-actions {
   display: flex;
   align-items: center;

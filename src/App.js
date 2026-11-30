@@ -555,6 +555,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const [ricercaSpotted, setRicercaSpotted] =
   useState("");
   const [spottedText, setSpottedText] = useState("");
+  const [spottedFoto, setSpottedFoto] = useState("");
+  const [
+  caricamentoFotoSpotted,
+  setCaricamentoFotoSpotted
+] = useState(false);
   const [commentInputs, setCommentInputs] =
   useState({});
   const [
@@ -565,6 +570,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 const [
   approvalEnabledGroups,
   setApprovalEnabledGroups
+] = useState(true);
+
+const [
+  approvalEnabledPhotos,
+  setApprovalEnabledPhotos
 ] = useState(true);
 
 const [
@@ -977,6 +987,10 @@ const caricaImpostazioni = async () => {
     snap.data().approvalEnabledGroups ?? true
   );
 
+  setApprovalEnabledPhotos(
+    snap.data().approvalEnabledPhotos ?? true
+  );
+
 }
 
 };
@@ -1086,7 +1100,9 @@ setPosts(lista);
                 : "📝 Nuovo post da approvare",
               body: (
                 pending.text ||
-                "È arrivato un nuovo contenuto per la moderazione."
+                (pending.photo
+                  ? "📷 Spotted con foto da approvare."
+                  : "È arrivato un nuovo contenuto per la moderazione.")
               ).slice(0, 240),
               postId: pending.id,
               adminOnly: true,
@@ -1648,13 +1664,14 @@ const inviaSpotted = async () => {
   }
 
   const testoPulito = spottedText.trim();
+  const fotoPulita = spottedFoto;
 
-  if (!testoPulito) {
-    alert("Scrivi un messaggio");
+  if (!testoPulito && !fotoPulita) {
+    alert("Scrivi un messaggio o aggiungi una foto");
     return;
   }
 
-  if (testoPulito.length < 10) {
+  if (!fotoPulita && testoPulito.length < 10) {
     alert(
       "Lo spotted deve contenere almeno 10 caratteri."
     );
@@ -1703,10 +1720,19 @@ const inviaSpotted = async () => {
     motiviModerazione.push("Parola vietata");
   }
 
+  /*
+   * Le foto vanno sempre in moderazione: le parole vietate non
+   * controllano un'immagine. La scelta si cambia dalla Dashboard
+   * Community, sezione Regole.
+   */
+  const fotoDaApprovare =
+    Boolean(fotoPulita) && approvalEnabledPhotos;
+
   const vaInModerazione =
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
-    approvalEnabledPosts;
+    approvalEnabledPosts ||
+    fotoDaApprovare;
 
   const nuovoPost = {
     text: testoPulito,
@@ -1717,6 +1743,9 @@ const inviaSpotted = async () => {
       : "published",
     reports: 0,
     reportedBy: [],
+    ...(fotoPulita
+      ? { photo: fotoPulita, hasPhoto: true }
+      : {}),
     flagReason:
       motiviModerazione.length > 0
         ? motiviModerazione.join(" · ")
@@ -1729,6 +1758,7 @@ const inviaSpotted = async () => {
    */
   setUltimoInvio(Date.now());
   setSpottedText("");
+  setSpottedFoto("");
 
   try {
     if (vaInModerazione) {
@@ -1784,7 +1814,10 @@ const inviaSpotted = async () => {
         notificaAmministratori({
           type: "new-post",
           title: "📝 Nuovo spotted pubblicato",
-          body: (nuovoPost.text || "È stato pubblicato un nuovo spotted.").slice(0, 240),
+          body: (
+            nuovoPost.text ||
+            "📷 Spotted con foto pubblicato."
+          ).slice(0, 240),
           postId: postRef.id,
           inviaPush: true
         }).catch((erroreNotifica) => {
@@ -1824,6 +1857,7 @@ const inviaSpotted = async () => {
     /* Niente cooldown e testo recuperato: il tentativo non è costato nulla. */
     setUltimoInvio(0);
     setSpottedText(testoPulito);
+    setSpottedFoto(fotoPulita);
 
     alert(
       "Non è stato possibile inviare lo spotted. Riprova."
@@ -2931,6 +2965,23 @@ async () => {
 
 };
 
+const toggleApprovalPhotos =
+async () => {
+
+  await updateDoc(
+    doc(db, "settings", "general"),
+    {
+      approvalEnabledPhotos:
+        !approvalEnabledPhotos
+    }
+  );
+
+  setApprovalEnabledPhotos(
+    !approvalEnabledPhotos
+  );
+
+};
+
 const salvaNewsletter = async () => {
 
   if (!user) return;
@@ -3055,7 +3106,13 @@ const eliminaUtente = async (uid) => {
   );
 };
 
-const selezionaFoto = async (e, setFoto) => {
+const selezionaFoto = async (
+  e,
+  setFoto,
+  limiteCaratteri = 900000,
+  larghezzaMax = 800,
+  qualita = 0.75
+) => {
 
   const file = e.target.files[0];
 
@@ -3068,9 +3125,13 @@ const selezionaFoto = async (e, setFoto) => {
 
   try {
 
-    const base64 = await comprimiImmagine(file);
+    const base64 = await comprimiImmagine(
+      file,
+      larghezzaMax,
+      qualita
+    );
 
-    if (base64.length > 900000) {
+    if (base64.length > limiteCaratteri) {
       alert("Immagine troppo pesante, scegline un'altra");
       return;
     }
@@ -3080,6 +3141,27 @@ const selezionaFoto = async (e, setFoto) => {
   } catch (error) {
     console.error(error);
     alert("Impossibile caricare l'immagine");
+  }
+};
+
+/*
+ * Foto dello spotted: piu' leggera di quella dei gruppi, perche' resta
+ * dentro il documento Firestore e viaggia a ogni lettura del feed.
+ */
+const selezionaFotoSpotted = async (evento) => {
+  setCaricamentoFotoSpotted(true);
+
+  try {
+    await selezionaFoto(
+      evento,
+      setSpottedFoto,
+      600000,
+      900,
+      0.7
+    );
+  } finally {
+    setCaricamentoFotoSpotted(false);
+    evento.target.value = "";
   }
 };
 
@@ -4535,6 +4617,7 @@ return (
 
   <p className="composer-intro">
     Scrivi liberamente: il tuo nome non viene mostrato.
+    Puoi anche allegare una foto con il tasto 📷.
     Se lo spotted contiene link, contatti o promozioni,
     passerà prima dalla moderazione.
   </p>
@@ -4551,10 +4634,49 @@ return (
       placeholder="Scrivi il tuo spotted anonimo..."
     />
 
+    <label
+      className="composer-photo-btn"
+      title="Aggiungi una foto"
+    >
+      <input
+        type="file"
+        accept="image/*"
+        aria-label="Aggiungi una foto allo spotted"
+        className="composer-photo-input"
+        onChange={selezionaFotoSpotted}
+      />
+      {caricamentoFotoSpotted ? "…" : "📷"}
+    </label>
+
     <span className="composer-count">
       {spottedText.length}/1000
     </span>
   </div>
+
+  {spottedFoto && (
+    <div className="composer-photo-preview">
+      <img
+        src={spottedFoto}
+        alt="Foto scelta per lo spotted"
+      />
+
+      <button
+        type="button"
+        className="composer-photo-remove"
+        aria-label="Rimuovi la foto"
+        onClick={() => setSpottedFoto("")}
+      >
+        ✕
+      </button>
+    </div>
+  )}
+
+  {spottedFoto && approvalEnabledPhotos && (
+    <p className="composer-photo-note" role="status">
+      📷 Con una foto lo spotted passa sempre dalla moderazione,
+      anche con la pubblicazione automatica attiva.
+    </p>
+  )}
 
   {analisiPubblicitaSpotted.rilevata && (
     <p className="spotted-ad-warning" role="status">
@@ -4857,6 +4979,8 @@ return (
     approvalEnabledGroups={approvalEnabledGroups}
     toggleApprovalPosts={toggleApprovalPosts}
     toggleApprovalGroups={toggleApprovalGroups}
+    approvalEnabledPhotos={approvalEnabledPhotos}
+    toggleApprovalPhotos={toggleApprovalPhotos}
     paroleVietate={paroleVietate}
     nuovaParola={nuovaParola}
     setNuovaParola={setNuovaParola}
