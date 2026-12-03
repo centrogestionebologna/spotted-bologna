@@ -791,6 +791,9 @@ function CommunityDashboard({
   toggleApprovalPosts = () => {},
   toggleApprovalGroups = () => {},
   toggleApprovalPhotos = () => {},
+  manutenzioneAttiva = false,
+  manutenzioneInCorso = false,
+  toggleManutenzione = () => {},
   paroleVietate = [],
   nuovaParola = "",
   setNuovaParola = () => {},
@@ -1896,6 +1899,57 @@ function CommunityDashboard({
 
             <p className="community-chart-note">
               Le modifiche sono immediate per tutti gli utenti.
+            </p>
+          </section>
+
+          <section className="community-card">
+            <div className="community-card-head">
+              <div>
+                <h3>Manutenzione</h3>
+                <span>
+                  Chiudi il sito e lascia entrare solo gli admin
+                </span>
+              </div>
+
+              <span className="community-card-badge">
+                {manutenzioneAttiva
+                  ? "sito bloccato"
+                  : "sito online"}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={manutenzioneAttiva}
+              className={`community-switch-row community-switch-row--manutenzione${
+                manutenzioneAttiva ? " is-on" : ""
+              }`}
+              onClick={toggleManutenzione}
+              disabled={manutenzioneInCorso}
+            >
+              <span className="community-switch-copy">
+                <strong>🚧 Manutenzione</strong>
+                <small>
+                  {manutenzioneInCorso
+                    ? "Aggiorno lo stato del sito…"
+                    : manutenzioneAttiva
+                    ? "Solo gli admin entrano: tutti gli altri vedono la pagina di manutenzione"
+                    : "Il sito è aperto a tutti"}
+                </small>
+              </span>
+
+              <span
+                className="community-switch"
+                aria-hidden="true"
+              >
+                <span />
+              </span>
+            </button>
+
+            <p className="community-chart-note">
+              Il blocco è immediato per tutti, anche per chi ha la
+              pagina già aperta. Il tuo accesso da admin resta attivo.
             </p>
           </section>
 

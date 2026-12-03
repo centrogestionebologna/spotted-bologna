@@ -7393,3 +7393,209 @@ details summary {
   opacity: 0.6;
   cursor: default;
 }
+
+/* Manutenzione: interruttore nel pannello admin. */
+.community-switch-row--manutenzione.is-on {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(248, 113, 113, 0.12);
+}
+
+.community-switch-row--manutenzione.is-on .community-switch {
+  background: #f87171;
+}
+
+/* Pagina di manutenzione: tutto il sito bloccato, solo gli admin entrano. */
+.manutenzione-schermo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 20px;
+  min-height: 100vh;
+  padding: 36px 20px 48px;
+  overflow: hidden;
+  text-align: center;
+  background:
+    radial-gradient(
+      circle at 12% -8%,
+      rgba(244, 197, 66, 0.2),
+      transparent 42%
+    ),
+    radial-gradient(
+      circle at 92% 104%,
+      rgba(190, 24, 93, 0.34),
+      transparent 52%
+    ),
+    #0b0b0b;
+}
+
+.manutenzione-luci {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.manutenzione-luci span {
+  position: absolute;
+  width: 220px;
+  height: 220px;
+  border-radius: 50%;
+  filter: blur(46px);
+  opacity: 0.5;
+  animation: manutenzione-respiro 9s ease-in-out infinite;
+}
+
+.manutenzione-luci span:nth-child(1) {
+  top: -60px;
+  left: -40px;
+  background: rgba(244, 197, 66, 0.45);
+}
+
+.manutenzione-luci span:nth-child(2) {
+  top: 18%;
+  right: -70px;
+  background: rgba(237, 51, 69, 0.4);
+  animation-delay: 1.6s;
+}
+
+.manutenzione-luci span:nth-child(3) {
+  bottom: -80px;
+  left: 12%;
+  background: rgba(103, 232, 249, 0.22);
+  animation-delay: 3.2s;
+}
+
+.manutenzione-luci span:nth-child(4) {
+  bottom: 12%;
+  right: 18%;
+  background: rgba(244, 197, 66, 0.24);
+  animation-delay: 4.8s;
+}
+
+.manutenzione-luci span:nth-child(5) {
+  top: 42%;
+  left: 46%;
+  width: 150px;
+  height: 150px;
+  background: rgba(237, 51, 69, 0.24);
+  animation-delay: 6.4s;
+}
+
+.manutenzione-card {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 520px);
+  padding: 34px 26px 30px;
+  border: 1px solid rgba(244, 197, 66, 0.34);
+  border-radius: 26px;
+  background: rgba(17, 17, 17, 0.86);
+  box-shadow:
+    0 0 60px rgba(244, 197, 66, 0.12),
+    0 24px 60px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(8px);
+}
+
+.manutenzione-marchio {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 20px;
+}
+
+.manutenzione-occhiello {
+  display: inline-block;
+  padding: 6px 12px;
+  border: 1px solid rgba(244, 197, 66, 0.45);
+  border-radius: 999px;
+  background: rgba(244, 197, 66, 0.1);
+  color: #f4d77a;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.manutenzione-card h1 {
+  margin: 16px 0 0;
+  color: #ffffff;
+  font-size: clamp(22px, 6vw, 30px);
+  line-height: 1.2;
+}
+
+.manutenzione-testo {
+  margin: 12px auto 0;
+  max-width: 420px;
+  color: #cbd5e1;
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+
+.manutenzione-barra {
+  max-width: 220px;
+  height: 6px;
+  margin: 22px auto 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.manutenzione-barra span {
+  display: block;
+  width: 45%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #f4c542, #f97316);
+  animation: manutenzione-onda 1.9s ease-in-out infinite;
+}
+
+.manutenzione-nota {
+  margin: 16px 0 0;
+  color: #9a9a9a;
+  font-size: 12.5px;
+}
+
+.manutenzione-accesso {
+  position: relative;
+  z-index: 1;
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manutenzione-accesso:hover {
+  border-color: rgba(244, 197, 66, 0.5);
+  color: #f4d77a;
+}
+
+@keyframes manutenzione-onda {
+  0% {
+    transform: translateX(-110%);
+  }
+
+  100% {
+    transform: translateX(330%);
+  }
+}
+
+@keyframes manutenzione-respiro {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.35;
+  }
+
+  50% {
+    transform: scale(1.18);
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .manutenzione-luci span,
+  .manutenzione-barra span {
+    animation: none;
+  }
+}

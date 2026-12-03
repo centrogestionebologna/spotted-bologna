@@ -4,6 +4,7 @@ import Header from "./components/Header";
 import Logo from "./components/Logo";
 import AdminPanel from "./components/AdminPanel";
 import CommunityDashboard from "./components/CommunityDashboard";
+import ManutenzionePage from "./components/ManutenzionePage";
 import { analizzaPubblicita } from "./utils/moderazione";
 import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
@@ -580,6 +581,20 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
 
   const [isAdmin, setIsAdmin] = useState(false);
+
+  /*
+   * Manutenzione: quando è attiva il sito risponde solo agli admin.
+   * Lo stato vive in settings/manutenzione, così il blocco arriva a
+   * tutte le schede aperte senza ricaricare.
+   */
+  const [manutenzioneAttiva, setManutenzioneAttiva] =
+    useState(false);
+  const [messaggioManutenzione, setMessaggioManutenzione] =
+    useState("");
+  const [manutenzioneInCorso, setManutenzioneInCorso] =
+    useState(false);
+  const [mostraAccessoManutenzione, setMostraAccessoManutenzione] =
+    useState(false);
 
   const [ricercaSpotted, setRicercaSpotted] =
   useState("");
@@ -3439,6 +3454,53 @@ const salvaInstagramHashtags = async (
 
 };
 
+/*
+ * Blocca o riapre il sito. La conferma evita di chiudere fuori tutti
+ * per un tocco sbagliato; gli admin restano dentro comunque.
+ */
+const toggleManutenzione = async () => {
+  if (manutenzioneInCorso) return;
+
+  const nuovo = !manutenzioneAttiva;
+
+  if (
+    nuovo &&
+    !window.confirm(
+      "Bloccare ora l'accesso al sito? Solo gli admin potranno entrare."
+    )
+  ) {
+    return;
+  }
+
+  setManutenzioneInCorso(true);
+
+  try {
+    await setDoc(
+      doc(db, "settings", "manutenzione"),
+      {
+        attivo: nuovo,
+        messaggio: messaggioManutenzione || "",
+        aggiornatoIl: new Date().toISOString(),
+        aggiornatoDa: user?.uid || null
+      },
+      { merge: true }
+    );
+
+    setManutenzioneAttiva(nuovo);
+  } catch (erroreManutenzione) {
+    console.error(
+      "Manutenzione non aggiornata:",
+      erroreManutenzione
+    );
+
+    window.alert(
+      "Non è stato possibile cambiare lo stato del sito. Riprova."
+    );
+  } finally {
+    setManutenzioneInCorso(false);
+  }
+};
+
 const salvaNewsletter = async () => {
 
   if (!user) return;
@@ -4559,6 +4621,31 @@ useEffect(() => {
   };
 }, [user]);
 
+/* Lo stato del sito arriva in tempo reale a tutte le schede aperte. */
+useEffect(() => {
+  const unsubscribe = onSnapshot(
+    doc(db, "settings", "manutenzione"),
+    (snapshot) => {
+      const dati = snapshot.data() || {};
+
+      setManutenzioneAttiva(Boolean(dati.attivo));
+      setMessaggioManutenzione(
+        typeof dati.messaggio === "string"
+          ? dati.messaggio
+          : ""
+      );
+    },
+    (erroreManutenzione) => {
+      console.warn(
+        "Stato manutenzione non disponibile:",
+        erroreManutenzione
+      );
+    }
+  );
+
+  return unsubscribe;
+}, []);
+
 if (!avvioConcluso) {
   return (
     <div className="splash-screen">
@@ -4583,6 +4670,28 @@ const supportoPushOnboarding = infoSupportoPush();
 
 const analisiPubblicitaSpotted =
   analizzaPubblicita(spottedText);
+
+/*
+ * Manutenzione: chi non è admin vede solo la pagina di avviso. Il
+ * piccolo accesso admin resta per non restare chiusi fuori dal
+ * pannello se la manutenzione viene attivata per errore.
+ */
+if (
+  manutenzioneAttiva &&
+  !isAdmin &&
+  !(mostraAccessoManutenzione && !user)
+) {
+  return (
+    <ManutenzionePage
+      messaggio={messaggioManutenzione}
+      utenteConnesso={Boolean(user)}
+      onAccediAdmin={() =>
+        setMostraAccessoManutenzione(true)
+      }
+      onEsci={logout}
+    />
+  );
+}
 
 return (
   <div className="app-container">
@@ -5932,6 +6041,9 @@ return (
     toggleApprovalGroups={toggleApprovalGroups}
     approvalEnabledPhotos={approvalEnabledPhotos}
     toggleApprovalPhotos={toggleApprovalPhotos}
+    manutenzioneAttiva={manutenzioneAttiva}
+    manutenzioneInCorso={manutenzioneInCorso}
+    toggleManutenzione={toggleManutenzione}
     paroleVietate={paroleVietate}
     nuovaParola={nuovaParola}
     setNuovaParola={setNuovaParola}
