@@ -596,6 +596,14 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const [mostraAccessoManutenzione, setMostraAccessoManutenzione] =
     useState(false);
 
+  /*
+   * Finché non è arrivato il primo dato sullo stato del sito non si
+   * mostra l'app: nessun ospite deve vedere il sito per un attimo
+   * quando la manutenzione è attiva.
+   */
+  const [manutenzionePronta, setManutenzionePronta] =
+    useState(false);
+
   const [ricercaSpotted, setRicercaSpotted] =
   useState("");
   const [spottedText, setSpottedText] = useState("");
@@ -4634,19 +4642,26 @@ useEffect(() => {
           ? dati.messaggio
           : ""
       );
+      setManutenzionePronta(true);
     },
     (erroreManutenzione) => {
       console.warn(
         "Stato manutenzione non disponibile:",
         erroreManutenzione
       );
+
+      /*
+       * Se lo stato non è leggibile il sito resta raggiungibile:
+       * meglio aperto che bloccato per un errore di rete.
+       */
+      setManutenzionePronta(true);
     }
   );
 
   return unsubscribe;
 }, []);
 
-if (!avvioConcluso) {
+if (!avvioConcluso || !manutenzionePronta) {
   return (
     <div className="splash-screen">
       <Logo variant="splash" />
@@ -4672,9 +4687,9 @@ const analisiPubblicitaSpotted =
   analizzaPubblicita(spottedText);
 
 /*
- * Manutenzione: chi non è admin vede solo la pagina di avviso. Il
- * piccolo accesso admin resta per non restare chiusi fuori dal
- * pannello se la manutenzione viene attivata per errore.
+ * Manutenzione: chi non è admin vede solo la pagina di avviso. La
+ * schermata di accesso compare solo se un ospite la chiede da "Area
+ * admin": chi entra da lì passa se è admin, altrimenti torna qui.
  */
 if (
   manutenzioneAttiva &&
@@ -4688,7 +4703,10 @@ if (
       onAccediAdmin={() =>
         setMostraAccessoManutenzione(true)
       }
-      onEsci={logout}
+      onEsci={() => {
+        setMostraAccessoManutenzione(false);
+        logout();
+      }}
     />
   );
 }
@@ -5928,15 +5946,21 @@ return (
 
 <details className="admin-dashboard">
 
-<summary
-  style={{
-    cursor: "pointer",
-    fontSize: "22px",
-    fontWeight: "bold",
-    marginBottom: "15px"
-  }}
->
-  📩 Pending ({pendingPosts.length + richiesteNickname.length})
+<summary className="admin-dashboard-head">
+  <span className="admin-dashboard-titolo">
+    📩 Pending ({
+      pendingPosts.length + richiesteNickname.length
+    })
+  </span>
+
+  <span className="card-testa-apri admin-dashboard-apri">
+    <span className="admin-dashboard-apri-chiuso">
+      Tocca per aprire ▾
+    </span>
+    <span className="admin-dashboard-apri-aperto">
+      Tocca il titolo per chiudere ▴
+    </span>
+  </span>
 </summary>
 
 <div className="section-card">
@@ -6016,15 +6040,19 @@ return (
 
 <details className="admin-dashboard">
 
-  <summary
-    style={{
-      cursor: "pointer",
-      fontSize: "22px",
-      fontWeight: "bold",
-      marginBottom: "15px"
-    }}
-  >
-    👥 Dashboard Community
+  <summary className="admin-dashboard-head">
+    <span className="admin-dashboard-titolo">
+      👥 Dashboard Community
+    </span>
+
+    <span className="card-testa-apri admin-dashboard-apri">
+      <span className="admin-dashboard-apri-chiuso">
+        Tocca per aprire ▾
+      </span>
+      <span className="admin-dashboard-apri-aperto">
+        Tocca il titolo per chiudere ▴
+      </span>
+    </span>
   </summary>
 
   <CommunityDashboard
@@ -6071,15 +6099,19 @@ return (
 
 <details className="admin-dashboard">
 
-  <summary
-    style={{
-      cursor: "pointer",
-      fontSize: "22px",
-      fontWeight: "bold",
-      marginBottom: "15px"
-    }}
-  >
-    📸 Spotted pubblicati ({posts.length})
+  <summary className="admin-dashboard-head">
+    <span className="admin-dashboard-titolo">
+      📸 Spotted pubblicati ({posts.length})
+    </span>
+
+    <span className="card-testa-apri admin-dashboard-apri">
+      <span className="admin-dashboard-apri-chiuso">
+        Tocca per aprire ▾
+      </span>
+      <span className="admin-dashboard-apri-aperto">
+        Tocca il titolo per chiudere ▴
+      </span>
+    </span>
   </summary>
 
   {posts
@@ -6118,15 +6150,19 @@ return (
 {user && !onboardingInCorso && (
   <details className="admin-dashboard">
 
-<summary
-  style={{
-    cursor: "pointer",
-    fontSize: "22px",
-    fontWeight: "bold",
-    marginBottom: "15px"
-  }}
->
-  📚 Gruppi ({gruppi.length})
+<summary className="admin-dashboard-head">
+  <span className="admin-dashboard-titolo">
+    📚 Gruppi ({gruppi.length})
+  </span>
+
+  <span className="card-testa-apri admin-dashboard-apri">
+    <span className="admin-dashboard-apri-chiuso">
+      Tocca per aprire ▾
+    </span>
+    <span className="admin-dashboard-apri-aperto">
+      Tocca il titolo per chiudere ▴
+    </span>
+  </span>
 </summary>
 
 {isAdmin && (

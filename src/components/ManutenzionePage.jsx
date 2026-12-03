@@ -2,8 +2,9 @@ import Logo from "./Logo";
 
 /*
  * Pagina di manutenzione: quando l'admin blocca il sito, chiunque non
- * sia admin vede solo questo. In basso resta un accesso discreto
- * all'area admin, così non si resta chiusi fuori per errore.
+ * sia admin vede solo questo. In basso resta un accesso discreto che
+ * apre la schermata di ingresso: se chi entra è admin il sito si apre,
+ * altrimenti si torna qui.
  */
 function ManutenzionePage({
   messaggio = "",

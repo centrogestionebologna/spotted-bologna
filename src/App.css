@@ -7553,23 +7553,6 @@ details summary {
   font-size: 12.5px;
 }
 
-.manutenzione-accesso {
-  position: relative;
-  z-index: 1;
-  padding: 8px 16px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  background: transparent;
-  color: #94a3b8;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.manutenzione-accesso:hover {
-  border-color: rgba(244, 197, 66, 0.5);
-  color: #f4d77a;
-}
-
 @keyframes manutenzione-onda {
   0% {
     transform: translateX(-110%);
@@ -7598,4 +7581,87 @@ details summary {
   .manutenzione-barra span {
     animation: none;
   }
+}
+
+/*
+ * Pending, Dashboard Community, Spotted pubblicati e Gruppi: stessa
+ * grafica delle card del fiume e delle domande. Da chiuse si vede solo
+ * l'intestazione con l'invito al tocco, il tocco sul titolo richiude.
+ */
+.admin-dashboard {
+  padding: 18px 20px;
+  border: 1px solid rgba(244, 197, 66, 0.25);
+  border-radius: 22px;
+  background: rgba(19, 19, 19, 0.94);
+  box-shadow: 0 0 25px rgba(244, 197, 66, 0.07);
+  margin: 0 0 16px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.admin-dashboard > summary {
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  min-height: 78px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.admin-dashboard > summary::-webkit-details-marker {
+  display: none;
+}
+
+.admin-dashboard > summary::marker {
+  content: "";
+}
+
+.admin-dashboard[open] > summary {
+  margin-bottom: 14px;
+}
+
+.admin-dashboard-titolo {
+  color: #f4c542;
+  font-size: clamp(20px, 5.2vw, 25px);
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.admin-dashboard-apri-aperto {
+  display: none;
+}
+
+.admin-dashboard[open] .admin-dashboard-apri-chiuso {
+  display: none;
+}
+
+.admin-dashboard[open] .admin-dashboard-apri-aperto {
+  display: inline;
+}
+
+.admin-dashboard:hover {
+  border-color: rgba(244, 197, 66, 0.5);
+  box-shadow: 0 0 28px rgba(244, 197, 66, 0.14);
+}
+
+.admin-dashboard > summary:focus-visible {
+  outline: 2px solid #f4c542;
+  outline-offset: 4px;
+}
+
+/* Accesso discreto dalla pagina di manutenzione: solo per gli admin. */
+.manutenzione-accesso {
+  position: relative;
+  z-index: 1;
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.manutenzione-accesso:hover {
+  border-color: rgba(244, 197, 66, 0.5);
+  color: #f4d77a;
 }
