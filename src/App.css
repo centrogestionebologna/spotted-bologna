@@ -7262,3 +7262,134 @@ details summary {
   color: #161616;
   font-weight: 800;
 }
+
+/*
+ * Card del feed compressibili: da chiuse si vede solo l'intestazione,
+ * così il feed resta una lista di titoli. Il tocco sulla card la apre,
+ * il tocco sull'intestazione la richiude.
+ */
+.question-box.is-compressa > :not(.question-head),
+.river-card.is-compressa > :not(.river-head) {
+  display: none;
+}
+
+/*
+ * Le tre card del feed (spotted, domanda, fiume) hanno la stessa
+ * intestazione: occhiello, titolo e sotto una riga con badge e invito
+ * al tocco. Stesse misure, così le card chiuse sono uguali.
+ */
+.composer-head,
+.question-head,
+.river-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  align-items: start;
+  justify-content: start;
+  gap: 10px;
+  min-height: 112px;
+  padding: 2px 0;
+}
+
+.composer-head h2,
+.question-head h2,
+.river-head h2 {
+  margin: 0;
+  font-size: clamp(20px, 5.2vw, 25px);
+  line-height: 1.2;
+}
+
+.card-testa-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.card-testa-apri {
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* Le card chiuse si aprono al tocco: il cursore e il bordo lo dicono. */
+.question-box.is-compressa,
+.river-card.is-compressa {
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.question-box.is-compressa:hover {
+  border-color: rgba(244, 197, 66, 0.55);
+  box-shadow: 0 0 28px rgba(244, 197, 66, 0.14);
+}
+
+.river-card.is-compressa:hover {
+  border-color: rgba(103, 232, 249, 0.6);
+  box-shadow: 0 0 28px rgba(103, 232, 249, 0.16);
+}
+
+.question-head,
+.river-titolo {
+  cursor: pointer;
+}
+
+.river-titolo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Anche badge e invito al tocco del fiume stanno sulla riga sotto. */
+.river-head-azioni {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  margin-left: 0;
+  gap: 8px;
+}
+
+/* Agli ospiti i contatori non si mostrano: niente numero di like e commenti. */
+.post-counter-locked {
+  margin: 15px 0 0;
+  color: #cfcfcf;
+  font-size: 14px;
+}
+
+/* Memoria del fiume: pulsante di apertura e svuotamento sulla stessa riga. */
+.river-memoria-testa {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.river-memoria-testa .river-memoria-toggle {
+  flex: 1 1 180px;
+  width: auto;
+}
+
+.river-memoria-svuota {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  border-radius: 999px;
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.river-memoria-svuota:hover {
+  border-color: rgba(248, 113, 113, 0.7);
+}
+
+.river-memoria-svuota:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

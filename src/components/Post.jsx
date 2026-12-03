@@ -387,8 +387,8 @@ const seguePost =
       )}
 
       {!isGroupProposal && !user && (
-        <p style={{ color: "#cfcfcf", marginTop: "15px" }}>
-          {likesCount} like - {commentsCount} commenti
+        <p className="post-counter-locked">
+          🔒 Accedi per vedere like e commenti
         </p>
       )}
 

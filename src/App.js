@@ -5136,9 +5136,11 @@ return (
       <h2>📩 Invia uno Spotted</h2>
     </div>
 
-    <span className="composer-anon-badge">
-      🕶️ Anonimo
-    </span>
+    <div className="card-testa-extra">
+      <span className="composer-anon-badge">
+        🕶️ Anonimo
+      </span>
+    </div>
   </div>
 
   <p className="composer-intro">

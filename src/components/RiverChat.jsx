@@ -32,9 +32,12 @@ const RITMO_AGGIORNAMENTO = 200;
 /* Con quattro voci contemporanee il fiume entra in piena. */
 const SOGLIA_PIENA = 4;
 
-/* Quante foglie passate restano nella memoria del fiume. */
-const MEMORIA_MASSIMA = 12;
-const CHIAVE_MEMORIA = "spotted-fiume-memoria";
+/*
+ * La memoria del fiume vive in una collezione a parte, letta solo
+ * dagli admin: ogni foglia scritta resta lì, anche dopo che è sparita
+ * dalla corrente.
+ */
+const COLLEZIONE_MEMORIA = "riverMemory";
 
 /* Ogni voce è una foglia diversa: il glifo dipende dal client. */
 const GLIFI = ["🍃", "🪶", "🌾", "🕊️", "🐟", "🌙"];
@@ -65,35 +68,6 @@ const creaClientId = () => {
     return nuovo;
   } catch (errore) {
     return "fiume";
-  }
-};
-
-/* La memoria sopravvive a un ricarico della pagina. */
-const leggiMemoriaSalvata = () => {
-  if (typeof window === "undefined") {
-    return [];
-  }
-
-  try {
-    const salvata = JSON.parse(
-      window.sessionStorage.getItem(CHIAVE_MEMORIA) || "[]"
-    );
-
-    if (!Array.isArray(salvata)) {
-      return [];
-    }
-
-    return salvata
-      .filter(
-        (voce) =>
-          voce &&
-          typeof voce.id === "string" &&
-          typeof voce.text === "string" &&
-          voce.text.trim()
-      )
-      .slice(0, MEMORIA_MASSIMA);
-  } catch (errore) {
-    return [];
   }
 };
 
@@ -211,12 +185,6 @@ const etaMessaggio = (messaggio, adesso) => {
   return Number.isNaN(data) ? DURATA : adesso - data;
 };
 
-/* Chiave per non ripetere due volte la stessa foglia in memoria. */
-const chiaveTesto = (testo) =>
-  String(testo || "")
-    .trim()
-    .toLowerCase();
-
 function RiverChat({ user, isAdmin = false }) {
   const [messaggi, setMessaggi] = useState([]);
   const [adesso, setAdesso] = useState(() => Date.now());
@@ -227,10 +195,16 @@ function RiverChat({ user, isAdmin = false }) {
   const [sassi, setSassi] = useState([]);
   const [barchette, setBarchette] = useState([]);
   const [suono, setSuono] = useState(false);
-  const [memoria, setMemoria] = useState(leggiMemoriaSalvata);
+  const [memoria, setMemoria] = useState([]);
   const [memoriaAperta, setMemoriaAperta] = useState(false);
+  const [svuotamentoMemoria, setSvuotamentoMemoria] =
+    useState(false);
   const [inviate, setInviate] = useState({});
   const [scrivendo, setScrivendo] = useState(false);
+
+  /* La card parte compressa: il titolo apre il resto, il tocco sul
+     titolo la richiude. */
+  const [compressa, setCompressa] = useState(true);
   const [appuntamentoAperto, setAppuntamentoAperto] = useState(false);
   const [appuntamentoQuando, setAppuntamentoQuando] = useState(
     prossimoAppuntamento
@@ -238,7 +212,6 @@ function RiverChat({ user, isAdmin = false }) {
 
   const clientIdRef = useRef(creaClientId());
   const pulizieRef = useRef(new Set());
-  const visteRef = useRef(new Map());
   const inputRef = useRef(null);
   const audioRef = useRef(null);
   const appuntamentoRef = useRef(null);
@@ -316,18 +289,6 @@ function RiverChat({ user, isAdmin = false }) {
 
     return () => window.clearInterval(battito);
   }, []);
-
-  /* Il fiume ricorda anche dopo un ricarico. */
-  useEffect(() => {
-    try {
-      window.sessionStorage.setItem(
-        CHIAVE_MEMORIA,
-        JSON.stringify(memoria)
-      );
-    } catch (erroreSalvataggio) {
-      /* Uno spazio pieno non deve fermare il fiume. */
-    }
-  }, [memoria]);
 
   /*
    * Le foglie passate da un pezzo vengono tolte dal database.
@@ -423,52 +384,40 @@ function RiverChat({ user, isAdmin = false }) {
   }, [barchette, adesso]);
 
   /*
-   * Quando una foglia esce dalla scena finisce nella memoria del
-   * fiume: da lì può diventare uno spotted, mai pubblicato da solo.
+   * La memoria del fiume arriva dal database e la legge solo l'admin:
+   * contiene tutto quello che è stato scritto nella corrente, anche
+   * dopo che le foglie sono sparite. Da qui una foglia può diventare
+   * uno spotted, sempre passando dall'approvazione.
    */
   useEffect(() => {
-    /* La memoria è roba da amministratori: per gli altri non esiste. */
     if (!isAdmin) {
-      visteRef.current.clear();
-      return;
+      setMemoria([]);
+      return undefined;
     }
 
-    const presenti = new Set(
-      visibili.map((messaggio) => messaggio.id)
+    const memoriaQuery = query(
+      collection(db, COLLEZIONE_MEMORIA),
+      orderBy("createdAtMs", "desc")
     );
-    const uscite = [];
 
-    visteRef.current.forEach((voce, id) => {
-      if (!presenti.has(id)) {
-        uscite.push(voce);
-        visteRef.current.delete(id);
+    return onSnapshot(
+      memoriaQuery,
+      (snapshot) => {
+        setMemoria(
+          snapshot.docs.map((documento) => ({
+            id: documento.id,
+            ...documento.data()
+          }))
+        );
+      },
+      (erroreMemoria) => {
+        console.warn(
+          "La memoria del fiume non risponde:",
+          erroreMemoria
+        );
       }
-    });
-
-    visibili.forEach((messaggio) => {
-      visteRef.current.set(messaggio.id, {
-        id: messaggio.id,
-        text: messaggio.text
-      });
-    });
-
-    if (uscite.length === 0) {
-      return;
-    }
-
-    setMemoria((precedenti) => {
-      const unite = [...uscite, ...precedenti];
-      const senzaDoppioni = unite.filter(
-        (voce, indice, elenco) =>
-          elenco.findIndex(
-            (altra) =>
-              chiaveTesto(altra.text) === chiaveTesto(voce.text)
-          ) === indice
-      );
-
-      return senzaDoppioni.slice(0, MEMORIA_MASSIMA);
-    });
-  }, [visibili, isAdmin]);
+    );
+  }, [isAdmin]);
 
   /* Chiudo il fiume sonoro quando la card sparisce. */
   useEffect(() => {
@@ -774,6 +723,22 @@ function RiverChat({ user, isAdmin = false }) {
         }
       );
 
+      /*
+       * La foglia entra anche nell'archivio che legge solo l'admin:
+       * non aspetto la scrittura, il fiume non deve rallentare.
+       */
+      addDoc(collection(db, COLLEZIONE_MEMORIA), {
+        text: pulito,
+        createdAt: new Date(adessoInvio).toISOString(),
+        createdAtMs: adessoInvio,
+        authorId: user?.uid || "anonimo"
+      }).catch((erroreMemoria) => {
+        console.warn(
+          "Foglia non archiviata nella memoria del fiume:",
+          erroreMemoria
+        );
+      });
+
       setTesto("");
       setAdesso(Date.now());
       /* Il cursore resta in acqua: la tastiera non si chiude. */
@@ -941,14 +906,88 @@ function RiverChat({ user, isAdmin = false }) {
     }
   };
 
+  /* Svuotare la memoria cancella l'archivio per tutti gli admin. */
+  const svuotaMemoria = async () => {
+    if (
+      !isAdmin ||
+      memoria.length === 0 ||
+      svuotamentoMemoria
+    ) {
+      return;
+    }
+
+    const conferma = window.confirm(
+      "Eliminare tutta la memoria del fiume? L'operazione non si può annullare."
+    );
+
+    if (!conferma) {
+      return;
+    }
+
+    setSvuotamentoMemoria(true);
+    setAvviso("");
+    setErrore("");
+
+    try {
+      await Promise.all(
+        memoria.map((voce) =>
+          deleteDoc(
+            doc(db, COLLEZIONE_MEMORIA, voce.id)
+          )
+        )
+      );
+
+      setMemoria([]);
+      setInviate({});
+      setAvviso("Memoria del fiume svuotata.");
+    } catch (erroreSvuotamento) {
+      console.error(
+        "Memoria del fiume non svuotata:",
+        erroreSvuotamento
+      );
+
+      setErrore(
+        `Non è stato possibile svuotare la memoria: ${erroreSvuotamento.message}`
+      );
+    } finally {
+      setSvuotamentoMemoria(false);
+    }
+  };
+
   return (
     <section
       className={`section-card river-card${
         scrivendo ? " is-scrivendo" : ""
-      }`}
+      }${compressa ? " is-compressa" : ""}`}
+      onClick={() => setCompressa(false)}
     >
       <div className="river-head">
-        <div>
+        <div
+          className="river-titolo"
+          role="button"
+          tabIndex={0}
+          aria-expanded={!compressa}
+          aria-label={
+            compressa
+              ? "Apri il fiume"
+              : "Comprimi il fiume"
+          }
+          onClick={(evento) => {
+            evento.stopPropagation();
+            setCompressa((corrente) => !corrente);
+          }}
+          onKeyDown={(evento) => {
+            if (
+              evento.key === "Enter" ||
+              evento.key === " "
+            ) {
+              evento.preventDefault();
+              setCompressa(
+                (corrente) => !corrente
+              );
+            }
+          }}
+        >
           <span className="river-eyebrow">
             Dieci secondi, poi acqua
           </span>
@@ -959,7 +998,11 @@ function RiverChat({ user, isAdmin = false }) {
           <button
             type="button"
             className={`river-suono${suono ? " is-on" : ""}`}
-            onClick={alternaSuono}
+            onClick={(evento) => {
+              evento.stopPropagation();
+              setCompressa(false);
+              alternaSuono();
+            }}
             aria-pressed={suono}
             title={
               suono
@@ -979,6 +1022,12 @@ function RiverChat({ user, isAdmin = false }) {
             }`}
           >
             {piena ? "🌊 Piena" : "⏳ 10s"}
+          </span>
+
+          <span className="card-testa-apri">
+            {compressa
+              ? "Tocca per aprire ▾"
+              : "Tocca il titolo per chiudere ▴"}
           </span>
         </div>
       </div>
@@ -1267,6 +1316,7 @@ function RiverChat({ user, isAdmin = false }) {
 
       {isAdmin && (
         <div className="river-memoria">
+          <div className="river-memoria-testa">
           <button
             type="button"
             className="river-memoria-toggle"
@@ -1286,13 +1336,28 @@ function RiverChat({ user, isAdmin = false }) {
             </span>
           </button>
 
+          {memoria.length > 0 && (
+            <button
+              type="button"
+              className="river-memoria-svuota"
+              onClick={svuotaMemoria}
+              disabled={svuotamentoMemoria}
+            >
+              {svuotamentoMemoria
+                ? "Svuoto…"
+                : "🗑 Svuota memoria"}
+            </button>
+          )}
+          </div>
+
           {memoriaAperta && (
             <div className="river-memoria-corpo">
               <p className="river-memoria-nota">
-                Solo gli admin vedono questa memoria. Le foglie
-                appena passate si possono mandare come spotted:
-                finiscono sempre in approvazione, mai online da
-                sole.
+                Solo gli admin vedono questa memoria: qui resta
+                tutto quello che viene scritto nel fiume, anche
+                dopo che la foglia è sparita. Da qui si manda
+                quello che merita come spotted, sempre in
+                approvazione e mai online da solo.
               </p>
 
               {memoria.length === 0 ? (

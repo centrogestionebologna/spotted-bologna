@@ -157,6 +157,10 @@ function QuestionBox({
   ] = useState("");
   const [messaggio, setMessaggio] = useState("");
   const [errore, setErrore] = useState("");
+
+  /* La card parte compressa: il titolo apre il resto, il tocco sul
+     titolo la richiude. */
+  const [compressa, setCompressa] = useState(true);
   const [indiceRuota, setIndiceRuota] = useState(0);
   const [pausaRuota, setPausaRuota] = useState(false);
   const [
@@ -658,8 +662,38 @@ function QuestionBox({
   };
 
   return (
-    <section className="section-card question-box">
-      <div className="question-head">
+    <section
+      className={`section-card question-box${
+        compressa ? " is-compressa" : ""
+      }`}
+      onClick={() => setCompressa(false)}
+    >
+      <div
+        className="question-head"
+        role="button"
+        tabIndex={0}
+        aria-expanded={!compressa}
+        aria-label={
+          compressa
+            ? "Apri la domanda della community"
+            : "Comprimi la domanda della community"
+        }
+        onClick={(evento) => {
+          evento.stopPropagation();
+          setCompressa((corrente) => !corrente);
+        }}
+        onKeyDown={(evento) => {
+          if (
+            evento.key === "Enter" ||
+            evento.key === " "
+          ) {
+            evento.preventDefault();
+            setCompressa(
+              (corrente) => !corrente
+            );
+          }
+        }}
+      >
         <div>
           <span className="question-eyebrow">
             Domanda della community
@@ -667,9 +701,17 @@ function QuestionBox({
           <h2>💬 Rispondi a questa domanda...</h2>
         </div>
 
-        <span className="question-anon-badge">
-          🕶️ Anonima
-        </span>
+        <div className="card-testa-extra">
+          <span className="question-anon-badge">
+            🕶️ Anonimo
+          </span>
+
+          <span className="card-testa-apri">
+            {compressa
+              ? "Tocca per aprire ▾"
+              : "Tocca il titolo per chiudere ▴"}
+          </span>
+        </div>
       </div>
 
       <p className="question-intro">
