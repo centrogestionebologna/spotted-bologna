@@ -7665,3 +7665,11 @@ details summary {
   border-color: rgba(244, 197, 66, 0.5);
   color: #f4d77a;
 }
+
+/*
+ * Durante la manutenzione l'app resta nascosta: si vede solo la
+ * finestra di accesso aperta da "Area admin".
+ */
+.app-container.is-manutenzione-accesso > :not(.pannello-sfondo) {
+  display: none;
+}

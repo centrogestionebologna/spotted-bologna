@@ -1282,6 +1282,14 @@ setPosts(lista);
     setPasswordAccesso("");
     setErroreAccesso("");
     setAvvisoAccesso("");
+
+    /*
+     * Chiusa la finestra di accesso durante la manutenzione si torna
+     * alla pagina di avviso, non al sito.
+     */
+    if (manutenzioneAttiva && !isAdmin) {
+      setMostraAccessoManutenzione(false);
+    }
   };
 
   const accediConEmail = async (evento) => {
@@ -4700,9 +4708,10 @@ if (
     <ManutenzionePage
       messaggio={messaggioManutenzione}
       utenteConnesso={Boolean(user)}
-      onAccediAdmin={() =>
-        setMostraAccessoManutenzione(true)
-      }
+      onAccediAdmin={() => {
+        setMostraAccessoManutenzione(true);
+        apriAccesso();
+      }}
       onEsci={() => {
         setMostraAccessoManutenzione(false);
         logout();
@@ -4712,7 +4721,15 @@ if (
 }
 
 return (
-  <div className="app-container">
+  <div
+    className={`app-container${
+      manutenzioneAttiva &&
+      mostraAccessoManutenzione &&
+      !user
+        ? " is-manutenzione-accesso"
+        : ""
+    }`}
+  >
 
     {user && (
     <Header
