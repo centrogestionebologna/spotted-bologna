@@ -7639,6 +7639,290 @@ if (
     }
 
     /*
+     * Mette in coda su Buffer lo spotted appena approvato. Se Buffer
+     * non e' attivo risponde ok senza fare nulla: l'approvazione non
+     * deve dipendere dallo stato dell'integrazione.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/instagram/buffer/queue"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const profilo =
+          await recuperaUtenteFirestore(
+            identita.uid,
+            idToken,
+            env
+          );
+
+        if (!utenteAmministratore(profilo)) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo gli amministratori possono mettere in coda su Buffer."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const postId = String(
+          corpo.postId || ""
+        ).trim();
+
+        const caption = String(
+          corpo.caption || ""
+        ).slice(0, 2200);
+
+        const immagineBase64 = String(
+          corpo.imageBase64 || ""
+        )
+          .replace(/^data:[^;]+;base64,/, "")
+          .replace(/\s/g, "");
+
+        if (!postId || !immagineBase64) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Post o immagine mancanti per la coda di Buffer."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        if (!/^[A-Za-z0-9_-]+$/.test(postId)) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "ID post non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        if (!immagineBase64.startsWith("/9j/")) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Buffer accetta solo immagini JPEG."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        if (immagineBase64.length > 850000) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Immagine troppo pesante per la coda di Buffer."
+            },
+            413,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const configurazione =
+          await leggiConfigurazioneInstagram({
+            env,
+            accessToken
+          });
+
+        const canaleId =
+          configurazione?.bufferChannelId || "";
+
+        if (
+          configurazione?.bufferAttivo !== true ||
+          !canaleId
+        ) {
+          return rispostaJson(
+            {
+              success: true,
+              attivo: false
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const documento =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso: `posts/${encodeURIComponent(
+              postId
+            )}`
+          });
+
+        const giaInCoda = valoreFirestore(
+          documento?.fields?.instagram?.mapValue
+            ?.fields?.bufferPostId
+        );
+
+        if (giaInCoda) {
+          return rispostaJson(
+            {
+              success: true,
+              attivo: true,
+              bufferPostId: giaInCoda,
+              giaInCoda: true
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `instagramMedia/${encodeURIComponent(
+            postId
+          )}`,
+          campiAggiornati: [
+            "postId",
+            "jpegBase64",
+            "createdAt"
+          ],
+          fields: {
+            postId: { stringValue: postId },
+            jpegBase64: {
+              stringValue: immagineBase64
+            },
+            createdAt: {
+              stringValue: new Date().toISOString()
+            }
+          }
+        });
+
+        const imageUrl =
+          `${urlRichiesta.origin}/media/` +
+          `${encodeURIComponent(postId)}.jpg`;
+
+        const { bufferPostId, dovutoIl } =
+          await pubblicaConBuffer({
+            env,
+            canaleId,
+            caption,
+            imageUrl
+          });
+
+        const publishedAt =
+          new Date().toISOString();
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `posts/${encodeURIComponent(
+            postId
+          )}`,
+          campiAggiornati: ["instagram"],
+          fields: {
+            instagram: {
+              mapValue: {
+                fields: {
+                  bufferPostId: {
+                    stringValue: bufferPostId
+                  },
+                  bufferCanale: {
+                    stringValue:
+                      configurazione.bufferChannelNome ||
+                      canaleId
+                  },
+                  bufferDovutoIl: {
+                    stringValue: dovutoIl
+                  },
+                  caption: { stringValue: caption },
+                  publishedAt: {
+                    stringValue: publishedAt
+                  }
+                }
+              }
+            }
+          }
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            attivo: true,
+            bufferPostId,
+            dovutoIl,
+            canale:
+              configurazione.bufferChannelNome || "",
+            publishedAt
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore coda Buffer:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la coda su Buffer."
+          },
+          errore.status || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Dice al pannello admin se il Worker ha un token Instagram
      * utilizzabile.
      */

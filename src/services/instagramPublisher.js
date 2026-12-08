@@ -371,6 +371,57 @@ export const salvaIntegrazioniInstagram = async ({
 };
 
 /*
+ * Mette in coda su Buffer lo spotted appena approvato. Se Buffer non
+ * e' attivo il Worker risponde comunque ok senza fare nulla, cosi'
+ * l'approvazione non deve sapere in che stato sia l'integrazione.
+ */
+export const accodaSpottedSuBuffer = async ({
+  postId,
+  caption,
+  immagineBase64
+}) => {
+  if (!postId || !immagineBase64) {
+    throw new Error(
+      "Dati mancanti per la coda di Buffer."
+    );
+  }
+
+  const idToken = await leggiTokenUtente();
+
+  const risposta = await fetch(
+    `${WORKER_URL}/instagram/buffer/queue`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({
+        postId,
+        caption: String(caption || "").slice(0, 2200),
+        imageBase64: String(immagineBase64).replace(
+          /^data:[^;]+;base64,/,
+          ""
+        )
+      })
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok || !risultato.success) {
+    throw new Error(
+      risultato.error ||
+        `Errore Worker (${risposta.status}).`
+    );
+  }
+
+  return risultato;
+};
+
+/*
  * Pubblica lo spotted su Instagram: la card arriva gia' disegnata dal
  * pannello admin, il Worker la salva, la serve a un URL pubblico e
  * chiama l'API di Instagram (o la coda Buffer, se attiva).

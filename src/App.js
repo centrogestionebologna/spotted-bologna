@@ -12,6 +12,10 @@ import NicknameSettings from "./components/NicknameSettings";
 import NotificationSettings from "./components/NotificationSettings";
 import QuestionBox from "./components/QuestionBox";
 import RiverChat from "./components/RiverChat";
+import { creaImmagineSpotted } from "./utils/immagineSpotted";
+import { esportaJpeg } from "./utils/esportaJpeg";
+import { creaCaptionInstagram } from "./utils/captionInstagram";
+import { accodaSpottedSuBuffer } from "./services/instagramPublisher";
 
 import "./App.css";
 
@@ -2853,6 +2857,34 @@ const approvaPost = async (post) => {
 
   caricaPost();
   caricaPendingPosts();
+
+  /*
+   * Con Buffer attivo lo spotted approvato va anche in coda al canale
+   * Instagram: la card viene disegnata qui, il Worker la passa a
+   * Buffer. Se Buffer non è collegato la chiamata non fa nulla, quindi
+   * un errore non deve bloccare l'approvazione.
+   */
+  try {
+    const { canvas } = await creaImmagineSpotted(
+      { text: datiDaPubblicare.text },
+      0,
+      "instagram"
+    );
+
+    await accodaSpottedSuBuffer({
+      postId: postIdPubblicato,
+      caption: creaCaptionInstagram(
+        datiDaPubblicare.text,
+        instagramHashtags
+      ),
+      immagineBase64: esportaJpeg(canvas)
+    });
+  } catch (erroreBuffer) {
+    console.warn(
+      "Spotted non messo in coda su Buffer:",
+      erroreBuffer
+    );
+  }
 
   return { postId: postIdPubblicato };
 };
