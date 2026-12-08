@@ -6,6 +6,7 @@ import AdminPanel from "./components/AdminPanel";
 import CommunityDashboard from "./components/CommunityDashboard";
 import ManutenzionePage from "./components/ManutenzionePage";
 import { analizzaPubblicita } from "./utils/moderazione";
+import { registraEvento } from "./utils/registro";
 import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
 import NotificationSettings from "./components/NotificationSettings";
@@ -35,6 +36,8 @@ import {
   query,
   where,
   onSnapshot,
+  orderBy,
+  limit,
   runTransaction
 } from "firebase/firestore";
 
@@ -52,10 +55,6 @@ import {
   notificaSbloccoGruppo,
   approvaCambioNickname
 } from "./services/pushSender";
-
-import {
-  pubblicaSpottedSuInstagram
-} from "./services/instagramPublisher";
 
 import {
   ascoltaNotificheInPrimoPiano,
@@ -369,6 +368,9 @@ const [followRequestInProgress, setFollowRequestInProgress] = useState({});
   const [utenti, setUtenti] = useState([]);
   const [posts, setPosts] = useState([]);
   const [pendingPosts, setPendingPosts] = useState([]);
+  const [pendingRifiutati, setPendingRifiutati] =
+    useState([]);
+  const [registro, setRegistro] = useState([]);
   const [comments, setComments] = useState([]);
   const [likes, setLikes] = useState([]);
   const [numeroIscritti, setNumeroIscritti] =
@@ -1216,6 +1218,67 @@ setPosts(lista);
     return () => unsubscribe();
   }, [isAdmin, user]);
 
+  /*
+   * Memoria dei pending rifiutati: resta agli admin come promemoria di
+   * cosa è stato scartato e perché.
+   */
+  useEffect(() => {
+    if (!isAdmin || !user) return undefined;
+
+    const rifiutatiQuery = query(
+      collection(db, "pendingRifiutati"),
+      orderBy("rifiutatoMs", "desc"),
+      limit(300)
+    );
+
+    return onSnapshot(
+      rifiutatiQuery,
+      (snapshot) => {
+        setPendingRifiutati(
+          snapshot.docs.map((documento) => ({
+            id: documento.id,
+            ...documento.data()
+          }))
+        );
+      },
+      (erroreRifiutati) => {
+        console.warn(
+          "Memoria dei pending rifiutati non disponibile:",
+          erroreRifiutati
+        );
+      }
+    );
+  }, [isAdmin, user]);
+
+  /* Il registro generale: solo gli admin lo leggono. */
+  useEffect(() => {
+    if (!isAdmin || !user) return undefined;
+
+    const registroQuery = query(
+      collection(db, "registro"),
+      orderBy("createdAtMs", "desc"),
+      limit(300)
+    );
+
+    return onSnapshot(
+      registroQuery,
+      (snapshot) => {
+        setRegistro(
+          snapshot.docs.map((documento) => ({
+            id: documento.id,
+            ...documento.data()
+          }))
+        );
+      },
+      (erroreRegistro) => {
+        console.warn(
+          "Registro non disponibile:",
+          erroreRegistro
+        );
+      }
+    );
+  }, [isAdmin, user]);
+
   const caricaCommenti = async () => {
     const snapshot = await getDocs(
       collection(db, "comments")
@@ -1316,6 +1379,14 @@ setPosts(lista);
 
     try {
       await signInWithEmailAndPassword(auth, email, passwordAccesso);
+
+      registraEvento({
+        azione: "Accesso con email",
+        dettaglio: email,
+        autore: email,
+        autoreId: "",
+        categoria: "accesso"
+      });
       setPasswordAccesso("");
       setMostraAccesso(false);
     } catch (errore) {
@@ -1356,6 +1427,14 @@ setPosts(lista);
         email,
         passwordAccesso
       );
+
+      registraEvento({
+        azione: "Registrazione con email",
+        dettaglio: email,
+        autore: email,
+        autoreId: "",
+        categoria: "accesso"
+      });
       setPasswordAccesso("");
       setMostraAccesso(false);
     } catch (errore) {
@@ -1411,6 +1490,18 @@ setPosts(lista);
 
     try {
       const result = await signInWithPopup(auth, provider);
+
+      registraEvento({
+        azione: "Accesso con Google",
+        dettaglio:
+          result?.user?.email || "",
+        autore:
+          result?.user?.displayName ||
+          result?.user?.email ||
+          "Utente",
+        autoreId: result?.user?.uid || "",
+        categoria: "accesso"
+      });
 
       const currentUser = result.user;
 
@@ -1889,6 +1980,14 @@ const inviaSpotted = async () => {
         pendingRef.id
       );
 
+      registraEvento({
+        azione: "Spotted inviato in pending",
+        dettaglio: (nuovoPost.text || "").slice(0, 200),
+        autore: savedNickname || "Ospite",
+        autoreId: user?.uid || "anonimo",
+        categoria: "pending"
+      });
+
       /*
        * La notifica agli amministratori la manda il Worker: cosi'
        * arriva anche se in quel momento nessun admin ha l'app aperta.
@@ -2309,6 +2408,17 @@ const pubblicaModuloServizio = async () => {
       }
     );
 
+    registraEvento({
+      azione:
+        moduloAperto === "sondaggio"
+          ? "Sondaggio pubblicato"
+          : "Feedback pubblicato",
+      dettaglio: testo.slice(0, 200),
+      autore: savedNickname || "Admin",
+      autoreId: user?.uid || "",
+      categoria: "admin"
+    });
+
     setModuloAperto("");
     setTestoModulo("");
     setDomandeModulo([]);
@@ -2700,43 +2810,6 @@ const approvaPost = async (post) => {
   return { postId: postIdPubblicato };
 };
 
-/*
- * Approvazione con pubblicazione su Instagram.
- *
- * Prima pubblica sul profilo e solo dopo approva lo spotted: se
- * Instagram rifiuta, lo spotted resta in coda e l'admin puo' correggere
- * o riprovare, senza ritrovarselo approvato e senza pubblicazione.
- */
-const pubblicaSpottedAncheSuInstagram = async (
-  post,
-  caption,
-  immagineBase64
-) => {
-  const risultato = await pubblicaSpottedSuInstagram({
-    postId: post.id,
-    caption,
-    immagineBase64
-  });
-
-  await approvaPost(
-    risultato.instagram
-      ? { ...post, instagram: risultato.instagram }
-      : post
-  );
-
-  alert(
-    risultato.giaPubblicato
-      ? "Questo spotted era già stato pubblicato su Instagram."
-      : `Spotted pubblicato su Instagram.${
-          risultato.permalink
-            ? `\n\n${risultato.permalink}`
-            : ""
-        }`
-  );
-
-  return risultato;
-};
-
 const rifiutaPost = async (id) => {
 
   const postDaRifiutare = pendingPosts.find(
@@ -2779,6 +2852,27 @@ const rifiutaPost = async (id) => {
 
       }
 
+    }
+
+  }
+
+  if (postDaRifiutare) {
+
+    try {
+      await addDoc(
+        collection(db, "pendingRifiutati"),
+        {
+          ...postDaRifiutare,
+          rifiutatoIl: new Date().toISOString(),
+          rifiutatoMs: Date.now(),
+          rifiutatoDa: savedNickname || ""
+        }
+      );
+    } catch (erroreMemoria) {
+      console.warn(
+        "Pending rifiutato non archiviato:",
+        erroreMemoria
+      );
     }
 
   }
@@ -2837,6 +2931,14 @@ const inviaCommento = async (postId) => {
         createdAt: new Date().toISOString()
       }
     );
+
+    registraEvento({
+      azione: "Nuovo commento",
+      dettaglio: testo.slice(0, 200),
+      autore: nicknameUtente || "Utente",
+      autoreId: user.uid,
+      categoria: "community"
+    });
 
     /*
      * Le notifiche le manda il Worker: il browser di chi commenta non
@@ -2939,6 +3041,14 @@ const toggleLike = async (postId) => {
         nickname: savedNickname || ""
       }
     );
+
+    registraEvento({
+      azione: "Like a uno spotted",
+      dettaglio: posts.find((p) => p.id === postId)?.text?.slice(0, 120) || "",
+      autore: savedNickname || "Utente",
+      autoreId: user.uid,
+      categoria: "community"
+    });
 
     setLikes((correnti) =>
       correnti.map((like) =>
@@ -3503,6 +3613,16 @@ const toggleManutenzione = async () => {
     );
 
     setManutenzioneAttiva(nuovo);
+
+    registraEvento({
+      azione: nuovo
+        ? "Manutenzione attivata"
+        : "Manutenzione disattivata",
+      dettaglio: messaggioManutenzione || "",
+      autore: savedNickname || "Admin",
+      autoreId: user?.uid || "",
+      categoria: "admin"
+    });
   } catch (erroreManutenzione) {
     console.error(
       "Manutenzione non aggiornata:",
@@ -3576,6 +3696,14 @@ if (esisteGia) {
     }
   );
 
+  registraEvento({
+    azione: "Parola vietata aggiunta",
+    dettaglio: nuovaParola.toLowerCase(),
+    autore: savedNickname || "Admin",
+    autoreId: user?.uid || "",
+    categoria: "admin"
+  });
+
   setNuovaParola("");
 
   caricaParoleVietate();
@@ -3592,6 +3720,14 @@ async (id) => {
       id
     )
   );
+
+  registraEvento({
+    azione: "Parola vietata eliminata",
+    dettaglio: id,
+    autore: savedNickname || "Admin",
+    autoreId: user?.uid || "",
+    categoria: "admin"
+  });
 
   caricaParoleVietate();
 
@@ -3611,6 +3747,15 @@ const salvaLog = async (
         new Date().toISOString()
     }
   );
+
+  /* Ogni azione admin finisce anche nel registro generale. */
+  registraEvento({
+    azione,
+    dettaglio: target || "",
+    autore: savedNickname || "Admin",
+    autoreId: user?.uid || "",
+    categoria: "admin"
+  });
 
 };
 const eliminaUtente = async (uid) => {
@@ -4376,6 +4521,14 @@ const richiediCambioNickname = async (
       }
     );
 
+    registraEvento({
+      azione: "Richiesta cambio nickname",
+      dettaglio: `${savedNickname || "(vuoto)"} → ${pulito}`,
+      autore: savedNickname || "Utente",
+      autoreId: user.uid,
+      categoria: "profilo"
+    });
+
     return { success: true };
   } catch (errore) {
     console.error(
@@ -4418,6 +4571,14 @@ const approvaRichiestaNickname = async (
       setSavedNickname(risultato.nickname);
     }
 
+    registraEvento({
+      azione: "Cambio nickname approvato",
+      dettaglio: `${richiesta.oldNickname || "(vuoto)"} → ${richiesta.newNickname}`,
+      autore: savedNickname || "Admin",
+      autoreId: user?.uid || "",
+      categoria: "admin"
+    });
+
     alert(
       `Nickname aggiornato. Attività rinominate: ${risultato?.attivitaAggiornate || 0}.`
     );
@@ -4448,6 +4609,14 @@ const rifiutaRichiestaNickname = async (
         reviewedBy: user?.uid || null
       }
     );
+
+    registraEvento({
+      azione: "Cambio nickname rifiutato",
+      dettaglio: `${richiesta.oldNickname || "(vuoto)"} → ${richiesta.newNickname}`,
+      autore: savedNickname || "Admin",
+      autoreId: user?.uid || "",
+      categoria: "admin"
+    });
   } catch (errore) {
     console.error(
       "Richiesta nickname non rifiutata:",
@@ -6045,11 +6214,6 @@ return (
     pendingPosts={pendingPosts}
     approvaPost={approvaPost}
     rifiutaPost={rifiutaPost}
-    pubblicaInstagram={
-      pubblicaSpottedAncheSuInstagram
-    }
-    instagramAuto={instagramAutoPublish}
-    instagramHashtags={instagramHashtags}
     utenti={utenti}
   />
 
@@ -6079,6 +6243,8 @@ return (
     likes={likes}
     postFollowers={postFollowers}
     pendingPosts={pendingPosts}
+    pendingRifiutati={pendingRifiutati}
+    registro={registro}
     richiesteNickname={richiesteNickname}
     approvalEnabledPosts={approvalEnabledPosts}
     approvalEnabledGroups={approvalEnabledGroups}

@@ -8,11 +8,13 @@ import {
   limit,
   onSnapshot,
   orderBy,
-  query
+  query,
+  setDoc
 } from "firebase/firestore";
 
 import { db } from "../firebase";
 import { analizzaPubblicita } from "../utils/moderazione";
+import { registraEvento } from "../utils/registro";
 import {
   notificaNuovoPending,
   notificaSpottedAnonimo
@@ -212,6 +214,8 @@ function RiverChat({ user, isAdmin = false }) {
 
   const clientIdRef = useRef(creaClientId());
   const pulizieRef = useRef(new Set());
+  /* Le foglie già archiviate in questa sessione, per non riscriverle. */
+  const archiviateRef = useRef(new Set());
   const inputRef = useRef(null);
   const audioRef = useRef(null);
   const appuntamentoRef = useRef(null);
@@ -382,6 +386,44 @@ function RiverChat({ user, isAdmin = false }) {
       ).catch(() => {});
     });
   }, [barchette, adesso]);
+
+  /*
+   * Ogni foglia che passa di qui finisce nella memoria, anche quelle
+   * scritte da altri o da chi non ha un account: l'id del documento è
+   * quello del messaggio, così la stessa foglia viene archiviata una
+   * volta sola e la memoria resta completa per gli admin.
+   */
+  useEffect(() => {
+    messaggi.forEach((messaggio) => {
+      if (archiviateRef.current.has(messaggio.id)) {
+        return;
+      }
+
+      archiviateRef.current.add(messaggio.id);
+
+      setDoc(
+        doc(db, COLLEZIONE_MEMORIA, messaggio.id),
+        {
+          text: messaggio.text || "",
+          tipo: messaggio.tipo || "foglia",
+          createdAt:
+            messaggio.createdAt ||
+            new Date().toISOString(),
+          createdAtMs:
+            Number(messaggio.createdAtMs) || Date.now(),
+          authorId: messaggio.authorId || "anonimo"
+        },
+        { merge: true }
+      ).catch((erroreMemoria) => {
+        archiviateRef.current.delete(messaggio.id);
+
+        console.warn(
+          "Foglia non archiviata nella memoria del fiume:",
+          erroreMemoria
+        );
+      });
+    });
+  }, [messaggi]);
 
   /*
    * La memoria del fiume arriva dal database e la legge solo l'admin:
@@ -723,16 +765,33 @@ function RiverChat({ user, isAdmin = false }) {
         }
       );
 
+      registraEvento({
+        azione: "Foglia nel fiume",
+        dettaglio: pulito,
+        autore: user?.uid ? "Utente registrato" : "Ospite",
+        autoreId: user?.uid || "anonimo",
+        categoria: "fiume"
+      });
+
       /*
        * La foglia entra anche nell'archivio che legge solo l'admin:
        * non aspetto la scrittura, il fiume non deve rallentare.
        */
-      addDoc(collection(db, COLLEZIONE_MEMORIA), {
-        text: pulito,
-        createdAt: new Date(adessoInvio).toISOString(),
-        createdAtMs: adessoInvio,
-        authorId: user?.uid || "anonimo"
-      }).catch((erroreMemoria) => {
+      archiviateRef.current.add(creato.id);
+
+      setDoc(
+        doc(db, COLLEZIONE_MEMORIA, creato.id),
+        {
+          text: pulito,
+          tipo: "foglia",
+          createdAt: new Date(adessoInvio).toISOString(),
+          createdAtMs: adessoInvio,
+          authorId: user?.uid || "anonimo"
+        },
+        { merge: true }
+      ).catch((erroreMemoria) => {
+        archiviateRef.current.delete(creato.id);
+
         console.warn(
           "Foglia non archiviata nella memoria del fiume:",
           erroreMemoria
@@ -811,6 +870,14 @@ function RiverChat({ user, isAdmin = false }) {
           clientId: clientIdRef.current
         }
       );
+
+      registraEvento({
+        azione: "Appuntamento nel fiume",
+        dettaglio: etichetta,
+        autore: user?.uid ? "Utente registrato" : "Ospite",
+        autoreId: user?.uid || "anonimo",
+        categoria: "fiume"
+      });
 
       setAdesso(Date.now());
       setAppuntamentoQuando(prossimoAppuntamento());
@@ -1377,6 +1444,16 @@ function RiverChat({ user, isAdmin = false }) {
                         <p className="river-memoria-testo">
                           {voce.text}
                         </p>
+
+                        <span className="river-memoria-autore">
+                          {voce.authorId &&
+                          voce.authorId !== "anonimo"
+                            ? "👤 Utente registrato"
+                            : "🕶️ Ospite"}
+                          {voce.tipo === "appuntamento"
+                            ? " · ⛵ appuntamento"
+                            : ""}
+                        </span>
 
                         <button
                           type="button"

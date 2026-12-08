@@ -7673,3 +7673,67 @@ details summary {
 .app-container.is-manutenzione-accesso > :not(.pannello-sfondo) {
   display: none;
 }
+
+/* A chi appartiene una foglia nella memoria del fiume. */
+.river-memoria-autore {
+  display: block;
+  margin-top: 2px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+/* Registro generale e pending rifiutati, sezione della dashboard. */
+.community-registro-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.community-registro-lista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 520px;
+  overflow-y: auto;
+}
+
+.community-registro-voce {
+  border: 1px solid rgba(244, 197, 66, 0.18);
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.community-registro-riga {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.community-registro-azione {
+  font-weight: 700;
+  color: #f4d77a;
+}
+
+.community-registro-quando {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.community-registro-dettaglio {
+  margin: 6px 0 0;
+  color: #cbd5e1;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.community-registro-nota {
+  margin: 4px 0 0;
+  color: #94a3b8;
+  font-size: 11px;
+}

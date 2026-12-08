@@ -13,6 +13,11 @@ const SEZIONI = [
     key: "instagram",
     etichetta: "Instagram",
     icona: "📸"
+  },
+  {
+    key: "registro",
+    etichetta: "Registro",
+    icona: "📜"
   }
 ];
 
@@ -784,6 +789,8 @@ function CommunityDashboard({
   likes = [],
   postFollowers = [],
   pendingPosts = [],
+  pendingRifiutati = [],
+  registro = [],
   richiesteNickname = [],
   approvalEnabledPosts = true,
   approvalEnabledGroups = true,
@@ -2040,6 +2047,119 @@ function CommunityDashboard({
                 Contatti privati
               </span>
             </div>
+          </section>
+        </div>
+      )}
+
+      {sezione === "registro" && (
+        <div className="community-registro-stack">
+          <section className="community-card community-rules-wide">
+            <div className="community-card-head">
+              <div>
+                <h3>📜 Registro generale</h3>
+                <span>
+                  Tutto quello che accade nell'app · ultime{" "}
+                  {registro.length}
+                </span>
+              </div>
+
+              <span className="community-card-badge">📜</span>
+            </div>
+
+            {registro.length === 0 ? (
+              <p className="community-rules-text">
+                Il registro è ancora vuoto: le prossime azioni
+                compariranno qui.
+              </p>
+            ) : (
+              <ul className="community-registro-lista">
+                {registro.map((voce) => (
+                  <li
+                    key={voce.id}
+                    className="community-registro-voce"
+                  >
+                    <div className="community-registro-riga">
+                      <span className="community-registro-azione">
+                        {voce.azione}
+                      </span>
+
+                      <span className="community-registro-quando">
+                        {voce.createdAt
+                          ? new Date(
+                              voce.createdAt
+                            ).toLocaleString("it-IT")
+                          : "-"}
+                      </span>
+                    </div>
+
+                    <p className="community-registro-dettaglio">
+                      👤 {voce.autore || "Ospite"}
+                      {voce.dettaglio
+                        ? ` · ${voce.dettaglio}`
+                        : ""}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="community-card community-rules-wide">
+            <div className="community-card-head">
+              <div>
+                <h3>🗃 Pending rifiutati</h3>
+                <span>
+                  Memoria delle proposte scartate ·{" "}
+                  {pendingRifiutati.length}
+                </span>
+              </div>
+
+              <span className="community-card-badge">🗃</span>
+            </div>
+
+            {pendingRifiutati.length === 0 ? (
+              <p className="community-rules-text">
+                Nessun pending rifiutato.
+              </p>
+            ) : (
+              <ul className="community-registro-lista">
+                {pendingRifiutati.map((post) => (
+                  <li
+                    key={post.id}
+                    className="community-registro-voce"
+                  >
+                    <div className="community-registro-riga">
+                      <span className="community-registro-azione">
+                        {post.type === "groupProposal"
+                          ? "📚 Proposta gruppo"
+                          : post.photo
+                          ? "📷 Spotted con foto"
+                          : "📝 Spotted"}
+                      </span>
+
+                      <span className="community-registro-quando">
+                        {post.rifiutatoIl
+                          ? new Date(
+                              post.rifiutatoIl
+                            ).toLocaleString("it-IT")
+                          : "-"}
+                      </span>
+                    </div>
+
+                    <p className="community-registro-dettaglio">
+                      {post.text || "Senza testo"}
+                    </p>
+
+                    <p className="community-registro-nota">
+                      Rifiutato da {post.rifiutatoDa || "admin"}
+                      {post.groupName
+                        ? ` · gruppo: ${post.groupName}`
+                        : ""}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
         </div>
       )}
