@@ -962,6 +962,50 @@ async function leggiDocumentoConServiceAccount({
 }
 
 /*
+ * Legge tutti i documenti di una collezione o sottocollezione.
+ * Serve per i membri della chat di un gruppo: una query di gruppo di
+ * collezioni richiederebbe un indice in piu'.
+ */
+async function leggiCollezioneConServiceAccount({
+  env,
+  accessToken,
+  percorso
+}) {
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/${percorso}`;
+
+  const risposta = await fetch(endpoint, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${accessToken}`
+    }
+  });
+
+  if (risposta.status === 404) {
+    return [];
+  }
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    console.error(
+      "Errore lettura collezione Firestore:",
+      risultato
+    );
+
+    throw new Error(
+      "Impossibile leggere la collezione Firestore."
+    );
+  }
+
+  return risultato?.documents || [];
+}
+
+/*
  * Crea un documento Firestore con un ID generato da Firestore.
  */
 async function creaDocumentoConServiceAccount({
@@ -2046,6 +2090,14 @@ notifyAllLikes:
   valoreFirestore(
     fields.notifyAllLikes
   ),
+notifyGroupMessages:
+  valoreFirestore(
+    fields.notifyGroupMessages
+  ),
+notifyGroupProposals:
+  valoreFirestore(
+    fields.notifyGroupProposals
+  ),
 newsletter:
   valoreFirestore(
     fields.newsletter
@@ -2546,7 +2598,8 @@ const PREFERENZA_ADMIN = {
   "new-user": "notifyNewUsers",
   "new-post": "notifyNewPosts",
   pending: "notifyPending",
-  report: "notifyReports"
+  report: "notifyReports",
+  "group-proposal": "notifyGroupProposals"
 };
 
 /*
@@ -2690,6 +2743,199 @@ async function notificaAmministratoriServer({
   return {
     admins: amministratori.length,
     enabled: abilitati.length,
+    notificate,
+    pushInviate,
+    pushFallite
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Chat dei gruppi interni
+ * ------------------------------------------------------------------ */
+
+/*
+ * I membri di una chat di gruppo: chi ha la campanella accesa riceve
+ * ogni messaggio. Il documento nasce quando l'utente entra nel gruppo.
+ */
+async function recuperaMembriGruppo({
+  env,
+  accessToken,
+  postId
+}) {
+  const documenti =
+    await leggiCollezioneConServiceAccount({
+      env,
+      accessToken,
+      percorso:
+        `groupChats/${encodeURIComponent(postId)}` +
+        `/members`
+    });
+
+  return documenti
+    .map((documento) => {
+      const fields = documento.fields || {};
+
+      return {
+        uid:
+          valoreFirestore(fields.userId) ||
+          documento.name.split("/").pop(),
+        nickname:
+          valoreFirestore(fields.nickname) || "",
+        notifications:
+          valoreFirestore(fields.notifications) !== false
+      };
+    })
+    .filter(
+      (membro) =>
+        typeof membro.uid === "string" &&
+        membro.uid !== ""
+    );
+}
+
+/*
+ * Ogni messaggio e ogni ingresso nella chat avvisa i membri con la
+ * campanella accesa (tranne chi scrive) e gli admin che hanno attiva
+ * la preferenza “Tutte le chat dei gruppi”.
+ */
+async function notificaChatGruppo({
+  env,
+  accessToken,
+  attore,
+  postId,
+  eventId,
+  tipo,
+  nome
+}) {
+  const documentoPost =
+    await leggiDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso: `posts/${postId}`
+    }).catch(() => null);
+
+  const nomeGruppo = String(
+    valoreFirestore(documentoPost?.fields?.groupName) ||
+      "Gruppo interno"
+  ).slice(0, 60);
+
+  let testo = "";
+
+  if (tipo === "ingresso") {
+    testo = `${String(nome || "Un utente").slice(
+      0,
+      60
+    )} si è unito/a al gruppo`;
+  } else {
+    const documentoMessaggio =
+      await leggiDocumentoConServiceAccount({
+        env,
+        accessToken,
+        percorso:
+          `groupChats/${encodeURIComponent(postId)}` +
+          `/messages/${encodeURIComponent(eventId)}`
+      }).catch(() => null);
+
+    testo = String(
+      valoreFirestore(
+        documentoMessaggio?.fields?.text
+      ) || ""
+    ).slice(0, 240);
+  }
+
+  if (!testo) {
+    return {
+      destinatari: 0,
+      notificate: 0,
+      pushInviate: 0,
+      pushFallite: 0
+    };
+  }
+
+  const membri = await recuperaMembriGruppo({
+    env,
+    accessToken,
+    postId
+  });
+
+  const amministratori = await recuperaAmministratori({
+    env,
+    accessToken
+  });
+
+  const destinatari = new Map();
+
+  membri.forEach((membro) => {
+    if (
+      membro.notifications &&
+      membro.uid !== attore.uid
+    ) {
+      destinatari.set(membro.uid, true);
+    }
+  });
+
+  amministratori.forEach((admin) => {
+    const attiva = admin.adminNotificationsConfigured
+      ? admin.notifyGroupMessages !== false
+      : true;
+
+    if (attiva && admin.uid !== attore.uid) {
+      destinatari.set(admin.uid, true);
+    }
+  });
+
+  const titolo =
+    tipo === "ingresso"
+      ? `👥 ${nomeGruppo}`
+      : `💬 ${nomeGruppo}`;
+
+  let notificate = 0;
+  let pushInviate = 0;
+  let pushFallite = 0;
+
+  for (const uid of destinatari.keys()) {
+    const notificationId =
+      `groupchat_${postId}_${eventId}_${uid}`;
+
+    try {
+      const notifica = await creaNotificaInterna({
+        env,
+        accessToken,
+        userId: uid,
+        type: "groupChat",
+        title: titolo,
+        body: testo,
+        postId,
+        notificationId
+      });
+
+      if (!notifica) continue;
+
+      notificate += 1;
+
+      const push = await inviaPushAUtente({
+        env,
+        accessToken,
+        recipientUserId: uid,
+        title: titolo,
+        body: testo,
+        url: "/",
+        notificationId,
+        postId
+      });
+
+      pushInviate += push.sent;
+      pushFallite += push.failed;
+    } catch (errore) {
+      console.error(
+        "Notifica della chat di gruppo non inviata a",
+        uid,
+        errore
+      );
+    }
+  }
+
+  return {
+    destinatari: destinatari.size,
     notificate,
     pushInviate,
     pushFallite
@@ -5948,21 +6194,41 @@ if (
           });
         }
 
-        const destinatari = Array.from(
-          new Set(
-            likes
-              .map((like) =>
-                valoreFirestore(
-                  like.fields.userId
-                )
+        /*
+         * Oltre a chi ha messo like, lo sblocco del gruppo interessa
+         * anche agli admin che seguono tutte le chat dei gruppi.
+         */
+        const amministratori = await recuperaAmministratori({
+          env,
+          accessToken
+        });
+
+        const elencoDestinatari = new Set(
+          likes
+            .map((like) =>
+              valoreFirestore(
+                like.fields.userId
               )
-              .filter(
-                (uid) =>
-                  typeof uid === "string" &&
-                  uid !== ""
-              )
-          )
-        ).sort();
+            )
+            .filter(
+              (uid) =>
+                typeof uid === "string" &&
+                uid !== ""
+            )
+        );
+
+        amministratori.forEach((admin) => {
+          const attiva = admin.adminNotificationsConfigured
+            ? admin.notifyGroupMessages !== false
+            : true;
+
+          if (attiva) {
+            elencoDestinatari.add(admin.uid);
+          }
+        });
+
+        const destinatari =
+          Array.from(elencoDestinatari).sort();
 
         const LOTTO = 8;
 
@@ -6401,6 +6667,314 @@ if (
             error:
               errore.message ||
               "Errore durante il cambio nickname."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi interni: avvisa i membri con la campanella accesa
+     * e gli admin che seguono tutte le chat dei gruppi.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/notify-group-chat"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const postId = String(
+          corpo.postId || ""
+        ).trim();
+
+        const eventId = String(
+          corpo.eventId || ""
+        ).trim();
+
+        const tipo =
+          corpo.tipo === "ingresso"
+            ? "ingresso"
+            : "messaggio";
+
+        const nome = String(
+          corpo.nome || ""
+        ).slice(0, 60);
+
+        if (
+          !postId ||
+          !eventId ||
+          postId.includes("/") ||
+          eventId.includes("/") ||
+          postId.length > 128 ||
+          eventId.length > 128
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Gruppo o evento non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(
+            serviceAccount
+          );
+
+        const gruppo =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso: `posts/${postId}`
+          });
+
+        if (
+          !gruppo ||
+          valoreFirestore(gruppo.fields?.type) !==
+            "groupProposal"
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Questo gruppo non esiste più."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const risultato =
+          await notificaChatGruppo({
+            env,
+            accessToken,
+            attore: { uid: identita.uid },
+            postId,
+            eventId,
+            tipo,
+            nome
+          });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...risultato
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /notify-group-chat:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la notifica della chat."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Proposta gruppo: avvisa gli admin che hanno attiva la
+     * preferenza dedicata.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/notify-group-proposal"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const postId = String(
+          corpo.postId || ""
+        ).trim();
+
+        if (
+          !postId ||
+          postId.includes("/") ||
+          postId.length > 128
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "ID proposta non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(
+            serviceAccount
+          );
+
+        let documento =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso:
+              `pendingPosts/${encodeURIComponent(
+                postId
+              )}`
+          });
+
+        if (!documento) {
+          documento =
+            await leggiDocumentoConServiceAccount({
+              env,
+              accessToken,
+              percorso: `posts/${encodeURIComponent(
+                postId
+              )}`
+            });
+        }
+
+        if (
+          !documento ||
+          valoreFirestore(
+            documento.fields?.type
+          ) !== "groupProposal"
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "La proposta gruppo non esiste più."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const nomeGruppo = String(
+          valoreFirestore(
+            documento.fields?.groupName
+          ) || "Proposta gruppo"
+        ).slice(0, 60);
+
+        const testo = String(
+          valoreFirestore(
+            documento.fields?.text
+          ) || ""
+        ).slice(0, 200);
+
+        const risultato =
+          await notificaAmministratoriServer({
+            env,
+            accessToken,
+            attore: {
+              uid:
+                valoreFirestore(
+                  documento.fields?.authorId
+                ) || identita.uid
+            },
+            type: "group-proposal",
+            title: "📚 Nuova proposta gruppo",
+            testo: `${nomeGruppo}: ${testo}`,
+            postId,
+            inviaPush: true
+          });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...risultato
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /notify-group-proposal:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la notifica della proposta."
           },
           500,
           origin,

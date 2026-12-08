@@ -369,3 +369,58 @@ export const inviaPushAUtente = async ({
     }
   );
 };
+/*
+ * Chat dei gruppi interni: ogni messaggio e ogni ingresso avvisa i
+ * membri con la campanella accesa e gli admin che ricevono tutte le
+ * attività dei gruppi. I destinatari li decide il Worker.
+ */
+export const notificaMessaggioGruppo = async ({
+  postId,
+  eventId,
+  tipo = "messaggio",
+  nome = ""
+}) => {
+  if (
+    !postId ||
+    !eventId ||
+    typeof postId !== "string" ||
+    typeof eventId !== "string"
+  ) {
+    return null;
+  }
+
+  return eseguiRichiestaWorker(
+    "/notify-group-chat",
+    {
+      postId: postId.trim(),
+      eventId: eventId.trim(),
+      tipo:
+        tipo === "ingresso"
+          ? "ingresso"
+          : "messaggio",
+      nome:
+        typeof nome === "string"
+          ? nome.slice(0, 60)
+          : ""
+    }
+  );
+};
+
+/*
+ * Proposta gruppo: avvisa gli admin che hanno attiva la preferenza
+ * dedicata, con notifica interna e push.
+ */
+export const notificaPropostaGruppo = async (
+  postId
+) => {
+  if (!postId || typeof postId !== "string") {
+    return null;
+  }
+
+  return eseguiRichiestaWorker(
+    "/notify-group-proposal",
+    {
+      postId: postId.trim()
+    }
+  );
+};

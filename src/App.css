@@ -7737,3 +7737,30 @@ details summary {
   color: #94a3b8;
   font-size: 11px;
 }
+
+/* Campanella della chat di gruppo: stessa forma di quella degli spotted. */
+.chat-campanella {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.chat-campanella:disabled {
+  opacity: 0.5;
+}
+
+.chat-campanella ~ .chat-chiudi {
+  margin-left: 0;
+}
+
+/* Messaggio di sistema: "Tizio si è unito/a al gruppo". */
+.chat-sistema {
+  align-self: center;
+  max-width: 92%;
+  padding: 6px 12px;
+  border: 1px solid rgba(244, 197, 66, 0.25);
+  border-radius: 10px;
+  background: rgba(244, 197, 66, 0.12);
+  color: #f4d77a;
+  font-size: 11.5px;
+  text-align: center;
+}

@@ -53,6 +53,7 @@ import {
   notificaSpottedAnonimo,
   notificaComunicazioneServizio,
   notificaSbloccoGruppo,
+  notificaPropostaGruppo,
   approvaCambioNickname
 } from "./services/pushSender";
 
@@ -105,6 +106,8 @@ const CAMPI_UTENTE_MOSTRATI = [
   "notifyNewPosts",
   "notifyAllComments",
   "notifyAllLikes",
+  "notifyGroupMessages",
+  "notifyGroupProposals",
   "adminNotificationsConfigured",
   "notificheImpostate",
   "pushEnabled",
@@ -561,6 +564,12 @@ const [notifyAllComments, setNotifyAllComments] =
 const [notifyAllLikes, setNotifyAllLikes] =
   useState(false);
 
+const [notifyGroupMessages, setNotifyGroupMessages] =
+  useState(true);
+
+const [notifyGroupProposals, setNotifyGroupProposals] =
+  useState(true);
+
   const [ultimoInvio, setUltimoInvio] =
   useState(0);
 
@@ -857,6 +866,16 @@ setNotifyAllComments(
 
 setNotifyAllLikes(
   datiUtente.notifyAllLikes === true
+);
+
+setNotifyGroupMessages(
+  !datiUtente.adminNotificationsConfigured ||
+  datiUtente.notifyGroupMessages !== false
+);
+
+setNotifyGroupProposals(
+  !datiUtente.adminNotificationsConfigured ||
+  datiUtente.notifyGroupProposals !== false
 );
 
 if (datiUtente.newsletter) {
@@ -1580,6 +1599,16 @@ setNotifyAllComments(
 
 setNotifyAllLikes(
   datiUtente.notifyAllLikes === true
+);
+
+setNotifyGroupMessages(
+  !datiUtente.adminNotificationsConfigured ||
+  datiUtente.notifyGroupMessages !== false
+);
+
+setNotifyGroupProposals(
+  !datiUtente.adminNotificationsConfigured ||
+  datiUtente.notifyGroupProposals !== false
 );
 
       }
@@ -2694,6 +2723,15 @@ const inviaPropostaGruppo = async () => {
         }
       );
 
+      notificaPropostaGruppo(pendingRef.id).catch(
+        (erroreProposta) => {
+          console.warn(
+            "Proposta gruppo, notifica admin non inviata:",
+            erroreProposta
+          );
+        }
+      );
+
       if (isAdmin) {
         await caricaPendingPosts();
       }
@@ -2714,6 +2752,15 @@ const inviaPropostaGruppo = async () => {
         postId: postRef.id,
         inviaPush: true
       });
+
+      notificaPropostaGruppo(postRef.id).catch(
+        (erroreProposta) => {
+          console.warn(
+            "Proposta gruppo pubblicata, notifica admin non inviata:",
+            erroreProposta
+          );
+        }
+      );
 
       await caricaPost();
 
@@ -3653,6 +3700,8 @@ await setDoc(
     notifyNewPosts,
     notifyAllComments,
     notifyAllLikes,
+    notifyGroupMessages,
+    notifyGroupProposals,
     adminNotificationsConfigured: true
   })
 },
@@ -4969,6 +5018,12 @@ return (
             setNotifyAllComments={setNotifyAllComments}
             notifyAllLikes={notifyAllLikes}
             setNotifyAllLikes={setNotifyAllLikes}
+            notifyGroupMessages={notifyGroupMessages}
+            setNotifyGroupMessages={setNotifyGroupMessages}
+            notifyGroupProposals={notifyGroupProposals}
+            setNotifyGroupProposals={
+              setNotifyGroupProposals
+            }
             notifyPending={notifyPending}
             setNotifyPending={setNotifyPending}
             notifyReports={notifyReports}

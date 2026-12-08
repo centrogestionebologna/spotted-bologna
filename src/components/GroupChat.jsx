@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import {
   addDoc,
   collection,
+  doc,
+  getDoc,
   limitToLast,
   onSnapshot,
   orderBy,
-  query
+  query,
+  setDoc,
+  updateDoc
 } from "firebase/firestore";
 
 import { db } from "../firebase";
+import { notificaMessaggioGruppo } from "../services/pushSender";
 
 /*
  * Chat dei gruppi creati dentro Spotted Bologna: solo testo ed emoji,
@@ -41,21 +46,59 @@ function GroupChat({ group, user, nickname, onClose }) {
   const [errore, setErrore] = useState("");
   const [emojiAperte, setEmojiAperte] = useState(false);
 
+  /*
+   * La campanella: come negli spotted. Accesa significa che il membro
+   * riceve una notifica per ogni messaggio del gruppo.
+   */
+  const [membro, setMembro] = useState(null);
+  const [campanellaInCorso, setCampanellaInCorso] =
+    useState(false);
+
   const fondoRef = useRef(null);
   const inputRef = useRef(null);
 
   const nomeMostrato =
     nickname || user?.displayName || "Utente";
 
+  const campanella = Boolean(membro?.notifications);
+
+  const messaggiRef = collection(
+    db,
+    "groupChats",
+    group.id,
+    "messages"
+  );
+
+  const membroRef = user
+    ? doc(db, "groupChats", group.id, "members", user.uid)
+    : null;
+
+  /* Il membro del gruppo: da qui si sa se la campanella è accesa. */
+  useEffect(() => {
+    if (!membroRef) {
+      setMembro(null);
+      return undefined;
+    }
+
+    return onSnapshot(
+      membroRef,
+      (snapshot) => {
+        setMembro(
+          snapshot.exists() ? snapshot.data() : null
+        );
+      },
+      (erroreMembro) => {
+        console.warn(
+          "Stato del gruppo non leggibile:",
+          erroreMembro
+        );
+      }
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [group.id, user?.uid]);
+
   /* I messaggi arrivano in diretta: la chat resta aperta e si aggiorna. */
   useEffect(() => {
-    const messaggiRef = collection(
-      db,
-      "groupChats",
-      group.id,
-      "messages"
-    );
-
     const messaggiQuery = query(
       messaggiRef,
       orderBy("createdAt", "asc"),
@@ -85,6 +128,7 @@ function GroupChat({ group, user, nickname, onClose }) {
         );
       }
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [group.id]);
 
   /* Ogni nuovo messaggio porta la chat in fondo, come su WhatsApp. */
@@ -110,6 +154,92 @@ function GroupChat({ group, user, nickname, onClose }) {
       window.removeEventListener("keydown", gestisciTasto);
   }, [onClose]);
 
+  /*
+   * Entrare nel gruppo: si crea il documento del membro e, la prima
+   * volta, il messaggio di sistema come su WhatsApp. L'avviso parte a
+   * tutti i membri e agli admin con la preferenza attiva.
+   */
+  const entraNelGruppo = async () => {
+    if (!user || !membroRef) {
+      return false;
+    }
+
+    const esistente = await getDoc(membroRef);
+
+    if (esistente.exists()) {
+      if (esistente.data().notifications === false) {
+        await updateDoc(membroRef, {
+          notifications: true,
+          nickname: nomeMostrato
+        });
+      }
+
+      return false;
+    }
+
+    await setDoc(membroRef, {
+      groupId: group.id,
+      postId: group.id,
+      userId: user.uid,
+      nickname: nomeMostrato,
+      joinedAt: new Date().toISOString(),
+      notifications: true
+    });
+
+    const ingresso = await addDoc(messaggiRef, {
+      postId: group.id,
+      userId: user.uid,
+      nickname: "Spotted Bologna",
+      text: `${nomeMostrato} si è unito/a al gruppo`,
+      type: "system",
+      createdAt: new Date().toISOString()
+    });
+
+    notificaMessaggioGruppo({
+      postId: group.id,
+      eventId: ingresso.id,
+      tipo: "ingresso",
+      nome: nomeMostrato
+    }).catch((erroreNotifica) => {
+      console.warn(
+        "Ingresso nel gruppo, notifica non inviata:",
+        erroreNotifica
+      );
+    });
+
+    return true;
+  };
+
+  const alternaCampanella = async () => {
+    if (!user || campanellaInCorso || !membroRef) {
+      return;
+    }
+
+    setCampanellaInCorso(true);
+    setErrore("");
+
+    try {
+      if (campanella) {
+        await updateDoc(membroRef, {
+          notifications: false
+        });
+      } else {
+        await entraNelGruppo();
+      }
+    } catch (erroreCampanella) {
+      console.error(
+        "Campanella del gruppo non aggiornata:",
+        erroreCampanella
+      );
+
+      setErrore(
+        "Non è stato possibile cambiare le notifiche del gruppo."
+      );
+    } finally {
+      setCampanellaInCorso(false);
+    }
+  };
+
   const inviaMessaggio = async (evento) => {
     evento.preventDefault();
 
@@ -123,13 +253,13 @@ function GroupChat({ group, user, nickname, onClose }) {
     setErrore("");
 
     try {
-      await addDoc(
-        collection(
-          db,
-          "groupChats",
-          group.id,
-          "messages"
-        ),
+      /* Il primo messaggio segna anche l'ingresso nel gruppo. */
+      if (!membro) {
+        await entraNelGruppo();
+      }
+
+      const creato = await addDoc(
+        messaggiRef,
         {
           postId: group.id,
           userId: user.uid,
@@ -138,6 +268,18 @@ function GroupChat({ group, user, nickname, onClose }) {
           createdAt: new Date().toISOString()
         }
       );
+
+      notificaMessaggioGruppo({
+        postId: group.id,
+        eventId: creato.id,
+        tipo: "messaggio",
+        nome: nomeMostrato
+      }).catch((erroreNotifica) => {
+        console.warn(
+          "Messaggio inviato, notifica non partita:",
+          erroreNotifica
+        );
+      });
 
       setTesto("");
       setEmojiAperte(false);
@@ -181,6 +323,30 @@ function GroupChat({ group, user, nickname, onClose }) {
             <small>Gruppo interno · solo testo ed emoji</small>
           </div>
 
+          {user && (
+            <button
+              type="button"
+              className={`post-follow-btn chat-campanella${
+                campanella ? " is-following" : ""
+              }`}
+              aria-label={
+                campanella
+                  ? "Disattiva le notifiche del gruppo"
+                  : "Attiva le notifiche del gruppo"
+              }
+              aria-pressed={campanella}
+              disabled={campanellaInCorso}
+              title={
+                campanella
+                  ? "Notifiche attive"
+                  : "Attiva le notifiche"
+              }
+              onClick={alternaCampanella}
+            >
+              🔔
+            </button>
+          )}
+
           <button
             type="button"
             className="pannello-chiudi chat-chiudi"
@@ -203,6 +369,17 @@ function GroupChat({ group, user, nickname, onClose }) {
           )}
 
           {messaggi.map((messaggio) => {
+            if (messaggio.type === "system") {
+              return (
+                <div
+                  key={messaggio.id}
+                  className="chat-sistema"
+                >
+                  {messaggio.text}
+                </div>
+              );
+            }
+
             const mio =
               messaggio.userId === user.uid;
 

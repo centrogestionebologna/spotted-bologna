@@ -28,6 +28,10 @@ function NotificationSettings({
   setNotifyAllComments,
   notifyAllLikes,
   setNotifyAllLikes,
+  notifyGroupMessages,
+  setNotifyGroupMessages,
+  notifyGroupProposals,
+  setNotifyGroupProposals,
 
   salvaNewsletter,
 
@@ -308,6 +312,32 @@ function NotificationSettings({
                   checked={notifyAllLikes}
                   onChange={() =>
                     setNotifyAllLikes(!notifyAllLikes)
+                  }
+                />
+              </div>
+
+              <div className="notification-row">
+                <span>Tutte le chat dei gruppi</span>
+                <input
+                  type="checkbox"
+                  checked={notifyGroupMessages}
+                  onChange={() =>
+                    setNotifyGroupMessages(
+                      !notifyGroupMessages
+                    )
+                  }
+                />
+              </div>
+
+              <div className="notification-row">
+                <span>Proposte gruppo</span>
+                <input
+                  type="checkbox"
+                  checked={notifyGroupProposals}
+                  onChange={() =>
+                    setNotifyGroupProposals(
+                      !notifyGroupProposals
+                    )
                   }
                 />
               </div>
