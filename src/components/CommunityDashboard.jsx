@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import InstagramSettings from "./InstagramSettings";
 import InstagramAiPanel from "./InstagramAiPanel";
+import SocialIntegrations from "./SocialIntegrations";
 
 const PAGINA_UTENTI = 10;
 
@@ -2174,6 +2175,8 @@ function CommunityDashboard({
             hashtags={instagramHashtags}
             onSaveHashtags={salvaInstagramHashtags}
           />
+
+          <SocialIntegrations />
 
           <InstagramAiPanel />
         </div>

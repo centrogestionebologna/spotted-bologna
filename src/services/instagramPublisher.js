@@ -288,9 +288,92 @@ export const scartaBozzaInstagram = async (
 };
 
 /*
+ * Integrazioni della sezione Instagram: stato di Buffer (chiave,
+ * canali, canale scelto) e dati Metricool salvati per il cruscotto.
+ */
+export const leggiIntegrazioniInstagram = async () => {
+  const idToken = await leggiTokenUtente();
+
+  const risposta = await fetch(
+    `${WORKER_URL}/instagram/integrazioni`,
+    {
+      headers: {
+        Authorization: `Bearer ${idToken}`
+      }
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok || !risultato.success) {
+    throw new Error(
+      risultato.error ||
+        `Errore Worker (${risposta.status}).`
+    );
+  }
+
+  return risultato;
+};
+
+/*
+ * Salva il canale Buffer scelto e i dati Metricool del cruscotto.
+ */
+export const salvaIntegrazioniInstagram = async ({
+  buffer,
+  metricool
+}) => {
+  const idToken = await leggiTokenUtente();
+
+  const corpo = {};
+
+  if (buffer) {
+    corpo.buffer = {
+      canaleId: String(buffer.canaleId || ""),
+      attivo: buffer.attivo === true
+    };
+  }
+
+  if (metricool) {
+    corpo.metricool = {
+      profilo: String(metricool.profilo || ""),
+      concorrenti: Array.isArray(metricool.concorrenti)
+        ? metricool.concorrenti
+        : []
+    };
+  }
+
+  const risposta = await fetch(
+    `${WORKER_URL}/instagram/integrazioni`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify(corpo)
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok || !risultato.success) {
+    throw new Error(
+      risultato.error ||
+        `Errore Worker (${risposta.status}).`
+    );
+  }
+
+  return risultato;
+};
+
+/*
  * Pubblica lo spotted su Instagram: la card arriva gia' disegnata dal
  * pannello admin, il Worker la salva, la serve a un URL pubblico e
- * chiama l'API di Instagram.
+ * chiama l'API di Instagram (o la coda Buffer, se attiva).
  */
 export const pubblicaSpottedSuInstagram = async ({
   postId,

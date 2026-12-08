@@ -6,6 +6,7 @@ const encoder = new TextEncoder();
  */
 const VERSIONE_API_INSTAGRAM = "v27.0";
 const GIORNI_PRIMA_DEL_RINNOVO = 40;
+const ENDPOINT_BUFFER = "https://api.buffer.com";
 
 /*
  * IA per i contenuti Instagram. La via predefinita e' gratuita: usa il
@@ -1127,6 +1128,21 @@ async function leggiConfigurazioneInstagram({
       ),
       aiSkills: listaFirestore(
         documento.fields?.aiSkills
+      ),
+      bufferAttivo:
+        documento.fields?.bufferAttivo?.booleanValue ===
+        true,
+      bufferChannelId: valoreFirestore(
+        documento.fields?.bufferChannelId
+      ),
+      bufferChannelNome: valoreFirestore(
+        documento.fields?.bufferChannelNome
+      ),
+      metricoolProfilo: valoreFirestore(
+        documento.fields?.metricoolProfilo
+      ),
+      metricoolConcorrenti: listaFirestore(
+        documento.fields?.metricoolConcorrenti
       )
     };
   } catch (errore) {
@@ -1445,6 +1461,167 @@ async function pubblicaImmagineSuInstagram({
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * Buffer: pubblicazione automatica gratuita
+ * ------------------------------------------------------------------ */
+
+/*
+ * Una sola chiamata GraphQL verso Buffer. La chiave API resta nel
+ * secret del Worker: il browser non la vede mai.
+ */
+async function bufferGraphql({ env, query }) {
+  if (!env.BUFFER_API_KEY) {
+    const errore = new Error(
+      "Buffer non è collegato: aggiungi la chiave API come secret BUFFER_API_KEY sul Worker."
+    );
+
+    errore.status = 503;
+    throw errore;
+  }
+
+  const risposta = await fetch(ENDPOINT_BUFFER, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${env.BUFFER_API_KEY}`
+    },
+    body: JSON.stringify({ query })
+  });
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok) {
+    const errore = new Error(
+      `Buffer ha risposto ${risposta.status}: controlla la chiave API nel Worker.`
+    );
+
+    errore.status = 502;
+    throw errore;
+  }
+
+  if (
+    Array.isArray(risultato.errors) &&
+    risultato.errors.length > 0
+  ) {
+    const errore = new Error(
+      risultato.errors[0]?.message ||
+        "Buffer ha rifiutato la richiesta."
+    );
+
+    errore.status = 502;
+    throw errore;
+  }
+
+  return risultato.data || {};
+}
+
+/*
+ * Elenca i canali collegati a Buffer passando dalle organizzazioni:
+ * l'id del canale serve per creare il post, l'id organizzazione per
+ * chiedere l'elenco.
+ */
+async function canaliBuffer({ env }) {
+  const dati = await bufferGraphql({
+    env,
+    query:
+      "query { account { organizations { id name } } }"
+  });
+
+  const organizzazioni =
+    dati.account?.organizations || [];
+
+  const canali = [];
+
+  for (const organizzazione of organizzazioni) {
+    const idOrganizzazione = String(
+      organizzazione.id || ""
+    );
+
+    if (!/^[A-Za-z0-9_-]+$/.test(idOrganizzazione)) {
+      continue;
+    }
+
+    const elenco = await bufferGraphql({
+      env,
+      query:
+        "query { channels(input: { organizationId: " +
+        `${JSON.stringify(idOrganizzazione)} }) {` +
+        " id name displayName service avatar" +
+        " isQueuePaused } }"
+    });
+
+    (elenco.channels || []).forEach((canale) => {
+      canali.push({
+        id: canale.id,
+        nome:
+          canale.displayName || canale.name || "",
+        servizio: canale.service || "",
+        avatar: canale.avatar || "",
+        codaInPausa: Boolean(canale.isQueuePaused),
+        organizzazione: organizzazione.name || ""
+      });
+    });
+  }
+
+  return canali;
+}
+
+/*
+ * Mette la card in coda al canale Buffer scelto: e' Buffer a
+ * pubblicare su Instagram, quindi l'immagine deve essere su un URL
+ * pubblico raggiungibile da fuori (lo stesso /media della card).
+ */
+async function pubblicaConBuffer({
+  env,
+  canaleId,
+  caption,
+  imageUrl
+}) {
+  const dati = await bufferGraphql({
+    env,
+    query:
+      "mutation { createPost(input: {" +
+      ` text: ${JSON.stringify(caption)},` +
+      ` channelId: ${JSON.stringify(canaleId)},` +
+      " schedulingType: automatic," +
+      " mode: addToQueue," +
+      " assets: [ { image: { url: " +
+      `${JSON.stringify(imageUrl)} } } ]` +
+      " })" +
+      " { ... on PostActionSuccess { post { id dueAt } }" +
+      " ... on MutationError { message } } }"
+  });
+
+  const esito = dati.createPost || {};
+
+  if (esito.message) {
+    const errore = new Error(
+      `Buffer: ${esito.message}`
+    );
+
+    errore.status = 502;
+    throw errore;
+  }
+
+  const bufferPostId = esito.post?.id || "";
+
+  if (!bufferPostId) {
+    const errore = new Error(
+      "Buffer non ha restituito l'id del post in coda."
+    );
+
+    errore.status = 502;
+    throw errore;
+  }
+
+  return {
+    bufferPostId,
+    dovutoIl: esito.post?.dueAt || ""
+  };
+}
+
 /*
  * Pubblica lo spotted su Instagram usando la card gia' disegnata e
  * salvata dal pannello.
@@ -1456,7 +1633,8 @@ async function pubblicaSuInstagram({
   postId,
   caption,
   immagineBase64,
-  token
+  token,
+  buffer
 }) {
   /*
    * Lo spotted puo' essere ancora in attesa di approvazione: in quel
@@ -1503,16 +1681,22 @@ async function pubblicaSuInstagram({
     campiInstagram.mediaId
   );
 
-  if (mediaEsistente) {
+  const bufferEsistente = valoreFirestore(
+    campiInstagram.bufferPostId
+  );
+
+  if (mediaEsistente || bufferEsistente) {
     const permalinkEsistente =
       valoreFirestore(campiInstagram.permalink) || "";
 
     return {
       mediaId: mediaEsistente,
       permalink: permalinkEsistente,
+      bufferPostId: bufferEsistente,
       instagram: {
         mediaId: mediaEsistente,
         permalink: permalinkEsistente,
+        bufferPostId: bufferEsistente,
         caption:
           valoreFirestore(campiInstagram.caption) || "",
         publishedAt:
@@ -1549,19 +1733,77 @@ async function pubblicaSuInstagram({
   const imageUrl =
     `${origin}/media/${encodeURIComponent(postId)}.jpg`;
 
-  const { mediaId, permalink } =
-    await pubblicaImmagineSuInstagram({
-      token,
-      imageUrl,
-      caption
-    });
-
   const datiInstagram = {
-    mediaId,
-    permalink,
     caption,
     publishedAt: new Date().toISOString()
   };
+
+  /*
+   * Con Buffer attivo la card va in coda al canale Instagram scelto:
+   * Buffer la scarica dallo stesso URL pubblico che userebbe
+   * Instagram e la pubblica al posto nostro.
+   */
+  if (buffer?.attivo && buffer?.canaleId) {
+    const { bufferPostId, dovutoIl } =
+      await pubblicaConBuffer({
+        env,
+        canaleId: buffer.canaleId,
+        caption,
+        imageUrl
+      });
+
+    datiInstagram.bufferPostId = bufferPostId;
+    datiInstagram.bufferCanale =
+      buffer.canaleNome || buffer.canaleId;
+    datiInstagram.bufferDovutoIl = dovutoIl;
+  } else {
+    const { mediaId, permalink } =
+      await pubblicaImmagineSuInstagram({
+        token,
+        imageUrl,
+        caption
+      });
+
+    datiInstagram.mediaId = mediaId;
+    datiInstagram.permalink = permalink;
+  }
+
+  const campiDocumentoInstagram = {
+    caption: {
+      stringValue: datiInstagram.caption
+    },
+    publishedAt: {
+      stringValue: datiInstagram.publishedAt
+    }
+  };
+
+  if (datiInstagram.mediaId) {
+    campiDocumentoInstagram.mediaId = {
+      stringValue: datiInstagram.mediaId
+    };
+  }
+
+  if (datiInstagram.permalink) {
+    campiDocumentoInstagram.permalink = {
+      stringValue: datiInstagram.permalink
+    };
+  }
+
+  if (datiInstagram.bufferPostId) {
+    campiDocumentoInstagram.bufferPostId = {
+      stringValue: datiInstagram.bufferPostId
+    };
+
+    campiDocumentoInstagram.bufferCanale = {
+      stringValue:
+        datiInstagram.bufferCanale || ""
+    };
+
+    campiDocumentoInstagram.bufferDovutoIl = {
+      stringValue:
+        datiInstagram.bufferDovutoIl || ""
+    };
+  }
 
   await scriviDocumentoConServiceAccount({
     env,
@@ -1571,29 +1813,16 @@ async function pubblicaSuInstagram({
     fields: {
       instagram: {
         mapValue: {
-          fields: {
-            mediaId: {
-              stringValue: datiInstagram.mediaId
-            },
-            permalink: {
-              stringValue: datiInstagram.permalink
-            },
-            caption: {
-              stringValue: datiInstagram.caption
-            },
-            publishedAt: {
-              stringValue:
-                datiInstagram.publishedAt
-            }
-          }
+          fields: campiDocumentoInstagram
         }
       }
     }
   });
 
   return {
-    mediaId: datiInstagram.mediaId,
-    permalink: datiInstagram.permalink,
+    mediaId: datiInstagram.mediaId || "",
+    permalink: datiInstagram.permalink || "",
+    bufferPostId: datiInstagram.bufferPostId || "",
     instagram: datiInstagram
   };
 }
@@ -7077,6 +7306,339 @@ if (
     }
 
     /*
+     * Integrazioni della sezione Instagram: Buffer (chiave presente,
+     * canali collegati, canale scelto, interruttore) e Metricool
+     * (profilo e concorrenti salvati per il cruscotto).
+     */
+    if (
+      request.method === "GET" &&
+      urlRichiesta.pathname === "/instagram/integrazioni"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const profilo =
+          await recuperaUtenteFirestore(
+            identita.uid,
+            idToken,
+            env
+          );
+
+        if (!utenteAmministratore(profilo)) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo gli amministratori possono gestire le integrazioni social."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const configurazione =
+          await leggiConfigurazioneInstagram({
+            env,
+            accessToken
+          });
+
+        const buffer = {
+          configurato: Boolean(env.BUFFER_API_KEY),
+          attivo:
+            configurazione?.bufferAttivo === true,
+          canaleId:
+            configurazione?.bufferChannelId || "",
+          canaleNome:
+            configurazione?.bufferChannelNome || "",
+          canali: [],
+          errore: ""
+        };
+
+        if (buffer.configurato) {
+          try {
+            buffer.canali = await canaliBuffer({
+              env
+            });
+          } catch (erroreBuffer) {
+            buffer.errore =
+              erroreBuffer.message ||
+              "Buffer non ha risposto.";
+          }
+        }
+
+        return rispostaJson(
+          {
+            success: true,
+            buffer,
+            metricool: {
+              profilo:
+                configurazione?.metricoolProfilo || "",
+              concorrenti:
+                configurazione?.metricoolConcorrenti ||
+                []
+            }
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /instagram/integrazioni:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore lettura integrazioni social."
+          },
+          errore.status || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Salva le integrazioni: canale Buffer (verificato nell'elenco
+     * vero, non fidandosi del browser) e dati Metricool per il
+     * cruscotto.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/instagram/integrazioni"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const profiloUtente =
+          await recuperaUtenteFirestore(
+            identita.uid,
+            idToken,
+            env
+          );
+
+        if (!utenteAmministratore(profiloUtente)) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo gli amministratori possono gestire le integrazioni social."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const campi = {};
+
+        if (corpo.buffer) {
+          const canaleId = String(
+            corpo.buffer.canaleId || ""
+          ).trim();
+
+          const attivo = corpo.buffer.attivo === true;
+
+          let canaleNome = "";
+
+          if (canaleId) {
+            if (!/^[A-Za-z0-9_-]+$/.test(canaleId)) {
+              return rispostaJson(
+                {
+                  success: false,
+                  error: "Canale Buffer non valido."
+                },
+                400,
+                origin,
+                env
+              );
+            }
+
+            const canali = await canaliBuffer({ env });
+
+            const scelto = canali.find(
+              (canale) => canale.id === canaleId
+            );
+
+            if (!scelto) {
+              return rispostaJson(
+                {
+                  success: false,
+                  error:
+                    "Il canale scelto non è più collegato a Buffer."
+                },
+                400,
+                origin,
+                env
+              );
+            }
+
+            canaleNome = scelto.nome || "";
+          }
+
+          campi.bufferChannelId = {
+            stringValue: canaleId
+          };
+
+          campi.bufferChannelNome = {
+            stringValue: canaleNome
+          };
+
+          campi.bufferAttivo = {
+            booleanValue: Boolean(canaleId) && attivo
+          };
+        }
+
+        if (corpo.metricool) {
+          const profiloSocial = String(
+            corpo.metricool.profilo || ""
+          )
+            .replace(/^@/, "")
+            .replace(/[\s/]/g, "")
+            .trim()
+            .slice(0, 60);
+
+          const concorrenti = (
+            Array.isArray(corpo.metricool.concorrenti)
+              ? corpo.metricool.concorrenti
+              : []
+          )
+            .map((voce) =>
+              String(voce || "")
+                .replace(/^@/, "")
+                .replace(/[\s/]/g, "")
+                .trim()
+                .slice(0, 60)
+            )
+            .filter(Boolean)
+            .slice(0, 5);
+
+          campi.metricoolProfilo = {
+            stringValue: profiloSocial
+          };
+
+          campi.metricoolConcorrenti = {
+            arrayValue: {
+              values: concorrenti.map((voce) => ({
+                stringValue: voce
+              }))
+            }
+          };
+        }
+
+        if (Object.keys(campi).length === 0) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Nessuna impostazione da salvare."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: "config/instagram",
+          campiAggiornati: Object.keys(campi),
+          fields: campi
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            salvati: Object.keys(campi)
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore salvataggio integrazioni social:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore salvataggio integrazioni social."
+          },
+          errore.status || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Dice al pannello admin se il Worker ha un token Instagram
      * utilizzabile.
      */
@@ -7606,17 +8168,36 @@ if (
         const accessToken =
           await ottieniAccessToken(serviceAccount);
 
-        const token = await tokenInstagram({
-          env,
-          accessToken
-        });
+        const configurazione =
+          await leggiConfigurazioneInstagram({
+            env,
+            accessToken
+          });
 
-        if (!token) {
+        const token =
+          configurazione?.token ||
+          env.INSTAGRAM_ACCESS_TOKEN ||
+          "";
+
+        const buffer = {
+          attivo:
+            configurazione?.bufferAttivo === true,
+          canaleId:
+            configurazione?.bufferChannelId || "",
+          canaleNome:
+            configurazione?.bufferChannelNome || ""
+        };
+
+        const usaBuffer = Boolean(
+          buffer.attivo && buffer.canaleId
+        );
+
+        if (!token && !usaBuffer) {
           return rispostaJson(
             {
               success: false,
               error:
-                "Instagram non è configurato: manca il token di accesso nel Worker."
+                "Instagram non è configurato: manca il token di accesso nel Worker. Puoi anche collegare Buffer dalla sezione Instagram della dashboard."
             },
             503,
             origin,
@@ -7631,7 +8212,8 @@ if (
           postId,
           caption,
           immagineBase64,
-          token
+          token,
+          buffer
         });
 
         return rispostaJson(
@@ -8217,6 +8799,24 @@ if (
           );
         }
 
+        if (statoBozza === "in coda su Buffer") {
+          return rispostaJson(
+            {
+              success: true,
+              giaPubblicato: true,
+              bufferPostId:
+                valoreFirestore(
+                  bozza.fields?.bufferPostId
+                ) || "",
+              mediaId: "",
+              permalink: ""
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
         if (statoBozza === "scartata") {
           return rispostaJson(
             {
@@ -8230,17 +8830,28 @@ if (
           );
         }
 
-        const token = await tokenInstagram({
-          env,
-          accessToken
-        });
+        const configurazioneBozza =
+          await leggiConfigurazioneInstagram({
+            env,
+            accessToken
+          });
 
-        if (!token) {
+        const token =
+          configurazioneBozza?.token ||
+          env.INSTAGRAM_ACCESS_TOKEN ||
+          "";
+
+        const usaBuffer = Boolean(
+          configurazioneBozza?.bufferAttivo === true &&
+            configurazioneBozza?.bufferChannelId
+        );
+
+        if (!token && !usaBuffer) {
           return rispostaJson(
             {
               success: false,
               error:
-                "Instagram non è configurato: manca il token di accesso nel Worker."
+                "Instagram non è configurato: manca il token di accesso nel Worker. Puoi anche collegare Buffer dalla sezione Instagram della dashboard."
             },
             503,
             origin,
@@ -8276,15 +8887,74 @@ if (
           `${urlRichiesta.origin}/media/` +
           `${encodeURIComponent(draftId)}.jpg`;
 
+        const publishedAt =
+          new Date().toISOString();
+
+        if (usaBuffer) {
+          const { bufferPostId, dovutoIl } =
+            await pubblicaConBuffer({
+              env,
+              canaleId:
+                configurazioneBozza.bufferChannelId,
+              caption,
+              imageUrl
+            });
+
+          await scriviDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso:
+              `instagramDrafts/${encodeURIComponent(
+                draftId
+              )}`,
+            campiAggiornati: [
+              "stato",
+              "bufferPostId",
+              "bufferCanale",
+              "caption",
+              "publishedAt"
+            ],
+            fields: {
+              stato: {
+                stringValue: "in coda su Buffer"
+              },
+              bufferPostId: {
+                stringValue: bufferPostId
+              },
+              bufferCanale: {
+                stringValue:
+                  configurazioneBozza
+                    .bufferChannelNome ||
+                  configurazioneBozza
+                    .bufferChannelId
+              },
+              caption: { stringValue: caption },
+              publishedAt: {
+                stringValue: publishedAt
+              }
+            }
+          });
+
+          return rispostaJson(
+            {
+              success: true,
+              draftId,
+              bufferPostId,
+              dovutoIl,
+              publishedAt
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
         const pubblicato =
           await pubblicaImmagineSuInstagram({
             token,
             imageUrl,
             caption
           });
-
-        const publishedAt =
-          new Date().toISOString();
 
         await scriviDocumentoConServiceAccount({
           env,
