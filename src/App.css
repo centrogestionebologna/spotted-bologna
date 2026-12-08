@@ -3769,6 +3769,95 @@ details summary {
   color: #f4c542;
 }
 
+.instagram-profile-avatar img {
+  width: 100%;
+  height: 100%;
+
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.instagram-analytics-title {
+  margin: 14px 0 6px;
+
+  color: #8f8f8f;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.instagram-analytics-chart {
+  width: 100%;
+  height: 62px;
+
+  margin: 10px 0 2px;
+
+  color: var(--community-gold);
+}
+
+.instagram-analytics-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  margin-top: 8px;
+}
+
+.instagram-analytics-table-head,
+.instagram-analytics-row {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.4fr) repeat(3, minmax(0, 0.8fr));
+  gap: 8px;
+  align-items: center;
+}
+
+.instagram-analytics-table-head {
+  padding: 0 10px;
+
+  color: #8f8f8f;
+  font-size: 9.5px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.instagram-analytics-row {
+  padding: 9px 10px;
+
+  border: 1px solid var(--community-border);
+  border-radius: 12px;
+  background: #181818;
+}
+
+.instagram-analytics-row a {
+  min-width: 0;
+  overflow: hidden;
+
+  color: #eeeeee;
+  font-size: 11px;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instagram-analytics-row a:hover {
+  color: var(--community-gold);
+}
+
+.instagram-analytics-row span {
+  color: #cccccc;
+  font-size: 10.5px;
+}
+
+.instagram-analytics-error {
+  margin: 8px 0 0;
+
+  color: #f87171;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
 .instagram-ai-controls {
   display: flex;
   align-items: flex-end;

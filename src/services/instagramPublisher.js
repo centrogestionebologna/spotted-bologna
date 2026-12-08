@@ -471,3 +471,64 @@ export const pubblicaSpottedSuInstagram = async ({
 
   return risultato;
 };
+
+/*
+ * Ultima analisi Instagram salvata: profilo, reach, post e dati
+ * pubblici dei concorrenti. Legge Firestore, non chiama Meta.
+ */
+export const leggiAnalisiInstagram = async () => {
+  const idToken = await leggiTokenUtente();
+
+  const risposta = await fetch(
+    `${WORKER_URL}/instagram/analisi`,
+    {
+      headers: {
+        Authorization: `Bearer ${idToken}`
+      }
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok || !risultato.success) {
+    throw new Error(
+      risultato.error ||
+        `Errore Worker (${risposta.status}).`
+    );
+  }
+
+  return risultato;
+};
+
+/*
+ * Aggiorna l'analisi adesso: e' l'unico punto che chiama la Graph API
+ * di Instagram, quindi consuma quota solo quando lo chiedi.
+ */
+export const aggiornaAnalisiInstagram = async () => {
+  const idToken = await leggiTokenUtente();
+
+  const risposta = await fetch(
+    `${WORKER_URL}/instagram/analisi/aggiorna`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`
+      }
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok || !risultato.success) {
+    throw new Error(
+      risultato.error ||
+        `Errore Worker (${risposta.status}).`
+    );
+  }
+
+  return risultato;
+};

@@ -1462,6 +1462,685 @@ async function pubblicaImmagineSuInstagram({
 }
 
 /* ------------------------------------------------------------------ *
+ * Analisi Instagram: dati gratuiti dall'API ufficiale di Meta
+ * ------------------------------------------------------------------ */
+
+/*
+ * Reach, visite del profilo e dati pubblici dei concorrenti arrivano
+ * dalla Graph API di Instagram in Standard Access: gratis, senza carta
+ * e senza App Review.
+ *
+ * Tre regole non negoziabili, altrimenti la dashboard mente:
+ * - i like nascosti valgono "n.d." (null), mai zero;
+ * - la reach dei concorrenti non esiste e non viene stimata;
+ * - lo storico nasce fotografando i profili una volta al giorno, perche'
+ *   nessuna API restituisce i follower che un profilo aveva il mese
+ *   scorso.
+ */
+
+const GIORNI_SERIE_INSTAGRAM = 30;
+const POST_PER_ANALISI = 24;
+const POST_PER_CONCORRENTE = 12;
+const ORA_ANALISI_INSTAGRAM = 6;
+const COLLEZIONE_SERIE_INSTAGRAM =
+  "instagramGiornaliero";
+
+function messaggioErroreLetturaInstagram(
+  risultato,
+  stato
+) {
+  const errore = risultato?.error || {};
+  const motivo =
+    errore.error_user_msg ||
+    errore.message ||
+    "Instagram non ha risposto.";
+
+  return stato ? `${motivo} (HTTP ${stato})` : motivo;
+}
+
+/*
+ * Una sola chiamata di lettura alla Graph API: il token resta nel
+ * Worker e non passa mai dal browser (che sarebbe anche bloccato dal
+ * CORS).
+ */
+async function chiamataInstagramGraph({
+  token,
+  percorso,
+  parametri = {}
+}) {
+  const ricerca = new URLSearchParams({
+    ...parametri,
+    access_token: token
+  });
+
+  const risposta = await fetch(
+    `https://graph.instagram.com/` +
+      `${VERSIONE_API_INSTAGRAM}/${percorso}?` +
+      ricerca.toString()
+  );
+
+  const dati = await risposta.json().catch(() => ({}));
+
+  if (!risposta.ok || dati.error) {
+    const errore = new Error(
+      messaggioErroreLetturaInstagram(
+        dati,
+        risposta.status
+      )
+    );
+
+    errore.status =
+      risposta.status === 401 ? 401 : 502;
+
+    throw errore;
+  }
+
+  return dati;
+}
+
+/*
+ * Zero e "non disponibile" sono cose diverse: un contatore assente
+ * resta null e la UI scrive "n.d.".
+ */
+function numeroInstagram(valore) {
+  if (
+    valore === null ||
+    valore === undefined ||
+    valore === ""
+  ) {
+    return null;
+  }
+
+  const numero = Number(valore);
+
+  return Number.isFinite(numero) ? numero : null;
+}
+
+function postInstagramDa(voce) {
+  return {
+    id: String(voce?.id || ""),
+    permalink: String(voce?.permalink || ""),
+    tipo: String(voce?.media_type || ""),
+    pubblicatoIl: String(voce?.timestamp || ""),
+    like: numeroInstagram(voce?.like_count),
+    commenti: numeroInstagram(voce?.comments_count),
+    copertina: String(voce?.thumbnail_url || ""),
+    anteprima: String(voce?.caption || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120)
+  };
+}
+
+async function leggiProfiloProprioInstagram(token) {
+  const dati = await chiamataInstagramGraph({
+    token,
+    percorso: "me",
+    parametri: {
+      fields:
+        "user_id,username,account_type," +
+        "media_count,followers_count,biography," +
+        "profile_picture_url"
+    }
+  });
+
+  return {
+    id: String(dati.user_id || ""),
+    username: String(dati.username || ""),
+    accountType: String(dati.account_type || ""),
+    follower: numeroInstagram(dati.followers_count),
+    post: numeroInstagram(dati.media_count),
+    biografia: String(dati.biography || "").slice(
+      0,
+      400
+    ),
+    avatar: String(dati.profile_picture_url || "")
+  };
+}
+
+/*
+ * Somma i valori di un insight: la risposta puo' essere un totale
+ * unico oppure una serie di giorni.
+ */
+function valoreInsightInstagram(dati, metrica) {
+  const voce = (dati?.data || []).find(
+    (elemento) => elemento.name === metrica
+  );
+
+  if (!voce) {
+    return null;
+  }
+
+  const totale = numeroInstagram(
+    voce.total_value?.value
+  );
+
+  if (totale !== null) {
+    return Math.round(totale);
+  }
+
+  if (Array.isArray(voce.values)) {
+    const somma = voce.values.reduce(
+      (accumulato, punto) =>
+        accumulato +
+        (numeroInstagram(punto?.value) || 0),
+      0
+    );
+
+    return Math.round(somma);
+  }
+
+  return null;
+}
+
+/*
+ * Un insight non disponibile (per esempio con meno di 100 follower)
+ * non deve far fallire l'aggiornamento: torna null. Il primo tentativo
+ * chiede la finestra intera, il secondo la forma semplice che Meta
+ * accetta sempre.
+ */
+async function leggiInsightInstagram({
+  token,
+  metrica,
+  giorni = 28
+}) {
+  const adesso = Math.floor(Date.now() / 1000);
+
+  const tentativi = [
+    {
+      metric: metrica,
+      period: "day",
+      since: String(adesso - giorni * 86400),
+      until: String(adesso)
+    },
+    { metric: metrica, period: "day" }
+  ];
+
+  for (const parametri of tentativi) {
+    try {
+      const dati = await chiamataInstagramGraph({
+        token,
+        percorso: "me/insights",
+        parametri
+      });
+
+      return valoreInsightInstagram(dati, metrica);
+    } catch (errore) {
+      console.warn(
+        `Insight Instagram ${metrica} non disponibile:`,
+        errore.message
+      );
+    }
+  }
+
+  return null;
+}
+
+async function leggiMediaPropriInstagram(token) {
+  const dati = await chiamataInstagramGraph({
+    token,
+    percorso: "me/media",
+    parametri: {
+      fields:
+        "id,caption,media_type,permalink," +
+        "timestamp,like_count,comments_count," +
+        "thumbnail_url",
+      limit: String(POST_PER_ANALISI)
+    }
+  });
+
+  return (dati.data || []).map(postInstagramDa);
+}
+
+/*
+ * Engagement rate: lo calcoliamo noi, quindi resta una stima e va
+ * etichettato come tale nella dashboard.
+ */
+function engagementStimato({ post, follower }) {
+  if (!follower || !Array.isArray(post)) {
+    return null;
+  }
+
+  const utili = post.filter(
+    (voce) =>
+      voce.like !== null || voce.commenti !== null
+  );
+
+  if (utili.length === 0) {
+    return null;
+  }
+
+  const media =
+    utili.reduce(
+      (somma, voce) =>
+        somma +
+        (voce.like || 0) +
+        (voce.commenti || 0),
+      0
+    ) / utili.length;
+
+  return (
+    Math.round((media / follower) * 10000) / 100
+  );
+}
+
+/* Contenuti per settimana sugli ultimi 28 giorni. */
+function cadenzaSettimanale(post) {
+  if (!Array.isArray(post)) {
+    return null;
+  }
+
+  const limite = Date.now() - 28 * 86400000;
+
+  const recenti = post.filter((voce) => {
+    const quando = Date.parse(voce.pubblicatoIl);
+
+    return Number.isFinite(quando) && quando >= limite;
+  });
+
+  return Math.round((recenti.length / 4) * 10) / 10;
+}
+
+/*
+ * Business Discovery: solo dati pubblici, e un concorrente che non
+ * risponde non deve far fallire l'intero aggiornamento.
+ */
+async function leggiConcorrenteInstagram({
+  token,
+  handle
+}) {
+  const nome = String(handle || "")
+    .replace(/^@/, "")
+    .trim();
+
+  if (!/^[A-Za-z0-9._]{1,60}$/.test(nome)) {
+    return {
+      handle: nome,
+      follower: null,
+      post: null,
+      engagement: null,
+      errore: "Nome utente non valido."
+    };
+  }
+
+  try {
+    const dati = await chiamataInstagramGraph({
+      token,
+      percorso: "me",
+      parametri: {
+        fields:
+          `business_discovery.username(${nome}){` +
+          "followers_count,media_count,biography," +
+          `media.limit(${POST_PER_CONCORRENTE}){` +
+          "id,caption,media_type,permalink," +
+          "timestamp,like_count,comments_count}}"
+      }
+    });
+
+    const profilo = dati.business_discovery;
+
+    if (!profilo) {
+      return {
+        handle: nome,
+        follower: null,
+        post: null,
+        engagement: null,
+        errore:
+          "Instagram non ha restituito i dati pubblici."
+      };
+    }
+
+    const post = (profilo.media?.data || []).map(
+      postInstagramDa
+    );
+
+    const follower = numeroInstagram(
+      profilo.followers_count
+    );
+
+    return {
+      handle: nome,
+      follower,
+      post: numeroInstagram(profilo.media_count),
+      biografia: String(profilo.biography || "").slice(
+        0,
+        200
+      ),
+      engagement: engagementStimato({
+        post,
+        follower
+      }),
+      postRecenti: post.slice(0, 3),
+      errore: ""
+    };
+  } catch (errore) {
+    return {
+      handle: nome,
+      follower: null,
+      post: null,
+      engagement: null,
+      errore:
+        errore.message ||
+        "Dati pubblici non disponibili."
+    };
+  }
+}
+
+/*
+ * Converte un valore JavaScript nel formato della REST API di
+ * Firestore, incluse le mappe annidate.
+ */
+function campoFirestore(valore) {
+  if (valore === null || valore === undefined) {
+    return { nullValue: null };
+  }
+
+  if (typeof valore === "number") {
+    return Number.isInteger(valore)
+      ? { integerValue: String(valore) }
+      : { doubleValue: valore };
+  }
+
+  if (typeof valore === "boolean") {
+    return { booleanValue: valore };
+  }
+
+  if (Array.isArray(valore)) {
+    return {
+      arrayValue: {
+        values: valore.map(campoFirestore)
+      }
+    };
+  }
+
+  if (typeof valore === "object") {
+    const fields = {};
+
+    Object.entries(valore).forEach(
+      ([chiave, contenuto]) => {
+        fields[chiave] = campoFirestore(contenuto);
+      }
+    );
+
+    return { mapValue: { fields } };
+  }
+
+  return { stringValue: String(valore) };
+}
+
+function leggiCampoFirestore(campo) {
+  if (!campo) {
+    return null;
+  }
+
+  if ("mapValue" in campo) {
+    const risultato = {};
+
+    Object.entries(
+      campo.mapValue.fields || {}
+    ).forEach(([chiave, contenuto]) => {
+      risultato[chiave] =
+        leggiCampoFirestore(contenuto);
+    });
+
+    return risultato;
+  }
+
+  if ("arrayValue" in campo) {
+    return (campo.arrayValue.values || []).map(
+      leggiCampoFirestore
+    );
+  }
+
+  return valoreFirestore(campo);
+}
+
+/*
+ * Aggiorna profilo, post, concorrenti e la fotografia del giorno.
+ * Lo chiamano sia il pulsante della dashboard sia il cron.
+ */
+async function aggiornaAnalisiInstagram({
+  env,
+  accessToken
+}) {
+  const token = await tokenInstagram({
+    env,
+    accessToken
+  });
+
+  if (!token) {
+    const errore = new Error(
+      "Token Instagram non configurato: aggiungi il secret INSTAGRAM_ACCESS_TOKEN sul Worker."
+    );
+
+    errore.status = 503;
+    throw errore;
+  }
+
+  const configurazione =
+    await leggiConfigurazioneInstagram({
+      env,
+      accessToken
+    });
+
+  const profilo = await leggiProfiloProprioInstagram(
+    token
+  );
+
+  const reach = await leggiInsightInstagram({
+    token,
+    metrica: "reach"
+  });
+
+  const visiteProfilo = await leggiInsightInstagram({
+    token,
+    metrica: "profile_views"
+  });
+
+  const post = await leggiMediaPropriInstagram(token);
+
+  const concorrenti = [];
+
+  for (const handle of (
+    configurazione?.metricoolConcorrenti || []
+  ).slice(0, 5)) {
+    concorrenti.push(
+      await leggiConcorrenteInstagram({
+        token,
+        handle
+      })
+    );
+  }
+
+  const giorno = dataChiaveItalia(new Date());
+
+  const aggiornatoIl = new Date().toISOString();
+
+  const datiProfilo = {
+    username: profilo.username,
+    accountType: profilo.accountType,
+    follower: profilo.follower,
+    post: profilo.post,
+    biografia: profilo.biografia,
+    avatar: profilo.avatar,
+    reach,
+    visiteProfilo,
+    engagement: engagementStimato({
+      post,
+      follower: profilo.follower
+    }),
+    cadenza: cadenzaSettimanale(post),
+    postRecenti: post.slice(0, 12)
+  };
+
+  await scriviDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso: "config/instagram",
+    campiAggiornati: [
+      "analisiProfilo",
+      "analisiConcorrenti",
+      "analisiAggiornataIl",
+      "analisiErrore"
+    ],
+    fields: {
+      analisiProfilo: campoFirestore(datiProfilo),
+      analisiConcorrenti: campoFirestore(concorrenti),
+      analisiAggiornataIl: {
+        stringValue: aggiornatoIl
+      },
+      analisiErrore: {
+        stringValue: ""
+      }
+    }
+  });
+
+  /*
+   * La fotografia del giorno e' l'unica fonte dello storico: i
+   * concorrenti non hanno un passato recuperabile.
+   */
+  await scriviDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso:
+      `${COLLEZIONE_SERIE_INSTAGRAM}/${giorno}`,
+    campiAggiornati: [
+      "giorno",
+      "follower",
+      "post",
+      "reach",
+      "visiteProfilo",
+      "concorrenti"
+    ],
+    fields: {
+      giorno: { stringValue: giorno },
+      follower: campoFirestore(profilo.follower),
+      post: campoFirestore(profilo.post),
+      reach: campoFirestore(reach),
+      visiteProfilo: campoFirestore(visiteProfilo),
+      concorrenti: campoFirestore(
+        concorrenti.map((voce) => ({
+          handle: voce.handle,
+          follower: voce.follower,
+          post: voce.post
+        }))
+      )
+    }
+  });
+
+  return {
+    profilo: datiProfilo,
+    concorrenti,
+    aggiornatoIl,
+    giorno
+  };
+}
+
+/*
+ * Legge l'ultima analisi salvata: il pannello si apre senza chiamare
+ * Meta, cosi' non consuma quota per una semplice occhiata.
+ */
+async function leggiAnalisiInstagramSalvata({
+  env,
+  accessToken
+}) {
+  const documento =
+    await leggiDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso: "config/instagram"
+    });
+
+  const campi = documento?.fields || {};
+
+  const documenti = await leggiCollezioneConServiceAccount({
+    env,
+    accessToken,
+    percorso: COLLEZIONE_SERIE_INSTAGRAM
+  });
+
+  const serie = documenti
+    .map((documentoSerie) => {
+      const giorno =
+        String(documentoSerie.name || "")
+          .split("/")
+          .pop() || "";
+
+      const valori = documentoSerie.fields || {};
+
+      return {
+        giorno,
+        follower: numeroInstagram(
+          valoreFirestore(valori.follower)
+        ),
+        post: numeroInstagram(
+          valoreFirestore(valori.post)
+        ),
+        reach: numeroInstagram(
+          valoreFirestore(valori.reach)
+        ),
+        visiteProfilo: numeroInstagram(
+          valoreFirestore(valori.visiteProfilo)
+        )
+      };
+    })
+    .filter((voce) => voce.giorno)
+    .sort((a, b) => a.giorno.localeCompare(b.giorno))
+    .slice(-GIORNI_SERIE_INSTAGRAM);
+
+  return {
+    configurato: Boolean(
+      valoreFirestore(campi.accessToken) ||
+        env.INSTAGRAM_ACCESS_TOKEN
+    ),
+    profilo:
+      leggiCampoFirestore(campi.analisiProfilo) ||
+      null,
+    concorrenti:
+      leggiCampoFirestore(
+        campi.analisiConcorrenti
+      ) || [],
+    serie,
+    aggiornatoIl:
+      valoreFirestore(campi.analisiAggiornataIl) ||
+      "",
+    errore: valoreFirestore(campi.analisiErrore) || ""
+  };
+}
+
+/*
+ * Analisi automatica del mattino: stessa protezione del token del
+ * cron dei riepiloghi, e nessuna conseguenza se Instagram non
+ * risponde.
+ */
+async function eseguiAnalisiInstagramAutomatica(env) {
+  const { ora } = partiDataItalia(new Date());
+
+  if (ora !== ORA_ANALISI_INSTAGRAM) {
+    return;
+  }
+
+  try {
+    const serviceAccount = JSON.parse(
+      env.FIREBASE_SERVICE_ACCOUNT
+    );
+
+    const accessToken =
+      await ottieniAccessToken(serviceAccount);
+
+    await aggiornaAnalisiInstagram({
+      env,
+      accessToken
+    });
+  } catch (errore) {
+    console.error(
+      "Analisi Instagram automatica non riuscita:",
+      errore
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * Buffer: pubblicazione automatica gratuita
  * ------------------------------------------------------------------ */
 
@@ -4204,12 +4883,28 @@ export default {
         }
       );
 
+    /*
+     * Una fotografia al giorno: senza storico i grafici dei
+     * concorrenti non esistono e non si recuperano.
+     */
+    const analisiInstagram =
+      eseguiAnalisiInstagramAutomatica(env).catch(
+        (errore) => {
+          console.error(
+            "Errore analisi Instagram automatica:",
+            errore
+          );
+        }
+      );
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
+      ctx.waitUntil(analisiInstagram);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
+      await analisiInstagram;
     }
   },
 
@@ -7299,6 +7994,198 @@ if (
               "Errore durante il riepilogo."
           },
           500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Analisi Instagram salvata: profilo, post, concorrenti e storico
+     * giornaliero. Lettura da Firestore, senza chiamare Meta.
+     */
+    if (
+      request.method === "GET" &&
+      urlRichiesta.pathname === "/instagram/analisi"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const profilo =
+          await recuperaUtenteFirestore(
+            identita.uid,
+            idToken,
+            env
+          );
+
+        if (!utenteAmministratore(profilo)) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo gli amministratori possono vedere l'analisi Instagram."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const analisi =
+          await leggiAnalisiInstagramSalvata({
+            env,
+            accessToken
+          });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...analisi
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /instagram/analisi:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore lettura analisi Instagram."
+          },
+          errore.status || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Aggiorna l'analisi adesso: profilo, reach, post e concorrenti
+     * pubblici, piu' la fotografia del giorno.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/instagram/analisi/aggiorna"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const profilo =
+          await recuperaUtenteFirestore(
+            identita.uid,
+            idToken,
+            env
+          );
+
+        if (!utenteAmministratore(profilo)) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo gli amministratori possono aggiornare l'analisi Instagram."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        await aggiornaAnalisiInstagram({
+          env,
+          accessToken
+        });
+
+        const analisi =
+          await leggiAnalisiInstagramSalvata({
+            env,
+            accessToken
+          });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...analisi
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /instagram/analisi/aggiorna:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore aggiornamento analisi Instagram."
+          },
+          errore.status || 500,
           origin,
           env
         );
