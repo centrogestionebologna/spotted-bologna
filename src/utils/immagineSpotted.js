@@ -5,6 +5,29 @@ const FONT_TESTO =
 
 let promessaFontSpotted = null;
 
+/*
+ * Una proposta gruppo non e' uno spotted normale: nell'immagine deve
+ * leggersi subito. Qui stanno etichetta e invito da stampare sulla card.
+ */
+const infoPropostaGruppo = (post) => {
+  if (!post || post.type !== "groupProposal") {
+    return null;
+  }
+
+  const nome = String(post.groupName || "").trim();
+
+  return {
+    etichetta: nome
+      ? `PROPOSTA GRUPPO · ${nome}`.slice(0, 48)
+      : "PROPOSTA GRUPPO",
+    invito:
+      post.groupKind === "interno"
+        ? "Gruppo interno: chat su Spotted Bologna"
+        : "Metti like per sbloccare il link del gruppo",
+    parola: "GRUPPO"
+  };
+};
+
 const basePubblico = () => {
   if (typeof process === "undefined" || !process.env) {
     return "";
@@ -159,6 +182,53 @@ const disegnaCuore = (
   context.closePath();
   context.fillStyle = colore;
   context.fill();
+  context.restore();
+};
+
+/*
+ * Badge gialla con il nome del gruppo: si disegna sopra la card, cosi'
+ * anche chi riceve solo l'immagine capisce che si tratta di una
+ * proposta gruppo.
+ */
+const disegnaBadgeGruppo = (
+  context,
+  { centroX, y, testo, altezza = 52 }
+) => {
+  const font = `700 ${Math.round(altezza * 0.5)}px ${FONT_TESTO}`;
+  const traccia = 3;
+  const larghezzaTesto = misuraTracciato(
+    context,
+    testo,
+    font,
+    traccia
+  );
+  const paddingX = 28;
+  const larghezza = larghezzaTesto + paddingX * 2;
+  const sinistra = centroX - larghezza / 2;
+
+  context.save();
+  context.beginPath();
+  context.roundRect(
+    sinistra,
+    y,
+    larghezza,
+    altezza,
+    altezza / 2
+  );
+  context.fillStyle = "#f5d02b";
+  context.fill();
+
+  context.textAlign = "left";
+  context.textBaseline = "middle";
+  context.fillStyle = "#141018";
+  scriviTracciato(
+    context,
+    testo,
+    sinistra + paddingX,
+    y + altezza / 2,
+    font,
+    traccia
+  );
   context.restore();
 };
 
@@ -905,7 +975,8 @@ const disegnaParolaAdattata = (
 const disegnaParoleGiganti = (
   context,
   width,
-  height
+  height,
+  parola = "SPOTTED"
 ) => {
   context.save();
   context.fillStyle = "rgba(0,0,0,0.18)";
@@ -913,7 +984,7 @@ const disegnaParoleGiganti = (
 
   disegnaParolaAdattata(
     context,
-    "SPOTTED",
+    parola,
     1010,
     width / 2,
     600,
@@ -1043,7 +1114,8 @@ const disegnaCardConFoto = (
     interlinea,
     massimoRighe,
     fontData,
-    fontCta
+    fontCta,
+    invito = "Commenti e like nel link in Bio"
   }
 ) => {
   const rapportoRiquadro = larghezza / altezza;
@@ -1155,7 +1227,7 @@ const disegnaCardConFoto = (
   context.fillStyle = "#f5d02b";
   context.font = fontCta;
   context.fillText(
-    "Commenti e like nel link in Bio",
+    invito,
     textX,
     ctaY
   );
@@ -1184,6 +1256,7 @@ async function creaImmagineSpottedVerticale(post) {
 
   const modello = scegliModelloVerticale();
   const testo = String(post.text || "").trim();
+  const gruppo = infoPropostaGruppo(post);
 
   disegnaSfondoModello(
     context,
@@ -1191,8 +1264,21 @@ async function creaImmagineSpottedVerticale(post) {
     height,
     modello
   );
-  disegnaParoleGiganti(context, width, height);
+  disegnaParoleGiganti(
+    context,
+    width,
+    height,
+    gruppo ? gruppo.parola : "SPOTTED"
+  );
   disegnaIntestazione(context);
+
+  if (gruppo) {
+    disegnaBadgeGruppo(context, {
+      centroX: width / 2,
+      y: 570,
+      testo: gruppo.etichetta
+    });
+  }
 
   const tema = {
     chiave: modello.chiave,
@@ -1228,7 +1314,10 @@ async function creaImmagineSpottedVerticale(post) {
       interlinea: 66,
       massimoRighe: 3,
       fontData: `400 33px ${FONT_TESTO}`,
-      fontCta: `600 34px ${FONT_TESTO}`
+      fontCta: `600 34px ${FONT_TESTO}`,
+      invito: gruppo
+        ? gruppo.invito
+        : "Commenti e like nel link in Bio"
     });
 
     context.textAlign = "right";
@@ -1474,7 +1563,9 @@ async function creaImmagineSpottedVerticale(post) {
   context.fillStyle = "#f5d02b";
   context.font = `600 34px ${FONT_TESTO}`;
   context.fillText(
-    "Commenti e like nel link in Bio",
+    gruppo
+      ? gruppo.invito
+      : "Commenti e like nel link in Bio",
     textX,
     ctaY
   );
@@ -1496,7 +1587,8 @@ async function creaImmagineSpottedVerticale(post) {
 
 const disegnaParoleGigantiQuadrate = (
   context,
-  width
+  width,
+  parola = "SPOTTED"
 ) => {
   context.save();
   context.fillStyle = "rgba(0,0,0,0.18)";
@@ -1504,7 +1596,7 @@ const disegnaParoleGigantiQuadrate = (
 
   disegnaParolaAdattata(
     context,
-    "SPOTTED",
+    parola,
     880,
     width / 2,
     415,
@@ -1545,59 +1637,121 @@ const disegnaParoleGigantiQuadrate = (
   context.restore();
 };
 
-const disegnaIntestazioneQuadrata = (context) => {
+const disegnaIntestazioneQuadrata = (
+  context,
+  width = 1080
+) => {
   context.save();
 
-  const scala = 105 / 146;
-  context.save();
-  context.translate(
-    235 - 350 * scala,
-    158 - 242 * scala
+  /*
+   * Sigillo e marchio sono un blocco unico: si misura la larghezza
+   * reale di ogni riga e si centra tutto sull'asse dell'immagine,
+   * altrimenti il gruppo resta spostato a sinistra.
+   */
+  const raggioSigillo = 105;
+  const spazio = 36;
+  const fontMarchio = "800 62px Arial, sans-serif";
+  const scalaMarchio = 0.67;
+  const tracciaMarchio = -2.2;
+  const fontOfficial = `400 19px ${FONT_TESTO}`;
+  const tracciaOfficial = 10;
+
+  const larghezzaSpotted =
+    misuraTracciato(
+      context,
+      "SPOTTED",
+      fontMarchio,
+      tracciaMarchio
+    ) * scalaMarchio;
+  const larghezzaBologna =
+    misuraTracciato(
+      context,
+      "BOLOGNA",
+      fontMarchio,
+      tracciaMarchio
+    ) * scalaMarchio;
+  const larghezzaOfficial = misuraTracciato(
+    context,
+    "OFFICIAL",
+    fontOfficial,
+    tracciaOfficial
   );
-  context.scale(scala, scala);
-  disegnaSigillo(context, 350, 242, 146);
-  context.restore();
+
+  const larghezzaBlocco = Math.max(
+    larghezzaSpotted,
+    larghezzaBologna,
+    larghezzaOfficial
+  );
+  const larghezzaTotale =
+    raggioSigillo * 2 + spazio + larghezzaBlocco;
+  const sinistra = (width - larghezzaTotale) / 2;
+
+  const centroSigilloX = sinistra + raggioSigillo;
+  const centroSigilloY = 158;
+  const inizioTesto =
+    sinistra + raggioSigillo * 2 + spazio;
+
+  disegnaSigillo(
+    context,
+    centroSigilloX,
+    centroSigilloY,
+    raggioSigillo
+  );
+
+  const spottedX =
+    inizioTesto +
+    (larghezzaBlocco - larghezzaSpotted) / 2;
+  const bolognaX =
+    inizioTesto +
+    (larghezzaBlocco - larghezzaBologna) / 2;
+  const officialX =
+    inizioTesto +
+    (larghezzaBlocco - larghezzaOfficial) / 2;
 
   context.textAlign = "left";
   context.textBaseline = "alphabetic";
   context.fillStyle = "#ffffff";
   context.shadowColor = "rgba(0,0,0,0.30)";
   context.shadowBlur = 10;
-  const larghezzaSpotted = scriviTracciato(
+
+  scriviTracciato(
     context,
     "SPOTTED",
-    380,
+    spottedX,
     129,
-    "800 62px Arial, sans-serif",
-    -2.2,
-    0.67
+    fontMarchio,
+    tracciaMarchio,
+    scalaMarchio
   );
   scriviTracciato(
     context,
     "BOLOGNA",
-    380,
+    bolognaX,
     189,
-    "800 62px Arial, sans-serif",
-    -2.2,
-    0.67
+    fontMarchio,
+    tracciaMarchio,
+    scalaMarchio
   );
+
   context.shadowBlur = 0;
   context.fillStyle = "rgba(255,255,255,0.92)";
   scriviTracciato(
     context,
     "OFFICIAL",
-    380,
+    officialX,
     226,
-    `400 19px ${FONT_TESTO}`,
-    10
+    fontOfficial,
+    tracciaOfficial
   );
+
   disegnaCuore(
     context,
-    380 + larghezzaSpotted / 2,
+    spottedX + larghezzaSpotted / 2,
     58,
     40,
     "#f01c3c"
   );
+
   context.restore();
 };
 
@@ -1622,6 +1776,7 @@ async function creaImmagineSpottedInstagram(post) {
 
   const modello = scegliModelloVerticale();
   const testo = String(post.text || "").trim();
+  const gruppo = infoPropostaGruppo(post);
 
   disegnaSfondoModello(
     context,
@@ -1629,8 +1784,20 @@ async function creaImmagineSpottedInstagram(post) {
     height,
     modello
   );
-  disegnaParoleGigantiQuadrate(context, width);
-  disegnaIntestazioneQuadrata(context);
+  disegnaParoleGigantiQuadrate(
+    context,
+    width,
+    gruppo ? gruppo.parola : "SPOTTED"
+  );
+  disegnaIntestazioneQuadrata(context, width);
+
+  if (gruppo) {
+    disegnaBadgeGruppo(context, {
+      centroX: width / 2,
+      y: 332,
+      testo: gruppo.etichetta
+    });
+  }
 
   const tema = {
     chiave: modello.chiave,
@@ -1662,7 +1829,10 @@ async function creaImmagineSpottedInstagram(post) {
       interlinea: 54,
       massimoRighe: 2,
       fontData: `400 28px ${FONT_TESTO}`,
-      fontCta: `600 30px ${FONT_TESTO}`
+      fontCta: `600 30px ${FONT_TESTO}`,
+      invito: gruppo
+        ? gruppo.invito
+        : "Commenti e like nel link in Bio"
     });
 
     context.textAlign = "right";
@@ -1908,7 +2078,9 @@ async function creaImmagineSpottedInstagram(post) {
   context.fillStyle = "#f5d02b";
   context.font = `600 31px ${FONT_TESTO}`;
   context.fillText(
-    "Commenti e like nel link in Bio",
+    gruppo
+      ? gruppo.invito
+      : "Commenti e like nel link in Bio",
     textX,
     ctaY
   );

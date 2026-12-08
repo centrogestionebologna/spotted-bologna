@@ -339,14 +339,14 @@ const seguePost =
             className="post-download-btn"
             onClick={() => scaricaImmagine()}
           >
-            ⬇️ Scarica immagine
+            ⬇️ Scarica formato verticale
           </button>
           <button
             type="button"
             className="post-download-btn"
             onClick={() => scaricaImmagine("instagram")}
           >
-            📸 Scarica per Instagram
+            📸 Scarica formato orizzontale
           </button>
         </div>
       )}
