@@ -39,12 +39,28 @@ const oraMessaggio = (valore) => {
   });
 };
 
-function GroupChat({ group, user, nickname, onClose }) {
+function GroupChat({
+  group,
+  user,
+  nickname,
+  onClose,
+  puoEntrare = false,
+  onMettiLike,
+  giorniRimanenti = null,
+  dataScadenza = ""
+}) {
   const [messaggi, setMessaggi] = useState([]);
   const [testo, setTesto] = useState("");
   const [invio, setInvio] = useState(false);
   const [errore, setErrore] = useState("");
   const [emojiAperte, setEmojiAperte] = useState(false);
+
+  /*
+   * La chat è privata: il like alla proposta è la chiave d'ingresso e
+   * senza documento da membro non arriva nessun messaggio. Così non
+   * esistono anteprime della chat prima di «Entra nel gruppo».
+   */
+  const [membroCaricato, setMembroCaricato] = useState(false);
 
   /*
    * La campanella: come negli spotted. Accesa significa che il membro
@@ -77,6 +93,7 @@ function GroupChat({ group, user, nickname, onClose }) {
   useEffect(() => {
     if (!membroRef) {
       setMembro(null);
+      setMembroCaricato(false);
       return undefined;
     }
 
@@ -86,19 +103,30 @@ function GroupChat({ group, user, nickname, onClose }) {
         setMembro(
           snapshot.exists() ? snapshot.data() : null
         );
+        setMembroCaricato(true);
       },
       (erroreMembro) => {
         console.warn(
           "Stato del gruppo non leggibile:",
           erroreMembro
         );
+        setMembroCaricato(true);
       }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [group.id, user?.uid]);
 
-  /* I messaggi arrivano in diretta: la chat resta aperta e si aggiorna. */
+  /* Dentro la chat c'è solo chi ha messo like ed è membro del gruppo. */
+  const dentro = Boolean(membro) && membroCaricato && puoEntrare;
+
+  /* I messaggi arrivano in diretta, ma solo dopo «Entra nel gruppo». */
   useEffect(() => {
+    if (!dentro) {
+      setMessaggi([]);
+      setErrore("");
+      return undefined;
+    }
+
     const messaggiQuery = query(
       messaggiRef,
       orderBy("createdAt", "asc"),
@@ -129,7 +157,7 @@ function GroupChat({ group, user, nickname, onClose }) {
       }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [group.id]);
+  }, [group.id, dentro]);
 
   /* Ogni nuovo messaggio porta la chat in fondo, come su WhatsApp. */
   useEffect(() => {
@@ -161,6 +189,13 @@ function GroupChat({ group, user, nickname, onClose }) {
    */
   const entraNelGruppo = async () => {
     if (!user || !membroRef) {
+      return false;
+    }
+
+    if (!puoEntrare) {
+      setErrore(
+        "Per entrare nel gruppo devi prima mettere like alla proposta."
+      );
       return false;
     }
 
@@ -323,6 +358,25 @@ function GroupChat({ group, user, nickname, onClose }) {
             <small>Gruppo interno · solo testo ed emoji</small>
           </div>
 
+          {giorniRimanenti !== null && (
+            <span
+              className={`chat-scadenza${
+                giorniRimanenti <= 3 ? " is-urgente" : ""
+              }`}
+              title={
+                dataScadenza
+                  ? `Il gruppo si chiude il ${dataScadenza}`
+                  : "Deadline del gruppo"
+              }
+            >
+              ⏳ {giorniRimanenti <= 0
+                ? "oggi"
+                : `${giorniRimanenti} ${
+                    giorniRimanenti === 1 ? "giorno" : "giorni"
+                  }`}
+            </span>
+          )}
+
           {user && (
             <button
               type="button"
@@ -360,7 +414,53 @@ function GroupChat({ group, user, nickname, onClose }) {
 
         <div className="chat-messaggi" ref={fondoRef}>
 
-          {messaggi.length === 0 && !errore && (
+          {!dentro && (
+            <div className="chat-gate">
+              {!membroCaricato ? (
+                <p className="chat-vuota">
+                  Controllo dell'accesso…
+                </p>
+              ) : puoEntrare ? (
+                <>
+                  <p className="chat-gate-titolo">
+                    🔐 Gruppo privato
+                  </p>
+                  <p className="chat-gate-testo">
+                    I messaggi non sono visibili finché non entri.
+                    Clicca «Entra nel gruppo» per leggere la chat.
+                  </p>
+                  <button
+                    type="button"
+                    className="chat-gate-btn"
+                    onClick={entraNelGruppo}
+                  >
+                    💬 Entra nel gruppo
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p className="chat-gate-titolo">
+                    🔒 Chat riservata
+                  </p>
+                  <p className="chat-gate-testo">
+                    Per entrare nel gruppo devi prima mettere like
+                    alla proposta gruppo.
+                  </p>
+                  {onMettiLike && (
+                    <button
+                      type="button"
+                      className="chat-gate-btn"
+                      onClick={onMettiLike}
+                    >
+                      ❤️ Metti like alla proposta
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {dentro && messaggi.length === 0 && !errore && (
             <p className="chat-vuota">
               Ancora nessun messaggio.
               <br />
@@ -368,7 +468,7 @@ function GroupChat({ group, user, nickname, onClose }) {
             </p>
           )}
 
-          {messaggi.map((messaggio) => {
+          {dentro && messaggi.map((messaggio) => {
             if (messaggio.type === "system") {
               return (
                 <div
@@ -415,7 +515,7 @@ function GroupChat({ group, user, nickname, onClose }) {
           <p className="chat-errore">{errore}</p>
         )}
 
-        {emojiAperte && (
+        {dentro && emojiAperte && (
           <div className="chat-emoji-panel">
             {EMOJI.map((emoji) => (
               <button
@@ -433,6 +533,7 @@ function GroupChat({ group, user, nickname, onClose }) {
           </div>
         )}
 
+        {dentro && (
         <form
           className="chat-composer"
           onSubmit={inviaMessaggio}
@@ -470,6 +571,7 @@ function GroupChat({ group, user, nickname, onClose }) {
             {invio ? "…" : "➤"}
           </button>
         </form>
+        )}
 
       </div>
     </div>

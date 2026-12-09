@@ -80,23 +80,51 @@ function Post({
   const likesCount = postLikes.length;
   const commentsCount = comments.filter((c) => c.postId === post.id).length;
 
-  const requiredLikes = post.requiredLikes ?? 10;
+  /* Un gruppo nasce con almeno 3 utenti: sotto questa soglia non esiste. */
+  const requiredLikes = Math.max(
+    3,
+    Number(post.requiredLikes ?? 10) || 10
+  );
   const likesMancanti = Math.max(requiredLikes - likesCount, 0);
   const gruppoSbloccato = likesCount >= requiredLikes;
 
   const ora = Date.now();
-  const setteGiorni = 7 * 24 * 60 * 60 * 1000;
+  const GIORNI_GRUPPO = 7;
+  const MS_GIORNO = 24 * 60 * 60 * 1000;
+  const setteGiorni = GIORNI_GRUPPO * MS_GIORNO;
 
   const creatoIl = post.createdAt ? new Date(post.createdAt).getTime() : null;
   const sbloccatoIl = post.unlockedAt
     ? new Date(post.unlockedAt).getTime()
     : null;
 
+  const giornoBreve = (valore) =>
+    valore === null
+      ? ""
+      : new Date(valore).toLocaleDateString("it-IT", {
+          day: "2-digit",
+          month: "2-digit"
+        });
+
+  const giorniSblocco =
+    creatoIl !== null
+      ? Math.max(0, Math.ceil((creatoIl + setteGiorni - ora) / MS_GIORNO))
+      : null;
+
+  const giorniUso =
+    sbloccatoIl !== null
+      ? Math.max(0, Math.ceil((sbloccatoIl + setteGiorni - ora) / MS_GIORNO))
+      : null;
+
   const scadutoSenzaTarget =
     !gruppoSbloccato && creatoIl !== null && ora > creatoIl + setteGiorni;
 
   const scadutoDopoSblocco =
     gruppoSbloccato && sbloccatoIl !== null && ora > sbloccatoIl + setteGiorni;
+
+  /* Sotto i 3 giorni la deadline diventa un avviso rosso. */
+  const urgenteSblocco = giorniSblocco !== null && giorniSblocco <= 3;
+  const urgenteUso = giorniUso !== null && giorniUso <= 3;
 
   const giaSegnalato =
     !!user && !!post.reportedBy && post.reportedBy.includes(user.uid);
@@ -264,6 +292,28 @@ const seguePost =
                   <p style={{ color: "#999" }}>
                     Servono ancora {likesMancanti} like per sbloccare il gruppo.
                   </p>
+
+                  {giorniSblocco !== null && (
+                    <p
+                      className={`gruppo-scadenza${
+                        urgenteSblocco ? " is-urgente" : ""
+                      }`}
+                    >
+                      <span>
+                        ⏳ Deadline: {" "}
+                        {giorniSblocco <= 0
+                          ? "ultime ore per sbloccare"
+                          : `${giorniSblocco} ${
+                              giorniSblocco === 1 ? "giorno" : "giorni"
+                            } per sbloccare`}
+                      </span>
+                      <small>
+                        Il gruppo si crea solo se raggiunge {" "}
+                        {requiredLikes} like entro il {" "}
+                        {giornoBreve(creatoIl + setteGiorni)}.
+                      </small>
+                    </p>
+                  )}
                 </>
               )}
 
@@ -272,14 +322,47 @@ const seguePost =
                   <p style={{ color: "#4caf50", fontWeight: "bold" }}>
                     ✅ Gruppo sbloccato
                   </p>
-                  {gruppoInterno ? (
-                    <button
-                      type="button"
-                      className="group-chat-open"
-                      onClick={() => setChatAperta(true)}
+
+                  {giorniUso !== null && (
+                    <p
+                      className={`gruppo-scadenza${
+                        urgenteUso ? " is-urgente" : ""
+                      }`}
                     >
-                      💬 Apri chat del gruppo
-                    </button>
+                      <span>
+                        ⏳ Deadline: {" "}
+                        {giorniUso <= 0
+                          ? "si chiude oggi"
+                          : `si chiude tra ${giorniUso} ${
+                              giorniUso === 1 ? "giorno" : "giorni"
+                            }`}
+                      </span>
+                      <small>
+                        Il gruppo si può usare per 7 giorni, fino al {" "}
+                        {giornoBreve(sbloccatoIl + setteGiorni)}.
+                      </small>
+                    </p>
+                  )}
+
+                  {gruppoInterno ? (
+                    <>
+                      <button
+                        type="button"
+                        className="group-chat-open"
+                        onClick={() => setChatAperta(true)}
+                      >
+                        {haMessoLike
+                          ? "💬 Apri chat del gruppo"
+                          : "🔐 Entra nel gruppo"}
+                      </button>
+
+                      {!haMessoLike && (
+                        <p className="gruppo-privacy">
+                          🔒 La chat è privata. Per leggere i messaggi devi
+                          prima mettere like a questa proposta.
+                        </p>
+                      )}
+                    </>
                   ) : (
                     linkValido(post.groupLink) && (
                       <a
@@ -433,6 +516,14 @@ const seguePost =
           user={user}
           nickname={nickname}
           onClose={() => setChatAperta(false)}
+          puoEntrare={haMessoLike}
+          onMettiLike={() => toggleLike(post.id)}
+          giorniRimanenti={giorniUso}
+          dataScadenza={
+            sbloccatoIl !== null
+              ? giornoBreve(sbloccatoIl + setteGiorni)
+              : ""
+          }
         />
       )}
     </div>

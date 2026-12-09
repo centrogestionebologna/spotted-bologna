@@ -2815,6 +2815,11 @@ const inviaPropostaGruppo = async () => {
     return;
   }
 
+  if (Number(propostaTargetLike) < 3) {
+    alert("Servono almeno 3 utenti per creare un gruppo.");
+    return;
+  }
+
   const contieneParolaVietata =
     paroleVietate.some((parola) => {
       const parolaVietata =
@@ -2846,8 +2851,9 @@ const inviaPropostaGruppo = async () => {
     groupLink: vuoleChatInterna
       ? ""
       : linkPulito,
+    /* Un gruppo nasce con almeno 3 utenti. */
     requiredLikes: Math.max(
-      1,
+      3,
       Number(propostaTargetLike) || 10
     ),
     authorId: user.uid,
@@ -3330,7 +3336,7 @@ const toggleLike = async (postId) => {
         ).length + 1;
 
       const obiettivo = Math.max(
-        1,
+        3,
         Number(
           postDaControllare.requiredLikes
         ) || 10
@@ -5913,6 +5919,11 @@ return (
     si apre in un popup. Non saranno disponibili commenti.
   </p>
 
+  <p className="proposta-deadline">
+    ⏳ Deadline: 7 giorni per raggiungere i like e 7 giorni
+    per usare il gruppo. Servono almeno 3 utenti.
+  </p>
+
   <div className="proposta-tipo">
     <button
       type="button"
@@ -6004,12 +6015,12 @@ return (
   {propostaTipo === "interno"
     ? "Il gruppo resterà nascosto"
     : "Il link resterà nascosto"}{" "}
-  fino al raggiungimento di questo numero di like.
+  fino al raggiungimento di questo numero di like. Minimo 3 utenti.
 </p>
 
 <input
   type="number"
-  min="1"
+  min="3"
   value={propostaTargetLike}
   onChange={(e) =>
     setPropostaTargetLike(
