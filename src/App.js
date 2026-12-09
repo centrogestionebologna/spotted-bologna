@@ -598,6 +598,105 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const [isAdmin, setIsAdmin] = useState(false);
 
   /*
+   * Pagina admin: si apre con uno swipe verso destra dal bordo
+   * sinistro (o dal pulsante "Admin"). La Dashboard Community e' la
+   * sezione principale; Pending e Spotted pubblicati sono sue schede.
+   */
+  const [adminHubAperto, setAdminHubAperto] =
+    useState(false);
+  const [adminHubSezione, setAdminHubSezione] =
+    useState("community");
+  const swipeAdmin = useRef(null);
+  const swipeAdminHub = useRef(null);
+
+  const apriAdminHub = (sezione = "community") => {
+    setAdminHubSezione(sezione);
+    setAdminHubAperto(true);
+  };
+
+  const avviaSwipeAdmin = (evento) => {
+    const tocco = evento.touches && evento.touches[0];
+
+    swipeAdmin.current = tocco
+      ? { x: tocco.clientX, y: tocco.clientY }
+      : null;
+  };
+
+  const chiudiSwipeAdmin = (evento) => {
+    const partenza = swipeAdmin.current;
+
+    swipeAdmin.current = null;
+
+    if (!partenza) return;
+
+    const tocco =
+      evento.changedTouches && evento.changedTouches[0];
+
+    if (!tocco) return;
+
+    const dx = tocco.clientX - partenza.x;
+    const dy = Math.abs(tocco.clientY - partenza.y);
+
+    if (
+      partenza.x < 60 &&
+      dx > 90 &&
+      dy < 70 &&
+      !adminHubAperto
+    ) {
+      apriAdminHub("community");
+    }
+  };
+
+  /*
+   * Swipe verso sinistra dentro la pagina admin: torna al feed, come
+   * si fa su Instagram. La striscia delle schede scorre da sola, quindi
+   * il gesto li' non chiude la pagina.
+   */
+  const avviaSwipeAdminHub = (evento) => {
+    const tocco = evento.touches && evento.touches[0];
+
+    swipeAdminHub.current = tocco
+      ? { x: tocco.clientX, y: tocco.clientY }
+      : null;
+  };
+
+  const chiudiSwipeAdminHub = (evento) => {
+    const partenza = swipeAdminHub.current;
+
+    swipeAdminHub.current = null;
+
+    if (!partenza) return;
+
+    const tocco =
+      evento.changedTouches && evento.changedTouches[0];
+
+    if (!tocco) return;
+
+    const dx = tocco.clientX - partenza.x;
+    const dy = Math.abs(tocco.clientY - partenza.y);
+
+    const sulleSchede =
+      evento.target instanceof Element &&
+      evento.target.closest(".admin-hub-tabs");
+
+    if (!sulleSchede && dx < -80 && dy < 70) {
+      setAdminHubAperto(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!adminHubAperto) return undefined;
+
+    const precedente = document.body.style.overflow;
+
+    document.body.style.overflow = "hidden";
+
+    return () => {
+      document.body.style.overflow = precedente;
+    };
+  }, [adminHubAperto]);
+
+  /*
    * Manutenzione: quando è attiva il sito risponde solo agli admin.
    * Lo stato vive in settings/manutenzione, così il blocco arriva a
    * tutte le schede aperte senza ricaricare.
@@ -4979,6 +5078,8 @@ return (
         ? " is-manutenzione-accesso"
         : ""
     }`}
+    onTouchStart={isAdmin ? avviaSwipeAdmin : undefined}
+    onTouchEnd={isAdmin ? chiudiSwipeAdmin : undefined}
   >
 
     {user && (
@@ -4996,6 +5097,18 @@ return (
   }
     />
     )}
+
+{isAdmin && !adminHubAperto && (
+  <button
+    type="button"
+    className="admin-hub-handle"
+    onClick={() => apriAdminHub("community")}
+    aria-label="Apri la pagina admin"
+  >
+    <span aria-hidden="true">⚙️</span>
+    Admin
+  </button>
+)}
 {user && savedNickname && pannelloProfilo && (
   <div
     className="pannello-sfondo"
@@ -6214,207 +6327,245 @@ return (
   </>
 )}
 
-{user && savedNickname && isAdmin && (
-  <>
-
-<details className="admin-dashboard">
-
-<summary className="admin-dashboard-head">
-  <span className="admin-dashboard-titolo">
-    📩 Pending ({
-      pendingPosts.length + richiesteNickname.length
-    })
-  </span>
-
-  <span className="card-testa-apri admin-dashboard-apri">
-    <span className="admin-dashboard-apri-chiuso">
-      Tocca per aprire ▾
-    </span>
-    <span className="admin-dashboard-apri-aperto">
-      Tocca il titolo per chiudere ▴
-    </span>
-  </span>
-</summary>
-
-<div className="section-card">
-
-<h3>✏️ Cambi nickname ({richiesteNickname.length})</h3>
-
-{richiesteNickname.length === 0 && (
-  <p>Nessuna richiesta di cambio nickname.</p>
-)}
-
-{richiesteNickname.map((richiesta) => (
+{isAdmin && adminHubAperto && (
   <div
-    key={richiesta.id}
-    className="user-card nickname-request"
+    className="admin-hub"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="admin-hub-titolo"
+    onTouchStart={avviaSwipeAdminHub}
+    onTouchEnd={chiudiSwipeAdminHub}
   >
-    <p>
-      <strong>Da:</strong>{" "}
-      {richiesta.oldNickname || "(vuoto)"}
-    </p>
+    <div className="admin-hub-head">
+      <div>
+        <span className="admin-hub-eyebrow">
+          Area riservata
+        </span>
 
-    <p>
-      <strong>A:</strong>{" "}
-      {richiesta.newNickname}
-    </p>
+        <h2 id="admin-hub-titolo">
+          Centro di controllo
+        </h2>
 
-    <p>
-      <strong>Richiesta il:</strong>{" "}
-      {richiesta.createdAt
-        ? new Date(
-            richiesta.createdAt
-          ).toLocaleString("it-IT")
-        : "-"}
-    </p>
+        <p className="admin-hub-suggerimento">
+          Swipe a sinistra per tornare al feed
+        </p>
+      </div>
 
-    <button
-      onClick={() =>
-        approvaRichiestaNickname(richiesta)
-      }
+      <button
+        type="button"
+        className="admin-hub-chiudi"
+        aria-label="Chiudi la pagina admin"
+        onClick={() => setAdminHubAperto(false)}
+      >
+        ×
+      </button>
+    </div>
+
+    <div
+      className="admin-hub-tabs"
+      role="tablist"
+      aria-label="Sezioni admin"
     >
-      ✅ Approva
-    </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={adminHubSezione === "community"}
+        className={`admin-hub-tab ${
+          adminHubSezione === "community" ? "is-active" : ""
+        }`}
+        onClick={() => setAdminHubSezione("community")}
+      >
+        <span aria-hidden="true">📊</span>
+        Community
+      </button>
 
-    <button
-      onClick={() =>
-        rifiutaRichiestaNickname(richiesta)
-      }
-      style={{
-        marginLeft: "10px"
-      }}
-    >
-      ❌ Rifiuta
-    </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={adminHubSezione === "pending"}
+        className={`admin-hub-tab ${
+          adminHubSezione === "pending" ? "is-active" : ""
+        }`}
+        onClick={() => setAdminHubSezione("pending")}
+      >
+        <span aria-hidden="true">📩</span>
+        Pending
+
+        <span className="admin-hub-badge">
+          {pendingPosts.length + richiesteNickname.length}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        aria-selected={adminHubSezione === "pubblicati"}
+        className={`admin-hub-tab ${
+          adminHubSezione === "pubblicati" ? "is-active" : ""
+        }`}
+        onClick={() => setAdminHubSezione("pubblicati")}
+      >
+        <span aria-hidden="true">📸</span>
+        Pubblicati
+
+        <span className="admin-hub-badge">
+          {posts.length}
+        </span>
+      </button>
+    </div>
+
+    <div className="admin-hub-body">
+
+      {adminHubSezione === "community" && (
+        <CommunityDashboard
+          utenti={utenti}
+          posts={posts}
+          comments={comments}
+          likes={likes}
+          postFollowers={postFollowers}
+          pendingPosts={pendingPosts}
+          pendingRifiutati={pendingRifiutati}
+          registro={registro}
+          richiesteNickname={richiesteNickname}
+          approvalEnabledPosts={approvalEnabledPosts}
+          approvalEnabledGroups={approvalEnabledGroups}
+          toggleApprovalPosts={toggleApprovalPosts}
+          toggleApprovalGroups={toggleApprovalGroups}
+          approvalEnabledPhotos={approvalEnabledPhotos}
+          toggleApprovalPhotos={toggleApprovalPhotos}
+          manutenzioneAttiva={manutenzioneAttiva}
+          manutenzioneInCorso={manutenzioneInCorso}
+          toggleManutenzione={toggleManutenzione}
+          paroleVietate={paroleVietate}
+          nuovaParola={nuovaParola}
+          setNuovaParola={setNuovaParola}
+          aggiungiParolaVietata={aggiungiParolaVietata}
+          eliminaParolaVietata={eliminaParolaVietata}
+          dispositiviPush={dispositiviPush}
+          conteggioPushInCorso={conteggioPushInCorso}
+          caricaDispositiviPush={caricaDispositiviPush}
+          toggleBan={toggleBan}
+          eliminaUtente={eliminaUtente}
+          descriviNewsletter={descriviNewsletter}
+          descriviSiNo={descriviSiNo}
+          altriDatiUtente={altriDatiUtente}
+          instagramAutoPublish={instagramAutoPublish}
+          toggleInstagramAutoPublish={
+            toggleInstagramAutoPublish
+          }
+          instagramHashtags={instagramHashtags}
+          salvaInstagramHashtags={
+            salvaInstagramHashtags
+          }
+        />
+      )}
+
+      {adminHubSezione === "pending" && (
+        <>
+          <section className="admin-hub-card">
+            <h3>
+              ✏️ Cambi nickname ({richiesteNickname.length})
+            </h3>
+
+            {richiesteNickname.length === 0 && (
+              <p>Nessuna richiesta di cambio nickname.</p>
+            )}
+
+            {richiesteNickname.map((richiesta) => (
+              <div
+                key={richiesta.id}
+                className="user-card nickname-request"
+              >
+                <p>
+                  <strong>Da:</strong>{" "}
+                  {richiesta.oldNickname || "(vuoto)"}
+                </p>
+
+                <p>
+                  <strong>A:</strong>{" "}
+                  {richiesta.newNickname}
+                </p>
+
+                <p>
+                  <strong>Richiesta il:</strong>{" "}
+                  {richiesta.createdAt
+                    ? new Date(
+                        richiesta.createdAt
+                      ).toLocaleString("it-IT")
+                    : "-"}
+                </p>
+
+                <button
+                  onClick={() =>
+                    approvaRichiestaNickname(richiesta)
+                  }
+                >
+                  ✅ Approva
+                </button>
+
+                <button
+                  onClick={() =>
+                    rifiutaRichiestaNickname(richiesta)
+                  }
+                  style={{ marginLeft: "10px" }}
+                >
+                  ❌ Rifiuta
+                </button>
+              </div>
+            ))}
+          </section>
+
+          <section className="admin-hub-card">
+            <h3>
+              📝 Spotted da approvare ({pendingPosts.length})
+            </h3>
+
+            {pendingPosts.length === 0 && (
+              <p>Nessuno spotted in attesa.</p>
+            )}
+
+            <AdminPanel
+              pendingPosts={pendingPosts}
+              approvaPost={approvaPost}
+              rifiutaPost={rifiutaPost}
+              utenti={utenti}
+            />
+          </section>
+        </>
+      )}
+
+      {adminHubSezione === "pubblicati" && (
+        <section className="admin-hub-card">
+          {posts
+            .slice(0, postScreenshotVisibili)
+            .map((post) => (
+              <Post
+                key={post.id}
+                post={post}
+                comments={comments}
+                likes={likes}
+                user={null}
+                isAdmin={false}
+                showDownloadImage
+              />
+            ))}
+
+          {posts.length > postScreenshotVisibili && (
+            <button
+              onClick={() =>
+                setPostScreenshotVisibili(
+                  postScreenshotVisibili + 3
+                )
+              }
+            >
+              Mostra altri
+            </button>
+          )}
+        </section>
+      )}
+
+    </div>
   </div>
-))}
-
-</div>
-
-<h3>📝 Spotted da approvare ({pendingPosts.length})</h3>
-
-{pendingPosts.length === 0 && (
-  <p>Nessuno spotted in attesa.</p>
-)}
-
-  <AdminPanel
-    pendingPosts={pendingPosts}
-    approvaPost={approvaPost}
-    rifiutaPost={rifiutaPost}
-    utenti={utenti}
-  />
-
-</details>
-
-<details className="admin-dashboard">
-
-  <summary className="admin-dashboard-head">
-    <span className="admin-dashboard-titolo">
-      👥 Dashboard Community
-    </span>
-
-    <span className="card-testa-apri admin-dashboard-apri">
-      <span className="admin-dashboard-apri-chiuso">
-        Tocca per aprire ▾
-      </span>
-      <span className="admin-dashboard-apri-aperto">
-        Tocca il titolo per chiudere ▴
-      </span>
-    </span>
-  </summary>
-
-  <CommunityDashboard
-    utenti={utenti}
-    posts={posts}
-    comments={comments}
-    likes={likes}
-    postFollowers={postFollowers}
-    pendingPosts={pendingPosts}
-    pendingRifiutati={pendingRifiutati}
-    registro={registro}
-    richiesteNickname={richiesteNickname}
-    approvalEnabledPosts={approvalEnabledPosts}
-    approvalEnabledGroups={approvalEnabledGroups}
-    toggleApprovalPosts={toggleApprovalPosts}
-    toggleApprovalGroups={toggleApprovalGroups}
-    approvalEnabledPhotos={approvalEnabledPhotos}
-    toggleApprovalPhotos={toggleApprovalPhotos}
-    manutenzioneAttiva={manutenzioneAttiva}
-    manutenzioneInCorso={manutenzioneInCorso}
-    toggleManutenzione={toggleManutenzione}
-    paroleVietate={paroleVietate}
-    nuovaParola={nuovaParola}
-    setNuovaParola={setNuovaParola}
-    aggiungiParolaVietata={aggiungiParolaVietata}
-    eliminaParolaVietata={eliminaParolaVietata}
-    dispositiviPush={dispositiviPush}
-    conteggioPushInCorso={conteggioPushInCorso}
-    caricaDispositiviPush={caricaDispositiviPush}
-    toggleBan={toggleBan}
-    eliminaUtente={eliminaUtente}
-    descriviNewsletter={descriviNewsletter}
-    descriviSiNo={descriviSiNo}
-    altriDatiUtente={altriDatiUtente}
-    instagramAutoPublish={instagramAutoPublish}
-    toggleInstagramAutoPublish={
-      toggleInstagramAutoPublish
-    }
-    instagramHashtags={instagramHashtags}
-    salvaInstagramHashtags={
-      salvaInstagramHashtags
-    }
-  />
-
-</details>
-
-<details className="admin-dashboard">
-
-  <summary className="admin-dashboard-head">
-    <span className="admin-dashboard-titolo">
-      📸 Spotted pubblicati ({posts.length})
-    </span>
-
-    <span className="card-testa-apri admin-dashboard-apri">
-      <span className="admin-dashboard-apri-chiuso">
-        Tocca per aprire ▾
-      </span>
-      <span className="admin-dashboard-apri-aperto">
-        Tocca il titolo per chiudere ▴
-      </span>
-    </span>
-  </summary>
-
-  {posts
-    .slice(0, postScreenshotVisibili)
-    .map((post) => (
-      <Post
-        key={post.id}
-        post={post}
-        comments={comments}
-        likes={likes}
-        user={null}
-        isAdmin={false}
-        showDownloadImage
-      />
-    ))}
-
-  {posts.length > postScreenshotVisibili && (
-    <button
-      onClick={() =>
-        setPostScreenshotVisibili(
-  postScreenshotVisibili + 3
-)
-      }
-    >
-      Mostra altri
-    </button>
-  )}
-
-</details>
-
-
-
-  </>
 )}
 
 {user && !onboardingInCorso && (
