@@ -637,10 +637,19 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     const dx = tocco.clientX - partenza.x;
     const dy = Math.abs(tocco.clientY - partenza.y);
 
+    /* Gli elenchi che scorrono in orizzontale tengono il loro gesto. */
+    const suElencoOrizzontale =
+      evento.target instanceof Element &&
+      Boolean(
+        evento.target.closest(
+          ".community-tabs, .admin-hub-tabs, input[type='range']"
+        )
+      );
+
     if (
-      partenza.x < 60 &&
-      dx > 90 &&
-      dy < 70 &&
+      !suElencoOrizzontale &&
+      dx > 100 &&
+      dy < 60 &&
       !adminHubAperto
     ) {
       apriAdminHub("community");
@@ -652,12 +661,55 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
    * si fa su Instagram. La striscia delle schede scorre da sola, quindi
    * il gesto li' non chiude la pagina.
    */
+  /*
+   * Cerca la fila che scorre in orizzontale sotto il dito: schede della
+   * dashboard, tabella utenti, barra delle schede admin. Se il gesto
+   * parte da li', lo swipe serve a scorrere e non deve chiudere nulla.
+   */
+  const trovaFilaOrizzontale = (elemento) => {
+    let nodo = elemento;
+
+    while (nodo && nodo !== document.body) {
+      const stile = window.getComputedStyle(nodo);
+
+      if (
+        (stile.overflowX === "auto" ||
+          stile.overflowX === "scroll") &&
+        nodo.scrollWidth > nodo.clientWidth + 4
+      ) {
+        return nodo;
+      }
+
+      nodo = nodo.parentElement;
+    }
+
+    return null;
+  };
+
   const avviaSwipeAdminHub = (evento) => {
     const tocco = evento.touches && evento.touches[0];
 
-    swipeAdminHub.current = tocco
-      ? { x: tocco.clientX, y: tocco.clientY }
+    if (!tocco) {
+      swipeAdminHub.current = null;
+      return;
+    }
+
+    const elemento =
+      evento.target instanceof Element ? evento.target : null;
+
+    const fila = elemento
+      ? trovaFilaOrizzontale(elemento)
       : null;
+
+    swipeAdminHub.current = {
+      x: tocco.clientX,
+      y: tocco.clientY,
+      fila,
+      filaScorrimento: fila ? fila.scrollLeft : 0,
+      nelContenuto: Boolean(
+        elemento && elemento.closest(".admin-hub-body")
+      )
+    };
   };
 
   const chiudiSwipeAdminHub = (evento) => {
@@ -672,14 +724,19 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     if (!tocco) return;
 
+    /* La fila ha scorso davvero: il gesto era suo, non della pagina. */
+    if (
+      partenza.fila &&
+      partenza.fila.scrollLeft !== partenza.filaScorrimento
+    ) {
+      return;
+    }
+
     const dx = tocco.clientX - partenza.x;
     const dy = Math.abs(tocco.clientY - partenza.y);
 
-    const sulleSchede =
-      evento.target instanceof Element &&
-      evento.target.closest(".admin-hub-tabs");
-
-    if (!sulleSchede && dx < -80 && dy < 70) {
+    /* Solo dal contenuto: la testa e le schede admin restano fuori. */
+    if (partenza.nelContenuto && dx < -80 && dy < 70) {
       setAdminHubAperto(false);
     }
   };
@@ -5098,17 +5155,6 @@ return (
     />
     )}
 
-{isAdmin && !adminHubAperto && (
-  <button
-    type="button"
-    className="admin-hub-handle"
-    onClick={() => apriAdminHub("community")}
-    aria-label="Apri la pagina admin"
-  >
-    <span aria-hidden="true">⚙️</span>
-    Admin
-  </button>
-)}
 {user && savedNickname && pannelloProfilo && (
   <div
     className="pannello-sfondo"
@@ -6350,15 +6396,6 @@ return (
           Swipe a sinistra per tornare al feed
         </p>
       </div>
-
-      <button
-        type="button"
-        className="admin-hub-chiudi"
-        aria-label="Chiudi la pagina admin"
-        onClick={() => setAdminHubAperto(false)}
-      >
-        ×
-      </button>
     </div>
 
     <div

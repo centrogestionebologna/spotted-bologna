@@ -7927,39 +7927,6 @@ details summary {
  * pubblicati sono schede della stessa pagina.
  * ------------------------------------------------------------------ */
 
-.admin-hub-handle {
-  position: fixed;
-  top: 50%;
-  left: 0;
-  z-index: 40;
-
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-
-  padding: 12px 8px;
-
-  border: 1px solid rgba(244, 197, 66, 0.35);
-  border-left: 0;
-  border-radius: 0 12px 12px 0;
-  background: rgba(24, 18, 7, 0.92);
-
-  color: #f4c542;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
-
-  writing-mode: vertical-rl;
-  transform: translateY(-50%);
-
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
-}
-
-.admin-hub-handle {
-  cursor: pointer;
-}
-
 .admin-hub {
   position: fixed;
   inset: 0;
@@ -7970,8 +7937,8 @@ details summary {
 
   background: #0b0b0b;
 
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+  /* La testa e le schede restano ferme: non si possono coprire. */
+  overflow: hidden;
 
   animation: admin-hub-entrata 0.22s ease-out;
 }
@@ -7989,6 +7956,10 @@ details summary {
 }
 
 .admin-hub-head {
+  position: relative;
+  z-index: 3;
+  flex: 0 0 auto;
+
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -8019,22 +7990,11 @@ details summary {
   letter-spacing: -0.3px;
 }
 
-.admin-hub-chiudi {
+.admin-hub-tabs {
+  position: relative;
+  z-index: 3;
   flex: 0 0 auto;
 
-  width: 36px;
-  height: 36px;
-
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 50%;
-  background: #171717;
-
-  color: #ffffff;
-  font-size: 20px;
-  line-height: 1;
-}
-
-.admin-hub-tabs {
   display: flex;
   gap: 4px;
 
@@ -8099,10 +8059,15 @@ details summary {
 }
 
 .admin-hub-body {
+  flex: 1 1 auto;
+
   width: 100%;
   max-width: 900px;
   margin: 0 auto;
   padding: 14px 16px 40px;
+
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .admin-hub-card {
@@ -8158,4 +8123,18 @@ details summary {
   .admin-hub-suggerimento {
     font-size: 10.5px;
   }
+}
+
+/*
+ * Le file che scorrono in orizzontale tengono il gesto per se': lo
+ * swipe non passa alla pagina admin e non la chiude.
+ */
+.community-tabs,
+.community-table-wrap,
+.admin-hub-tabs {
+  overscroll-behavior-x: contain;
+}
+
+.admin-hub-body {
+  overscroll-behavior-x: contain;
 }
