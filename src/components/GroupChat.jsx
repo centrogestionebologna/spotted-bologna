@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import {
   addDoc,
+  arrayUnion,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limitToLast,
@@ -47,13 +49,22 @@ function GroupChat({
   puoEntrare = false,
   onMettiLike,
   giorniRimanenti = null,
-  dataScadenza = ""
+  dataScadenza = "",
+  isAdmin = false
 }) {
   const [messaggi, setMessaggi] = useState([]);
   const [testo, setTesto] = useState("");
   const [invio, setInvio] = useState(false);
   const [errore, setErrore] = useState("");
   const [emojiAperte, setEmojiAperte] = useState(false);
+
+  /*
+   * Le azioni di WhatsApp: si aprono con un clic sul messaggio.
+   * Sono solo emoji: rispondi, modifica, segnala, elimina.
+   */
+  const [azioneId, setAzioneId] = useState(null);
+  const [rispostaA, setRispostaA] = useState(null);
+  const [modifica, setModifica] = useState(null);
 
   /*
    * La chat è privata: il like alla proposta è la chiave d'ingresso e
@@ -275,6 +286,160 @@ function GroupChat({
     }
   };
 
+  const eMio = (messaggio) =>
+    messaggio.userId === user?.uid;
+
+  /* Ognuno elimina i propri messaggi. L'admin elimina anche gli altri. */
+  const possoEliminare = (messaggio) =>
+    eMio(messaggio) || isAdmin;
+
+  const possoModificare = (messaggio) => eMio(messaggio);
+
+  const segnalatoDaMe = (messaggio) =>
+    (Array.isArray(messaggio.reportedBy)
+      ? messaggio.reportedBy
+      : []
+    ).includes(user?.uid);
+
+  const alternaAzioni = (id) => {
+    setAzioneId((corrente) =>
+      corrente === id ? null : id
+    );
+  };
+
+  const avviaRisposta = (messaggio) => {
+    setRispostaA({
+      id: messaggio.id,
+      nickname: messaggio.nickname || "Messaggio",
+      text: (messaggio.text || "").slice(0, 120)
+    });
+    setAzioneId(null);
+    inputRef.current?.focus();
+  };
+
+  const avviaModifica = (messaggio) => {
+    setModifica({
+      id: messaggio.id,
+      testo: messaggio.text || ""
+    });
+    setAzioneId(null);
+  };
+
+  const salvaModifica = async (evento) => {
+    evento.preventDefault();
+
+    const testoPulito = modifica?.testo.trim();
+
+    if (!modifica || !testoPulito) {
+      return;
+    }
+
+    setErrore("");
+
+    try {
+      await updateDoc(
+        doc(
+          db,
+          "groupChats",
+          group.id,
+          "messages",
+          modifica.id
+        ),
+        {
+          text: testoPulito.slice(0, 500),
+          editedAt: new Date().toISOString()
+        }
+      );
+
+      setModifica(null);
+    } catch (erroreModifica) {
+      console.error(
+        "Messaggio non modificato:",
+        erroreModifica
+      );
+
+      setErrore(
+        "Non è stato possibile modificare il messaggio."
+      );
+    }
+  };
+
+  const eliminaMessaggio = async (messaggio) => {
+    if (!possoEliminare(messaggio)) {
+      return;
+    }
+
+    const avviso = eMio(messaggio)
+      ? "Eliminare questo messaggio per tutti?"
+      : `Eliminare il messaggio di ${messaggio.nickname} per tutti?`;
+
+    if (!window.confirm(avviso)) {
+      return;
+    }
+
+    setErrore("");
+
+    try {
+      await deleteDoc(
+        doc(
+          db,
+          "groupChats",
+          group.id,
+          "messages",
+          messaggio.id
+        )
+      );
+
+      setAzioneId(null);
+    } catch (erroreElimina) {
+      console.error(
+        "Messaggio non eliminato:",
+        erroreElimina
+      );
+
+      setErrore(
+        "Non è stato possibile eliminare il messaggio."
+      );
+    }
+  };
+
+  /* Nessuno segnala i propri messaggi. */
+  const segnalaMessaggio = async (messaggio) => {
+    if (eMio(messaggio) || segnalatoDaMe(messaggio)) {
+      setAzioneId(null);
+      return;
+    }
+
+    setErrore("");
+
+    try {
+      await updateDoc(
+        doc(
+          db,
+          "groupChats",
+          group.id,
+          "messages",
+          messaggio.id
+        ),
+        {
+          reportedBy: arrayUnion(user.uid),
+          reportedAt: new Date().toISOString()
+        }
+      );
+
+      setAzioneId(null);
+    } catch (erroreSegnala) {
+      console.error(
+        "Messaggio non segnalato:",
+        erroreSegnala
+      );
+
+      setErrore(
+        "Non è stato possibile segnalare il messaggio."
+      );
+    }
+  };
+
   const inviaMessaggio = async (evento) => {
     evento.preventDefault();
 
@@ -300,7 +465,8 @@ function GroupChat({
           userId: user.uid,
           nickname: nomeMostrato,
           text: testoPulito.slice(0, 500),
-          createdAt: new Date().toISOString()
+          createdAt: new Date().toISOString(),
+          replyTo: rispostaA || null
         }
       );
 
@@ -318,6 +484,7 @@ function GroupChat({
 
       setTesto("");
       setEmojiAperte(false);
+      setRispostaA(null);
       inputRef.current?.focus();
     } catch (erroreInvio) {
       console.error(
@@ -482,29 +649,117 @@ function GroupChat({
 
             const mio =
               messaggio.userId === user.uid;
+            const azioniAperte = azioneId === messaggio.id;
+            const miaSegnalazione = segnalatoDaMe(messaggio);
+            const segnalato =
+              miaSegnalazione ||
+              (isAdmin &&
+                Array.isArray(messaggio.reportedBy) &&
+                messaggio.reportedBy.length > 0);
 
             return (
               <div
                 key={messaggio.id}
-                className={`chat-bolla ${
-                  mio
-                    ? "chat-bolla-mia"
-                    : "chat-bolla-altrui"
+                className={`chat-riga ${
+                  mio ? "is-mia" : "is-altrui"
                 }`}
               >
-                {!mio && messaggio.nickname && (
-                  <span className="chat-autore">
-                    {messaggio.nickname}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={azioniAperte}
+                  aria-label="Azioni del messaggio"
+                  className={`chat-bolla ${
+                    mio
+                      ? "chat-bolla-mia"
+                      : "chat-bolla-altrui"
+                  }`}
+                  onClick={() => alternaAzioni(messaggio.id)}
+                  onKeyDown={(evento) => {
+                    if (
+                      evento.key === "Enter" ||
+                      evento.key === " "
+                    ) {
+                      evento.preventDefault();
+                      alternaAzioni(messaggio.id);
+                    }
+                  }}
+                >
+                  {messaggio.replyTo && (
+                    <span className="chat-risposta">
+                      <strong>
+                        {messaggio.replyTo.nickname}
+                      </strong>
+                      {messaggio.replyTo.text}
+                    </span>
+                  )}
+
+                  {!mio && messaggio.nickname && (
+                    <span className="chat-autore">
+                      {messaggio.nickname}
+                    </span>
+                  )}
+
+                  <span className="chat-testo">
+                    {messaggio.text}
                   </span>
+
+                  <span className="chat-ora">
+                    {messaggio.editedAt ? "modificato · " : ""}
+                    {oraMessaggio(messaggio.createdAt)}
+                    {segnalato && " 🚩"}
+                  </span>
+                </div>
+
+                {azioniAperte && (
+                  <div
+                    className="chat-azioni"
+                    role="group"
+                    aria-label="Azioni del messaggio"
+                  >
+                    <button
+                      type="button"
+                      title="Rispondi"
+                      aria-label="Rispondi"
+                      onClick={() => avviaRisposta(messaggio)}
+                    >
+                      ↩️
+                    </button>
+
+                    {possoModificare(messaggio) && (
+                      <button
+                        type="button"
+                        title="Modifica messaggio"
+                        aria-label="Modifica messaggio"
+                        onClick={() => avviaModifica(messaggio)}
+                      >
+                        ✏️
+                      </button>
+                    )}
+
+                    {!mio && !miaSegnalazione && (
+                      <button
+                        type="button"
+                        title="Segnala messaggio"
+                        aria-label="Segnala messaggio"
+                        onClick={() => segnalaMessaggio(messaggio)}
+                      >
+                        🚩
+                      </button>
+                    )}
+
+                    {possoEliminare(messaggio) && (
+                      <button
+                        type="button"
+                        title="Elimina messaggio"
+                        aria-label="Elimina messaggio"
+                        onClick={() => eliminaMessaggio(messaggio)}
+                      >
+                        🗑️
+                      </button>
+                    )}
+                  </div>
                 )}
-
-                <span className="chat-testo">
-                  {messaggio.text}
-                </span>
-
-                <span className="chat-ora">
-                  {oraMessaggio(messaggio.createdAt)}
-                </span>
               </div>
             );
           })}
@@ -533,7 +788,59 @@ function GroupChat({
           </div>
         )}
 
-        {dentro && (
+        {dentro && rispostaA && (
+          <div className="chat-risposta-barra">
+            <div>
+              <strong>↩️ {rispostaA.nickname}</strong>
+              <span>{rispostaA.text}</span>
+            </div>
+            <button
+              type="button"
+              title="Annulla risposta"
+              aria-label="Annulla risposta"
+              onClick={() => setRispostaA(null)}
+            >
+              ✖️
+            </button>
+          </div>
+        )}
+
+        {dentro && modifica && (
+          <form
+            className="chat-risposta-barra chat-modifica-barra"
+            onSubmit={salvaModifica}
+          >
+            <div>
+              <strong>✏️ Modifica messaggio</strong>
+              <input
+                type="text"
+                className="chat-input"
+                value={modifica.testo}
+                maxLength={500}
+                autoFocus
+                onChange={(evento) =>
+                  setModifica((corrente) => ({
+                    ...corrente,
+                    testo: evento.target.value
+                  }))
+                }
+              />
+            </div>
+            <button type="submit" title="Salva" aria-label="Salva">
+              ✔️
+            </button>
+            <button
+              type="button"
+              title="Annulla modifica"
+              aria-label="Annulla modifica"
+              onClick={() => setModifica(null)}
+            >
+              ✖️
+            </button>
+          </form>
+        )}
+
+        {dentro && !modifica && (
         <form
           className="chat-composer"
           onSubmit={inviaMessaggio}

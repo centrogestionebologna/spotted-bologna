@@ -517,6 +517,7 @@ const seguePost =
           nickname={nickname}
           onClose={() => setChatAperta(false)}
           puoEntrare={haMessoLike}
+          isAdmin={isAdmin}
           onMettiLike={() => toggleLike(post.id)}
           giorniRimanenti={giorniUso}
           dataScadenza={
