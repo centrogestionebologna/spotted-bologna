@@ -3986,7 +3986,19 @@ async function recuperaProfiliUtenti({
         ),
         notifyAllLikes: valoreFirestore(
           fields.notifyAllLikes
-        )
+        ),
+        notifyNewUsers: valoreFirestore(
+          fields.notifyNewUsers
+        ),
+        notifyServiceNotices:
+          valoreFirestore(
+            fields.notifyServiceNotices
+          ),
+        notifyModules: valoreFirestore(
+          fields.notifyModules
+        ),
+        banned:
+          valoreFirestore(fields.banned) === true
       };
     });
 }
@@ -5930,6 +5942,14 @@ if (
         env
       );
 
+    const corpoRichiesta =
+      await request.json().catch(() => ({}));
+
+    const cursore =
+      typeof corpoRichiesta.cursor === "string"
+        ? corpoRichiesta.cursor.trim()
+        : "";
+
     const serviceAccount = JSON.parse(
       env.FIREBASE_SERVICE_ACCOUNT
     );
@@ -5999,6 +6019,12 @@ if (
         accessToken
       });
 
+    /*
+     * Prenotazione complessiva: se esiste gia' e non ci sono lotti
+     * in corso (nessun cursore), l'iscrizione e' gia' stata annunciata
+     * e non si rimanda nulla. Con un cursore si continua invece il
+     * fan-out iniziato da una chiamata precedente.
+     */
     const invioPrenotato =
       await prenotaInvioNuovoUtente({
         env,
@@ -6006,12 +6032,14 @@ if (
         userId: identita.uid
       });
 
-    if (!invioPrenotato) {
+    if (!invioPrenotato && !cursore) {
       return rispostaJson(
         {
           success: true,
           alreadySent: true,
           numeroIscritti,
+          hasMore: false,
+          nextCursor: "",
           adminsFound: 0,
           adminsEnabled: 0,
           internalNotifications: 0,
@@ -6048,71 +6076,155 @@ if (
           admin.uid !== identita.uid
       );
 
+    const adminPerUid = new Map(
+      amministratoriAbilitati.map((admin) => [
+        admin.uid,
+        admin
+      ])
+    );
+
+    /*
+     * Destinatari in un'unica mappa (un ID stabile per utente):
+     * gli admin vedono i dati del nuovo iscritto, gli altri utenti
+     * solo "Nuovo iscritto/a", il nuovo iscritto il benvenuto.
+     * Chi ha spento la preferenza "Nuovi iscritti" non riceve nulla.
+     */
+    const profili =
+      await recuperaProfiliUtenti({
+        env,
+        accessToken
+      });
+
+    const elencoDestinatari = [];
+
+    for (const profilo of profili) {
+      if (!profilo.uid) continue;
+      if (profilo.uid === identita.uid) continue;
+
+      const admin = adminPerUid.get(profilo.uid);
+      const eAdmin = Boolean(admin);
+
+      if (eAdmin) {
+        elencoDestinatari.push({
+          uid: profilo.uid,
+          type: "newUser",
+          title: "👤 Nuovo iscritto",
+          body: `${descrizioneUtente} si è registrato.`,
+          notificationId:
+            `newUser_${identita.uid}_${profilo.uid}`
+        });
+        continue;
+      }
+
+      if (profilo.banned) continue;
+      if (profilo.notifyNewUsers === false) continue;
+
+      elencoDestinatari.push({
+        uid: profilo.uid,
+        type: "newUser",
+        title: "👤 Nuovo iscritto/a",
+        body: "Si è registrato/a un nuovo utente su Spotted Bologna.",
+        notificationId:
+          `newUser_${identita.uid}_${profilo.uid}`
+      });
+    }
+
+    elencoDestinatari.sort((a, b) =>
+      a.uid.localeCompare(b.uid)
+    );
+
+    /*
+     * Invii a lotti: il piano gratuito limita le sotto-richieste per
+     * esecuzione, quindi il browser ripete la chiamata con il cursore
+     * finche' hasMore resta true. L'ID stabile per destinatario
+     * garantisce una sola notifica a testa in ogni caso.
+     */
+    const LOTTO = 8;
+
+    const indiceCursore = cursore
+      ? elencoDestinatari.findIndex(
+          (destinatario) =>
+            destinatario.uid === cursore
+        )
+      : -1;
+
+    const inizioLotto = Math.max(indiceCursore + 1, 0);
+
+    const lotto = elencoDestinatari.slice(
+      inizioLotto,
+      inizioLotto + LOTTO
+    );
+
     let notificheInterneCreate = 0;
     let pushInviate = 0;
     let pushFallite = 0;
 
-    for (
-      const admin
-      of amministratoriAbilitati
-    ) {
-      /*
-       * Un errore su un admin non deve impedire la notifica
-       * agli altri: l'invio e' gia' stato prenotato, quindi
-       * un secondo tentativo non verrebbe eseguito.
-       */
+    const inviaA = async (destinatario) => {
       try {
-        await creaNotificaInterna({
+        const notifica = await creaNotificaInterna({
           env,
           accessToken,
-          userId: admin.uid,
-          type: "newUser",
-          title: "👤 Nuovo iscritto",
-          body:
-            `${descrizioneUtente} si è registrato.`,
-          postId: null
+          userId: destinatario.uid,
+          type: destinatario.type,
+          title: destinatario.title,
+          body: destinatario.body,
+          postId: null,
+          notificationId: destinatario.notificationId
         });
 
+        if (!notifica) return;
+
         notificheInterneCreate += 1;
-      } catch (erroreInterna) {
-        console.error(
-          "Notifica interna nuovo utente fallita per",
-          admin.uid,
-          erroreInterna
-        );
-      }
 
-      try {
-        const risultatoPush =
-          await inviaPushAUtente({
-            env,
-            recipientUserId:
-              admin.uid,
-            title:
-              "👤 Nuovo iscritto",
-            body:
-              `${descrizioneUtente} si è registrato.`,
-            url: "/",
-            notificationId:
-              `newUser_${identita.uid}`,
-            postId: ""
-          });
+        const risultatoPush = await inviaPushAUtente({
+          env,
+          accessToken,
+          recipientUserId: destinatario.uid,
+          title: destinatario.title,
+          body: destinatario.body,
+          url: "/",
+          notificationId: destinatario.notificationId,
+          postId: ""
+        });
 
-        pushInviate +=
-          risultatoPush.sent;
-
-        pushFallite +=
-          risultatoPush.failed;
-      } catch (errorePush) {
+        pushInviate += risultatoPush.sent;
+        pushFallite += risultatoPush.failed;
+      } catch (erroreInvio) {
         pushFallite += 1;
 
         console.error(
-          "Push nuovo utente fallita per",
-          admin.uid,
-          errorePush
+          "Notifica nuovo iscritto non inviata a",
+          destinatario.uid,
+          erroreInvio
         );
       }
+    };
+
+    for (const destinatario of lotto) {
+      await inviaA(destinatario);
     }
+
+    /*
+     * Benvenuto al nuovo utente: parte una sola volta (con la prima
+     * chiamata, senza cursore) e ha un ID suo, quindi non arriva
+     * mai due volte.
+     */
+    if (!cursore) {
+      await inviaA({
+        uid: identita.uid,
+        type: "newUser",
+        title: "👋 Benvenuto!",
+        body: "Benvenuto su Spotted Bologna Official!",
+        notificationId:
+          `welcome_${identita.uid}`
+      });
+    }
+
+    const prossimoIndice =
+      inizioLotto + lotto.length;
+
+    const hasMore =
+      prossimoIndice < elencoDestinatari.length;
 
     return rispostaJson(
       {
@@ -6123,12 +6235,18 @@ if (
           amministratori.length,
         adminsEnabled:
           amministratoriAbilitati.length,
+        destinatari:
+          elencoDestinatari.length,
         internalNotifications:
           notificheInterneCreate,
         pushSent:
           pushInviate,
         pushFailed:
-          pushFallite
+          pushFallite,
+        hasMore,
+        nextCursor: hasMore
+          ? lotto[lotto.length - 1]?.uid || ""
+          : ""
       },
       200,
       origin,
@@ -6888,6 +7006,44 @@ if (
           `service_${noticeId}_${recipientUserId}`;
 
         /*
+         * Preferenza del destinatario: chi ha spento "Comunicazioni
+         * di servizio" dalle impostazioni non riceve nulla. Si
+         * controlla qui, sul Worker, perche' il browser dell'admin
+         * potrebbe avere un elenco vecchio.
+         */
+        const documentoDestinatario =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso:
+              `users/${encodeURIComponent(
+                recipientUserId
+              )}`
+          });
+
+        if (
+          valoreFirestore(
+            documentoDestinatario?.fields
+              ?.notifyServiceNotices
+          ) === false
+        ) {
+          return rispostaJson(
+            {
+              success: true,
+              skipped: true,
+              recipientUserId,
+              notificationId,
+              totalDevices: 0,
+              sent: 0,
+              failed: 0
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        /*
          * La notifica interna viene creata una volta sola: con un
          * nuovo tentativo (doppio clic, ricarica) l'ID esiste gia' e
          * il destinatario non riceve una seconda push.
@@ -6956,6 +7112,229 @@ if (
             error:
               errore.message ||
               "Errore durante l'invio della comunicazione di servizio."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Sondaggio o feedback pubblicato: notifica interna + push a un
+     * destinatario per chiamata, come le comunicazioni di servizio.
+     * Qui il Worker controlla la preferenza "Sondaggi e feedback" del
+     * destinatario e lo esclude se l'ha spenta.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/notify-service-form"
+    ) {
+      try {
+        const idToken =
+          leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const profilo =
+          await recuperaUtenteFirestore(
+            identita.uid,
+            idToken,
+            env
+          );
+
+        if (
+          !utenteAmministratore(profilo)
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo gli amministratori possono notificare sondaggi e feedback."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const formId = String(
+          corpo.formId || ""
+        ).trim();
+
+        const kind =
+          corpo.kind === "sondaggio"
+            ? "sondaggio"
+            : "feedback";
+
+        const recipientUserId = String(
+          corpo.recipientUserId || ""
+        ).trim();
+
+        const testo = String(
+          corpo.text || ""
+        ).trim();
+
+        if (
+          !formId ||
+          !recipientUserId ||
+          !testo ||
+          formId.length > 200 ||
+          recipientUserId.length > 128 ||
+          testo.length > 500
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "formId, recipientUserId e text sono obbligatori e validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(
+            serviceAccount
+          );
+
+        const titolo =
+          kind === "sondaggio"
+            ? "📊 Nuovo sondaggio"
+            : "💬 Nuovo feedback";
+
+        const notificationId =
+          `form_${formId}_${recipientUserId}`;
+
+        /*
+         * Chi ha spento "Sondaggi e feedback" non riceve nulla; chi
+         * pubblica il modulo non viene avvisato da se stesso.
+         */
+        const documentoDestinatario =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso:
+              `users/${encodeURIComponent(
+                recipientUserId
+              )}`
+          });
+
+        if (
+          recipientUserId === identita.uid ||
+          valoreFirestore(
+            documentoDestinatario?.fields
+              ?.notifyModules
+          ) === false
+        ) {
+          return rispostaJson(
+            {
+              success: true,
+              skipped: true,
+              recipientUserId,
+              notificationId,
+              totalDevices: 0,
+              sent: 0,
+              failed: 0
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const notifica =
+          await creaNotificaInterna({
+            env,
+            accessToken,
+            userId: recipientUserId,
+            type: "serviceForm",
+            title: titolo,
+            body: testo.slice(0, 500),
+            postId: null,
+            notificationId
+          });
+
+        if (!notifica) {
+          return rispostaJson(
+            {
+              success: true,
+              alreadySent: true,
+              recipientUserId,
+              notificationId,
+              totalDevices: 0,
+              sent: 0,
+              failed: 0
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const push =
+          await inviaPushAUtente({
+            env,
+            accessToken,
+            recipientUserId,
+            title: titolo,
+            body: testo.slice(0, 200),
+            url: "/",
+            notificationId,
+            postId: ""
+          });
+
+        return rispostaJson(
+          {
+            success: true,
+            recipientUserId,
+            notificationId,
+            ...push
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /notify-service-form:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la notifica del sondaggio/feedback."
           },
           500,
           origin,

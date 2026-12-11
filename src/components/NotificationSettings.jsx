@@ -8,6 +8,38 @@ import {
 import { scegliTemaSpotted } from "../utils/temaSpotted";
 
 /*
+ * Interruttore ON/OFF: il salvataggio e' automatico, avviene nel
+ * momento in cui l'utente tocca l'interruttore (il setter passato da
+ * App.js scrive subito la preferenza su Firestore).
+ */
+function InterruttoreNotifica({
+  etichetta,
+  valore,
+  cambiaValore
+}) {
+  return (
+    <div className="notification-row">
+      <span>{etichetta}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={Boolean(valore)}
+        aria-label={etichetta}
+        className={`notification-switch${
+          valore ? " notification-switch-on" : ""
+        }`}
+        onClick={() => cambiaValore(!valore)}
+      >
+        <span className="notification-switch-label">
+          {valore ? "ON" : "OFF"}
+        </span>
+        <span className="notification-switch-dot" />
+      </button>
+    </div>
+  );
+}
+
+/*
  * Pannello aperto dalla campanella: push, riepiloghi, preferenze sulle
  * attivita' e elenco delle notifiche, con lo stesso comportamento che
  * aveva la card profilo.
@@ -32,8 +64,10 @@ function NotificationSettings({
   setNotifyGroupMessages,
   notifyGroupProposals,
   setNotifyGroupProposals,
-
-  salvaNewsletter,
+  notifyServiceNotices,
+  setNotifyServiceNotices,
+  notifyModules,
+  setNotifyModules,
 
   notifications,
   nonLette,
@@ -245,111 +279,75 @@ function NotificationSettings({
             </label>
           )}
 
+          <hr />
+          <h3>Notifiche immediate</h3>
+
+          <InterruttoreNotifica
+            etichetta="Nuovi iscritti"
+            valore={notifyNewUsers}
+            cambiaValore={setNotifyNewUsers}
+          />
+
+          <InterruttoreNotifica
+            etichetta="Comunicazioni di servizio"
+            valore={notifyServiceNotices}
+            cambiaValore={setNotifyServiceNotices}
+          />
+
+          <InterruttoreNotifica
+            etichetta="Sondaggi e feedback"
+            valore={notifyModules}
+            cambiaValore={setNotifyModules}
+          />
+
           {isAdmin && (
             <>
               <hr />
               <h3>Notifiche amministratore</h3>
 
-              <div className="notification-row">
-                <span>Nuovi iscritti</span>
-                <input
-                  type="checkbox"
-                  checked={notifyNewUsers}
-                  onChange={() =>
-                    setNotifyNewUsers(!notifyNewUsers)
-                  }
-                />
-              </div>
+              <InterruttoreNotifica
+                etichetta="Nuovi post pubblicati"
+                valore={notifyNewPosts}
+                cambiaValore={setNotifyNewPosts}
+              />
 
-              <div className="notification-row">
-                <span>Nuovi post pubblicati</span>
-                <input
-                  type="checkbox"
-                  checked={notifyNewPosts}
-                  onChange={() =>
-                    setNotifyNewPosts(!notifyNewPosts)
-                  }
-                />
-              </div>
+              <InterruttoreNotifica
+                etichetta="Nuovi contenuti pending"
+                valore={notifyPending}
+                cambiaValore={setNotifyPending}
+              />
 
-              <div className="notification-row">
-                <span>Nuovi contenuti pending</span>
-                <input
-                  type="checkbox"
-                  checked={notifyPending}
-                  onChange={() =>
-                    setNotifyPending(!notifyPending)
-                  }
-                />
-              </div>
+              <InterruttoreNotifica
+                etichetta="Post segnalati"
+                valore={notifyReports}
+                cambiaValore={setNotifyReports}
+              />
 
-              <div className="notification-row">
-                <span>Post segnalati</span>
-                <input
-                  type="checkbox"
-                  checked={notifyReports}
-                  onChange={() =>
-                    setNotifyReports(!notifyReports)
-                  }
-                />
-              </div>
+              <InterruttoreNotifica
+                etichetta="Tutti i commenti"
+                valore={notifyAllComments}
+                cambiaValore={setNotifyAllComments}
+              />
 
-              <div className="notification-row">
-                <span>Tutti i commenti</span>
-                <input
-                  type="checkbox"
-                  checked={notifyAllComments}
-                  onChange={() =>
-                    setNotifyAllComments(!notifyAllComments)
-                  }
-                />
-              </div>
+              <InterruttoreNotifica
+                etichetta="Tutti i like"
+                valore={notifyAllLikes}
+                cambiaValore={setNotifyAllLikes}
+              />
 
-              <div className="notification-row">
-                <span>Tutti i like</span>
-                <input
-                  type="checkbox"
-                  checked={notifyAllLikes}
-                  onChange={() =>
-                    setNotifyAllLikes(!notifyAllLikes)
-                  }
-                />
-              </div>
+              <InterruttoreNotifica
+                etichetta="Tutte le chat dei gruppi"
+                valore={notifyGroupMessages}
+                cambiaValore={setNotifyGroupMessages}
+              />
 
-              <div className="notification-row">
-                <span>Tutte le chat dei gruppi</span>
-                <input
-                  type="checkbox"
-                  checked={notifyGroupMessages}
-                  onChange={() =>
-                    setNotifyGroupMessages(
-                      !notifyGroupMessages
-                    )
-                  }
-                />
-              </div>
-
-              <div className="notification-row">
-                <span>Proposte gruppo</span>
-                <input
-                  type="checkbox"
-                  checked={notifyGroupProposals}
-                  onChange={() =>
-                    setNotifyGroupProposals(
-                      !notifyGroupProposals
-                    )
-                  }
-                />
-              </div>
+              <InterruttoreNotifica
+                etichetta="Proposte gruppo"
+                valore={notifyGroupProposals}
+                cambiaValore={setNotifyGroupProposals}
+              />
             </>
           )}
-
-          <button
-            className="save-notification-btn"
-            onClick={salvaNewsletter}
-          >
-            Salva preferenze
-          </button>
 
         </div>
 

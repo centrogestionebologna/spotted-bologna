@@ -185,11 +185,28 @@ export const notificaPostSegnalato = async (
   );
 };
 
+/*
+ * Nuovo iscritto: avvisa gli admin (con i suoi dati), tutti gli altri
+ * utenti con “Nuovo iscritto/a” e il nuovo utente con il benvenuto.
+ * Gli invii viaggiano a lotti per stare nel limite di sotto-richieste
+ * del piano gratuito: si ripete finche' hasMore resta true. Ogni
+ * destinatario ha un ID stabile, quindi arriva una sola notifica.
+ */
 export const notificaNuovoUtente = async () => {
-  return eseguiRichiestaWorker(
-    "/notify-new-user",
-    {}
-  );
+  let risultato = null;
+  let cursore = "";
+
+  for (let tentativo = 0; tentativo < 500; tentativo += 1) {
+    risultato = await eseguiRichiestaWorker("/notify-new-user", {
+      cursor: cursore
+    });
+
+    if (!risultato.hasMore) break;
+
+    cursore = risultato.nextCursor || cursore;
+  }
+
+  return risultato;
 };
 
 /*
@@ -285,6 +302,34 @@ export const notificaComunicazioneServizio = async ({
           : ""
     }
   );
+};
+
+/*
+ * Sondaggio o feedback pubblicato: notifica interna + push immediata
+ * a un solo destinatario, come le comunicazioni di servizio. Il
+ * Worker controlla la preferenza dell'utente prima di inviare.
+ */
+export const notificaModuloServizio = async ({
+  formId,
+  kind,
+  text,
+  recipientUserId
+}) => {
+  if (
+    !formId ||
+    !recipientUserId ||
+    typeof formId !== "string" ||
+    typeof recipientUserId !== "string"
+  ) {
+    throw new Error("Dati del sondaggio/feedback mancanti.");
+  }
+
+  return eseguiRichiestaWorker("/notify-service-form", {
+    formId: formId.trim(),
+    kind: kind === "sondaggio" ? "sondaggio" : "feedback",
+    recipientUserId: recipientUserId.trim(),
+    text: typeof text === "string" ? text.slice(0, 500) : ""
+  });
 };
 
 /*

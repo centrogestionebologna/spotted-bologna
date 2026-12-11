@@ -56,6 +56,8 @@ import {
   notificaPostSegnalato,
   notificaSpottedAnonimo,
   notificaComunicazioneServizio,
+  notificaNuovoUtente,
+  notificaModuloServizio,
   notificaSbloccoGruppo,
   notificaPropostaGruppo,
   approvaCambioNickname
@@ -108,6 +110,8 @@ const CAMPI_UTENTE_MOSTRATI = [
   "notifyReports",
   "notifyNewUsers",
   "notifyNewPosts",
+  "notifyServiceNotices",
+  "notifyModules",
   "notifyAllComments",
   "notifyAllLikes",
   "notifyGroupMessages",
@@ -574,6 +578,13 @@ const [notifyGroupMessages, setNotifyGroupMessages] =
 const [notifyGroupProposals, setNotifyGroupProposals] =
   useState(true);
 
+/* Valgono per tutti gli utenti, attive di base. */
+const [notifyServiceNotices, setNotifyServiceNotices] =
+  useState(true);
+
+const [notifyModules, setNotifyModules] =
+  useState(true);
+
   const [ultimoInvio, setUltimoInvio] =
   useState(0);
 
@@ -873,6 +884,8 @@ const assicuraProfiloUtente = async (currentUser) => {
       notifyReports: true,
       notifyNewUsers: true,
       notifyNewPosts: true,
+      notifyServiceNotices: true,
+      notifyModules: true,
       adminNotificationsConfigured: false,
       notifyAllComments: false,
       notifyAllLikes: false,
@@ -885,16 +898,17 @@ const assicuraProfiloUtente = async (currentUser) => {
   if (creato) {
     await richiediConteggioIscrittiAggiornato(true);
 
+    /*
+     * Un'unica chiamata al Worker: benvenuto al nuovo utente, avviso
+     * con i suoi dati agli admin e “Nuovo iscritto/a” agli altri
+     * utenti che non hanno spento la preferenza. L'invio va a lotti
+     * e notificaNuovoUtente ripete la chiamata finche' serve.
+     */
     try {
-      await notificaAmministratori({
-        type: "new-user",
-        title: "👤 Nuovo iscritto",
-        body: `${currentUser.displayName || currentUser.email || "Un nuovo utente"} si è iscritto a Spotted Bologna.`,
-        inviaPush: true
-      });
+      await notificaNuovoUtente();
     } catch (erroreNotifica) {
       console.error(
-        "Utente creato, ma notifica admin non salvata:",
+        "Utente creato, ma notifica nuovo iscritto non inviata:",
         erroreNotifica
       );
     }
@@ -1011,7 +1025,6 @@ setNotifyReports(
 );
 
 setNotifyNewUsers(
-  !datiUtente.adminNotificationsConfigured ||
   datiUtente.notifyNewUsers !== false
 );
 
@@ -1036,6 +1049,14 @@ setNotifyGroupMessages(
 setNotifyGroupProposals(
   !datiUtente.adminNotificationsConfigured ||
   datiUtente.notifyGroupProposals !== false
+);
+
+setNotifyServiceNotices(
+  datiUtente.notifyServiceNotices !== false
+);
+
+setNotifyModules(
+  datiUtente.notifyModules !== false
 );
 
 if (datiUtente.newsletter) {
@@ -1744,7 +1765,6 @@ setNotifyReports(
 );
 
 setNotifyNewUsers(
-  !datiUtente.adminNotificationsConfigured ||
   datiUtente.notifyNewUsers !== false
 );
 
@@ -1769,6 +1789,14 @@ setNotifyGroupMessages(
 setNotifyGroupProposals(
   !datiUtente.adminNotificationsConfigured ||
   datiUtente.notifyGroupProposals !== false
+);
+
+setNotifyServiceNotices(
+  datiUtente.notifyServiceNotices !== false
+);
+
+setNotifyModules(
+  datiUtente.notifyModules !== false
 );
 
       }
@@ -2339,7 +2367,9 @@ const inviaComunicazioneServizio = async () => {
 
     const destinatari = elencoIscritti.filter(
       (iscritto) =>
-        iscritto?.id && !iscritto.banned
+        iscritto?.id &&
+        !iscritto.banned &&
+        iscritto.notifyServiceNotices !== false
     );
 
     let notificati = 0;
@@ -2584,8 +2614,10 @@ const pubblicaModuloServizio = async () => {
 
   setInvioModuloInCorso(true);
 
+  const kindModulo = moduloAperto;
+
   try {
-    await addDoc(
+    const moduloRef = await addDoc(
       collection(db, "serviceForms"),
       {
         kind: moduloAperto,
@@ -2611,6 +2643,95 @@ const pubblicaModuloServizio = async () => {
     setModuloAperto("");
     setTestoModulo("");
     setDomandeModulo([]);
+
+    /*
+     * Notifica immediata a chi non ha spento “Sondaggi e feedback”:
+     * un destinatario per chiamata (come le comunicazioni di
+     * servizio), quattro in parallelo. Il modulo e' gia' pubblico,
+     * quindi un errore qui non deve far fallire la pubblicazione.
+     */
+    try {
+      let elencoIscrittiModulo = utenti;
+
+      if (elencoIscrittiModulo.length === 0) {
+        const snapshotIscritti = await getDocs(
+          collection(db, "users")
+        );
+
+        elencoIscrittiModulo =
+          snapshotIscritti.docs.map((docu) => ({
+            id: docu.id,
+            ...docu.data()
+          }));
+      }
+
+      const destinatariModulo =
+        elencoIscrittiModulo.filter(
+          (iscritto) =>
+            iscritto?.id &&
+            !iscritto.banned &&
+            iscritto.notifyModules !== false &&
+            iscritto.id !== user?.uid
+        );
+
+      let notificatiModulo = 0;
+      let fallitiModulo = 0;
+      let dispositiviModulo = 0;
+
+      const codaModulo = [...destinatariModulo];
+
+      const inviaSuccessivoModulo = async () => {
+        while (codaModulo.length > 0) {
+          const destinatario = codaModulo.shift();
+
+          try {
+            const risultato =
+              await notificaModuloServizio({
+                formId: moduloRef.id,
+                kind: kindModulo,
+                text: testo,
+                recipientUserId: destinatario.id
+              });
+
+            notificatiModulo += 1;
+            dispositiviModulo +=
+              Number(risultato?.sent) || 0;
+          } catch (erroreInvio) {
+            fallitiModulo += 1;
+
+            console.warn(
+              "Modulo non notificato a:",
+              destinatario.id,
+              erroreInvio
+            );
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from(
+          {
+            length: Math.min(4, codaModulo.length)
+          },
+          inviaSuccessivoModulo
+        )
+      );
+
+      if (destinatariModulo.length > 0 && fallitiModulo > 0) {
+        alert(
+          `Modulo pubblicato. Notificato a ${notificatiModulo} iscritti su ${destinatariModulo.length}.`
+        );
+      } else if (destinatariModulo.length > 0) {
+        alert(
+          `Modulo pubblicato e notificato a tutti (${notificatiModulo} iscritti, ${dispositiviModulo} dispositivi).`
+        );
+      }
+    } catch (erroreNotifiche) {
+      console.warn(
+        "Modulo pubblicato, ma notifiche non inviate:",
+        erroreNotifiche
+      );
+    }
   } catch (errore) {
     console.error(
       "Errore pubblicazione sondaggio/feedback:",
@@ -3878,35 +3999,90 @@ const toggleManutenzione = async () => {
   }
 };
 
-const salvaNewsletter = async () => {
-
+/*
+ * Salvataggio automatico: ogni interruttore e ogni scelta del
+ * riepilogo scrivono subito il proprio campo sul profilo. Niente
+ * pulsante "Salva preferenze".
+ */
+const salvaPreferenzeNotifiche = async (cambiamenti) => {
   if (!user) return;
 
-await setDoc(
-  doc(db, "users", user.uid),
-  {
-  newsletter,
+  try {
+    await setDoc(
+      doc(db, "users", user.uid),
+      {
+        ...cambiamenti,
 
-  ...(isAdmin && {
-    notifyPending,
-    notifyReports,
-    notifyNewUsers,
-    notifyNewPosts,
-    notifyAllComments,
-    notifyAllLikes,
-    notifyGroupMessages,
-    notifyGroupProposals,
-    adminNotificationsConfigured: true
-  })
-},
-  { merge: true }
-);
-
-  alert(
-  "Preferenze notifiche salvate."
-);
-
+        ...(isAdmin && {
+          adminNotificationsConfigured: true
+        })
+      },
+      { merge: true }
+    );
+  } catch (erroreSalvataggio) {
+    console.error(
+      "Preferenze notifiche non salvate:",
+      erroreSalvataggio
+    );
+  }
 };
+
+const cambiaNewsletter = (valore) => {
+  setNewsletter(valore);
+  salvaPreferenzeNotifiche({ newsletter: valore });
+};
+
+const cambiaNotifyNewUsers = (valore) => {
+  setNotifyNewUsers(valore);
+  salvaPreferenzeNotifiche({ notifyNewUsers: valore });
+};
+
+const cambiaNotifyServiceNotices = (valore) => {
+  setNotifyServiceNotices(valore);
+  salvaPreferenzeNotifiche({ notifyServiceNotices: valore });
+};
+
+const cambiaNotifyModules = (valore) => {
+  setNotifyModules(valore);
+  salvaPreferenzeNotifiche({ notifyModules: valore });
+};
+
+const cambiaNotifyPending = (valore) => {
+  setNotifyPending(valore);
+  salvaPreferenzeNotifiche({ notifyPending: valore });
+};
+
+const cambiaNotifyReports = (valore) => {
+  setNotifyReports(valore);
+  salvaPreferenzeNotifiche({ notifyReports: valore });
+};
+
+const cambiaNotifyNewPosts = (valore) => {
+  setNotifyNewPosts(valore);
+  salvaPreferenzeNotifiche({ notifyNewPosts: valore });
+};
+
+const cambiaNotifyAllComments = (valore) => {
+  setNotifyAllComments(valore);
+  salvaPreferenzeNotifiche({ notifyAllComments: valore });
+};
+
+const cambiaNotifyAllLikes = (valore) => {
+  setNotifyAllLikes(valore);
+  salvaPreferenzeNotifiche({ notifyAllLikes: valore });
+};
+
+const cambiaNotifyGroupMessages = (valore) => {
+  setNotifyGroupMessages(valore);
+  salvaPreferenzeNotifiche({ notifyGroupMessages: valore });
+};
+
+const cambiaNotifyGroupProposals = (valore) => {
+  setNotifyGroupProposals(valore);
+  salvaPreferenzeNotifiche({ notifyGroupProposals: valore });
+};
+
+/* Vecchio "Salva preferenze" rimosso: ogni scelta salva da sola. */
 
 const aggiungiParolaVietata =
 async () => {
@@ -5210,26 +5386,29 @@ return (
         ) : (
           <NotificationSettings
             newsletter={newsletter}
-            setNewsletter={setNewsletter}
+            setNewsletter={cambiaNewsletter}
             notifyAllComments={notifyAllComments}
-            setNotifyAllComments={setNotifyAllComments}
+            setNotifyAllComments={cambiaNotifyAllComments}
             notifyAllLikes={notifyAllLikes}
-            setNotifyAllLikes={setNotifyAllLikes}
+            setNotifyAllLikes={cambiaNotifyAllLikes}
             notifyGroupMessages={notifyGroupMessages}
-            setNotifyGroupMessages={setNotifyGroupMessages}
+            setNotifyGroupMessages={cambiaNotifyGroupMessages}
+            notifyServiceNotices={notifyServiceNotices}
+            setNotifyServiceNotices={cambiaNotifyServiceNotices}
+            notifyModules={notifyModules}
+            setNotifyModules={cambiaNotifyModules}
             notifyGroupProposals={notifyGroupProposals}
             setNotifyGroupProposals={
-              setNotifyGroupProposals
+              cambiaNotifyGroupProposals
             }
             notifyPending={notifyPending}
-            setNotifyPending={setNotifyPending}
+            setNotifyPending={cambiaNotifyPending}
             notifyReports={notifyReports}
-            setNotifyReports={setNotifyReports}
+            setNotifyReports={cambiaNotifyReports}
             notifyNewUsers={notifyNewUsers}
-            setNotifyNewUsers={setNotifyNewUsers}
+            setNotifyNewUsers={cambiaNotifyNewUsers}
             notifyNewPosts={notifyNewPosts}
-            setNotifyNewPosts={setNotifyNewPosts}
-            salvaNewsletter={salvaNewsletter}
+            setNotifyNewPosts={cambiaNotifyNewPosts}
             isAdmin={isAdmin}
             notifications={notifications}
             nonLette={nonLette}
