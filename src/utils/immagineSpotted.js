@@ -2192,36 +2192,26 @@ async function creaImmagineSpottedFoto(post) {
   const foto = await caricaFotoSpotted(post.photo);
 
   /*
-   * La foto e' lo sfondo dell'immagine: riempie tutto il formato, si
-   * taglia solo l'eccedenza. Nessun riquadro, nessun bordo.
+   * La foto e' lo sfondo dell'immagine: si vede tutta, senza tagli.
+   * Lo spazio libero resta nero.
    */
   if (foto) {
-    const rapportoCanvas = width / height;
-    const rapportoFoto = foto.width / foto.height;
+    context.fillStyle = "#000000";
+    context.fillRect(0, 0, width, height);
 
-    let sx = 0;
-    let sy = 0;
-    let sw = foto.width;
-    let sh = foto.height;
-
-    if (rapportoFoto > rapportoCanvas) {
-      sw = foto.height * rapportoCanvas;
-      sx = (foto.width - sw) / 2;
-    } else {
-      sh = foto.width / rapportoCanvas;
-      sy = (foto.height - sh) / 2;
-    }
+    const scala = Math.min(
+      width / foto.width,
+      height / foto.height
+    );
+    const fotoLarghezza = Math.round(foto.width * scala);
+    const fotoAltezza = Math.round(foto.height * scala);
 
     context.drawImage(
       foto,
-      sx,
-      sy,
-      sw,
-      sh,
-      0,
-      0,
-      width,
-      height
+      Math.round((width - fotoLarghezza) / 2),
+      Math.round((height - fotoAltezza) / 2),
+      fotoLarghezza,
+      fotoAltezza
     );
 
     /* Veli leggeri: i loghi e le scritte restano leggibili. */
