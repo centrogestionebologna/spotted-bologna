@@ -146,6 +146,10 @@ export async function creaImmagineSpotted(
     );
   }
 
+  if (formato === "foto") {
+    return creaImmagineSpottedFoto(post);
+  }
+
   return creaImmagineSpottedVerticale(post);
 }
 
@@ -2144,6 +2148,202 @@ async function creaImmagineSpottedInstagram(post) {
   return finalizzaImmagine(canvas, tema);
 }
 
+/*
+ * Formato "foto": la foto resta tutta visibile al centro, con un bordo
+ * sottile e nessuna ombra. Marchio sopra, testo e data sotto: nessuna
+ * scritta copre la foto.
+ */
+async function creaImmagineSpottedFoto(post) {
+  await caricaFontSpotted();
+
+  const canvas = document.createElement("canvas");
+  const width = 1080;
+  const height = 1920;
+
+  canvas.width = width;
+  canvas.height = height;
+
+  const context = canvas.getContext("2d");
+
+  if (!context) {
+    throw new Error("Canvas non disponibile");
+  }
+
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+
+  const modello = scegliModelloVerticale();
+  const testo = String(post.text || "").trim();
+  const gruppo = infoPropostaGruppo(post);
+
+  const tema = {
+    chiave: modello.chiave,
+    etichetta: modello.etichetta
+  };
+
+  const dataPost = post.createdAt
+    ? new Date(post.createdAt)
+    : null;
+  const data =
+    dataPost && !Number.isNaN(dataPost.getTime())
+      ? dataPost.toLocaleDateString("it-IT")
+      : "";
+
+  const foto = await caricaFotoSpotted(post.photo);
+
+  /*
+   * La foto e' lo sfondo dell'immagine: riempie tutto il formato, si
+   * taglia solo l'eccedenza. Nessun riquadro, nessun bordo.
+   */
+  if (foto) {
+    const rapportoCanvas = width / height;
+    const rapportoFoto = foto.width / foto.height;
+
+    let sx = 0;
+    let sy = 0;
+    let sw = foto.width;
+    let sh = foto.height;
+
+    if (rapportoFoto > rapportoCanvas) {
+      sw = foto.height * rapportoCanvas;
+      sx = (foto.width - sw) / 2;
+    } else {
+      sh = foto.width / rapportoCanvas;
+      sy = (foto.height - sh) / 2;
+    }
+
+    context.drawImage(
+      foto,
+      sx,
+      sy,
+      sw,
+      sh,
+      0,
+      0,
+      width,
+      height
+    );
+
+    /* Veli leggeri: i loghi e le scritte restano leggibili. */
+    const veloAlto = context.createLinearGradient(
+      0,
+      0,
+      0,
+      440
+    );
+    veloAlto.addColorStop(0, "rgba(0,0,0,0.50)");
+    veloAlto.addColorStop(1, "rgba(0,0,0,0)");
+    context.fillStyle = veloAlto;
+    context.fillRect(0, 0, width, 440);
+
+    const veloBasso = context.createLinearGradient(
+      0,
+      height * 0.58,
+      0,
+      height
+    );
+    veloBasso.addColorStop(0, "rgba(0,0,0,0)");
+    veloBasso.addColorStop(0.5, "rgba(0,0,0,0.40)");
+    veloBasso.addColorStop(1, "rgba(0,0,0,0.80)");
+    context.fillStyle = veloBasso;
+    context.fillRect(
+      0,
+      height * 0.58,
+      width,
+      height - height * 0.58
+    );
+  } else {
+    disegnaSfondoModello(
+      context,
+      width,
+      height,
+      modello
+    );
+  }
+
+  /* I due loghi: sigillo e scritta SPOTTED BOLOGNA. */
+  disegnaIntestazione(context);
+
+  const textX = 60;
+  const maxWidth = width - 120;
+
+  context.save();
+  context.textAlign = "left";
+  context.textBaseline = "alphabetic";
+
+  if (testo) {
+    let dimensione = 44;
+    let interlinea = 56;
+    let righe = [];
+
+    /* Nessun taglio: il testo si rimpicciolisce finché entra tutto. */
+    for (; dimensione >= 24; dimensione -= 2) {
+      interlinea = Math.round(dimensione * 1.3);
+      context.font = `700 ${dimensione}px ${FONT_TESTO}`;
+      righe = spezzaTestoInRighe(
+        context,
+        testo,
+        maxWidth
+      );
+
+      if (
+        righe.length <= 1 ||
+        1716 - (righe.length - 1) * interlinea >=
+          1120
+      ) {
+        break;
+      }
+    }
+
+    const inizioY = Math.max(
+      1120,
+      1716 - (righe.length - 1) * interlinea
+    );
+
+    context.font = `700 ${dimensione}px ${FONT_TESTO}`;
+    context.fillStyle = "#ffffff";
+    context.shadowColor = "rgba(0,0,0,0.55)";
+    context.shadowBlur = 14;
+
+    righe.forEach((riga, indice) => {
+      context.fillText(
+        riga,
+        textX,
+        inizioY + indice * interlinea
+      );
+    });
+
+    context.shadowBlur = 0;
+  }
+
+  /* In basso solo data e invito: il resto e' la foto. */
+  context.fillStyle = "rgba(255,255,255,0.84)";
+  context.font = `400 34px ${FONT_TESTO}`;
+  context.shadowColor = "rgba(0,0,0,0.55)";
+  context.shadowBlur = 10;
+  context.fillText(data, textX, 1778);
+
+  context.fillStyle = "#f5d02b";
+  context.font = `700 38px ${FONT_TESTO}`;
+  const invito =
+    gruppo
+      ? gruppo.invito
+      : "Commenti e like nel link in Bio";
+
+  context.fillText(
+    context.measureText(invito).width > maxWidth
+      ? troncaRiga(context, invito, maxWidth)
+      : invito,
+    textX,
+    1838
+  );
+  context.shadowBlur = 0;
+
+  context.restore();
+
+  return finalizzaImmagine(canvas, tema);
+}
+
 export async function scaricaImmagineSpotted(
   post,
   likesCount = 0,
@@ -2158,7 +2358,11 @@ export async function scaricaImmagineSpotted(
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   const prefisso =
-    formato === "instagram" ? "instagram-" : "";
+    formato === "instagram"
+      ? "instagram-"
+      : formato === "foto"
+      ? "foto-"
+      : "";
 
   link.href = url;
   link.download = `spotted-bologna-${prefisso}${tema.chiave}-${

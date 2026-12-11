@@ -431,6 +431,13 @@ const seguePost =
           >
             📸 Scarica formato orizzontale
           </button>
+          <button
+            type="button"
+            className="post-download-btn"
+            onClick={() => scaricaImmagine("foto")}
+          >
+            🖼️ Scarica formato foto
+          </button>
         </div>
       )}
 
