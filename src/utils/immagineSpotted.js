@@ -1105,7 +1105,8 @@ const disegnaCardConFoto = (
     x,
     y,
     larghezza,
-    altezza,
+    altezza: altezzaBase,
+    altezzaMassima = altezzaBase,
     raggio,
     padding,
     testo,
@@ -1118,8 +1119,22 @@ const disegnaCardConFoto = (
     invito = "Commenti e like nel link in Bio"
   }
 ) => {
-  const rapportoRiquadro = larghezza / altezza;
   const rapportoFoto = foto.width / foto.height;
+
+  /*
+   * La foto deve vedersi tutta: il riquadro si allunga per le foto
+   * verticali, fino al massimo spazio disponibile nella card.
+   */
+  const altezza = Math.min(
+    Math.max(altezzaBase, larghezza / rapportoFoto),
+    Math.max(altezzaBase, altezzaMassima)
+  );
+
+  /*
+   * Sfondo: la stessa foto ingrandita e sfocata riempie il riquadro,
+   * cosi' le bande ai lati non restano vuote.
+   */
+  const rapportoRiquadro = larghezza / altezza;
 
   let sx = 0;
   let sy = 0;
@@ -1138,16 +1153,44 @@ const disegnaCardConFoto = (
   context.beginPath();
   context.roundRect(x, y, larghezza, altezza, raggio);
   context.clip();
+
+  const filtriDisponibili =
+    typeof context.filter === "string";
+
+  if (filtriDisponibili) {
+    context.filter = "blur(42px) brightness(0.55)";
+  }
+
   context.drawImage(
     foto,
     sx,
     sy,
     sw,
     sh,
-    x,
-    y,
-    larghezza,
-    altezza
+    x - 40,
+    y - 40,
+    larghezza + 80,
+    altezza + 80
+  );
+
+  if (filtriDisponibili) {
+    context.filter = "none";
+  }
+
+  /* La foto intera dentro il riquadro: nessun ritaglio. */
+  const scala = Math.min(
+    larghezza / foto.width,
+    altezza / foto.height
+  );
+  const fotoLarghezza = foto.width * scala;
+  const fotoAltezza = foto.height * scala;
+
+  context.drawImage(
+    foto,
+    x + (larghezza - fotoLarghezza) / 2,
+    y + (altezza - fotoAltezza) / 2,
+    fotoLarghezza,
+    fotoAltezza
   );
 
   const velo = context.createLinearGradient(
@@ -1306,6 +1349,7 @@ async function creaImmagineSpottedVerticale(post) {
       y: 690,
       larghezza: 856,
       altezza: 810,
+      altezzaMassima: 1000,
       raggio: 52,
       padding: 52,
       testo,
