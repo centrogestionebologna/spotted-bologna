@@ -4,6 +4,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDocs,
   onSnapshot,
   query,
   updateDoc,
@@ -157,6 +158,31 @@ function QuestionBox({
   ] = useState("");
   const [messaggio, setMessaggio] = useState("");
   const [errore, setErrore] = useState("");
+
+  /*
+   * Pop up della domanda: si apre con un clic sulla ruota e offre due
+   * scelte, rispondere oppure leggere le risposte già pubblicate.
+   */
+  const [
+    domandaPopup,
+    setDomandaPopup
+  ] = useState(null);
+  const [
+    mostraRisposte,
+    setMostraRisposte
+  ] = useState(false);
+  const [
+    rispostePopup,
+    setRispostePopup
+  ] = useState([]);
+  const [
+    caricamentoRisposte,
+    setCaricamentoRisposte
+  ] = useState(false);
+  const [
+    erroreRisposte,
+    setErroreRisposte
+  ] = useState("");
 
   /* La card parte compressa: il titolo apre il resto, il tocco sul
      titolo la richiude. */
@@ -315,19 +341,19 @@ function QuestionBox({
     });
   };
 
-  const selezionaDomanda = (domanda, indice) => {
+  const apriDomanda = (domanda, indice) => {
     setIndiceRuota(indice);
     setErrore("");
     setMessaggio("");
+    setDomandaPopup(domanda);
+    setMostraRisposte(false);
+    setRispostePopup([]);
+    setErroreRisposte("");
+  };
 
-    if (domandaSelezionata === domanda.id) {
-      setDomandaSelezionata("");
-      return;
-    }
-
-    setRisposta("");
-    setFotoRisposta("");
-    setDomandaSelezionata(domanda.id);
+  const chiudiDomanda = () => {
+    setDomandaPopup(null);
+    setMostraRisposte(false);
   };
 
   const cliccaDomanda = (domanda, indice) => {
@@ -336,7 +362,74 @@ function QuestionBox({
       return;
     }
 
-    selezionaDomanda(domanda, indice);
+    apriDomanda(domanda, indice);
+  };
+
+  /* Dal pop up si passa alla risposta: la domanda resta selezionata. */
+  const rispondiDalPopup = () => {
+    const domanda = domandaPopup;
+
+    if (!domanda) return;
+
+    chiudiDomanda();
+    setRisposta("");
+    setFotoRisposta("");
+    setDomandaSelezionata(domanda.id);
+  };
+
+  /*
+   * Le risposte sono gli spotted anonimi con questionId uguale alla
+   * domanda. La lettura e' pubblica: qui si leggono una volta sola,
+   * quando si apre il pop up.
+   */
+  const caricaRisposte = async (domanda) => {
+    if (!domanda) return;
+
+    setCaricamentoRisposte(true);
+    setErroreRisposte("");
+
+    try {
+      const snapshot = await getDocs(
+        query(
+          collection(db, "posts"),
+          where("questionId", "==", domanda.id)
+        )
+      );
+
+      const lista = snapshot.docs
+        .map((documento) => ({
+          id: documento.id,
+          ...documento.data()
+        }))
+        .filter(
+          (post) =>
+            post.type === "questionAnswer" ||
+            Boolean(post.questionText)
+        )
+        .sort(
+          (prima, seconda) =>
+            new Date(seconda.createdAt || 0) -
+            new Date(prima.createdAt || 0)
+        );
+
+      setRispostePopup(lista.slice(0, 20));
+    } catch (erroreCaricamento) {
+      console.error(
+        "Errore caricamento risposte:",
+        erroreCaricamento
+      );
+
+      setErroreRisposte(
+        "Non riesco a caricare le risposte. Riprova."
+      );
+    } finally {
+      setCaricamentoRisposte(false);
+    }
+  };
+
+  const vediAltreRisposte = () => {
+    setMostraRisposte(true);
+    caricaRisposte(domandaPopup);
   };
 
   const iniziaTrascinamento = (evento) => {
@@ -399,6 +492,23 @@ function QuestionBox({
     trascinato.current = false;
     setTrascinamentoAttivo(false);
   };
+
+  /* Il pop up si chiude con Esc. */
+  useEffect(() => {
+    if (!domandaPopup) return undefined;
+
+    const gestisciTasto = (evento) => {
+      if (evento.key === "Escape") {
+        setDomandaPopup(null);
+        setMostraRisposte(false);
+      }
+    };
+
+    window.addEventListener("keydown", gestisciTasto);
+
+    return () =>
+      window.removeEventListener("keydown", gestisciTasto);
+  }, [domandaPopup]);
 
   /*
    * La foto della risposta resta in memoria come data URL compresso:
@@ -1174,6 +1284,138 @@ function QuestionBox({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Pop up della domanda: rispondi oppure vedi le altre risposte. */}
+      {domandaPopup && (
+        <div
+          className="question-popup-sfondo"
+          role="presentation"
+          onClick={(evento) => {
+            evento.stopPropagation();
+            chiudiDomanda();
+          }}
+        >
+          <div
+            className="question-popup"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="question-popup-titolo"
+            onClick={(evento) => evento.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="question-popup-chiudi"
+              aria-label="Chiudi"
+              onClick={chiudiDomanda}
+            >
+              ×
+            </button>
+
+            <span className="question-popup-eyebrow">
+              Domanda della community
+            </span>
+
+            <h3 id="question-popup-titolo">
+              {domandaPopup.text}
+            </h3>
+
+            {!mostraRisposte ? (
+              <div className="question-popup-azioni">
+                <button
+                  type="button"
+                  className="question-popup-azione is-primaria"
+                  onClick={rispondiDalPopup}
+                >
+                  ✍️ Rispondi
+                </button>
+
+                <button
+                  type="button"
+                  className="question-popup-azione"
+                  onClick={vediAltreRisposte}
+                >
+                  💬 Vedi altre risposte
+                </button>
+              </div>
+            ) : (
+              <div className="question-popup-risposte">
+                <div className="question-popup-risposte-testa">
+                  <strong>Altre risposte</strong>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMostraRisposte(false)
+                    }
+                  >
+                    ← Indietro
+                  </button>
+                </div>
+
+                {caricamentoRisposte && (
+                  <p className="question-popup-vuoto">
+                    Carico le risposte...
+                  </p>
+                )}
+
+                {erroreRisposte && (
+                  <p
+                    className="question-popup-vuoto"
+                    role="alert"
+                  >
+                    {erroreRisposte}
+                  </p>
+                )}
+
+                {!caricamentoRisposte &&
+                  !erroreRisposte &&
+                  rispostePopup.length === 0 && (
+                    <p className="question-popup-vuoto">
+                      Nessuna risposta per ora. Scrivi tu la
+                      prima.
+                    </p>
+                  )}
+
+                {rispostePopup.map((rispostaPost) => (
+                  <article
+                    key={rispostaPost.id}
+                    className="question-popup-risposta"
+                  >
+                    {rispostaPost.text && (
+                      <p>{rispostaPost.text}</p>
+                    )}
+
+                    {rispostaPost.photo && (
+                      <img
+                        src={rispostaPost.photo}
+                        alt="Immagine della risposta"
+                        loading="lazy"
+                      />
+                    )}
+
+                    <small>
+                      🕶️ Anonimo
+                      {rispostaPost.createdAt
+                        ? ` · ${dataBreve(
+                            rispostaPost.createdAt
+                          )}`
+                        : ""}
+                    </small>
+                  </article>
+                ))}
+
+                <button
+                  type="button"
+                  className="question-popup-azione is-primaria"
+                  onClick={rispondiDalPopup}
+                >
+                  ✍️ Rispondi anche tu
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </section>
