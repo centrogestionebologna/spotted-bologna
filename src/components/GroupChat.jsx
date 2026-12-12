@@ -80,6 +80,8 @@ function GroupChat({
   const [membro, setMembro] = useState(null);
   const [campanellaInCorso, setCampanellaInCorso] =
     useState(false);
+  const [uscitaInCorso, setUscitaInCorso] =
+    useState(false);
 
   const fondoRef = useRef(null);
   const inputRef = useRef(null);
@@ -87,7 +89,9 @@ function GroupChat({
   const nomeMostrato =
     nickname || user?.displayName || "Utente";
 
-  const campanella = Boolean(membro?.notifications);
+  /* Le notifiche sono attive di base: conta solo lo spegnimento. */
+  const campanella =
+    Boolean(membro) && membro.notifications !== false;
 
   const messaggiRef = collection(
     db,
@@ -283,6 +287,68 @@ function GroupChat({
       );
     } finally {
       setCampanellaInCorso(false);
+    }
+  };
+
+  /*
+   * Uscire dal gruppo: si cancella il documento da membro, quindi non
+   * arrivano piu' messaggi ne' notifiche. Il like alla proposta resta,
+   * percio' si puo' rientrare con «Entra nel gruppo».
+   */
+  const esciDalGruppo = async () => {
+    if (!user || !membroRef || uscitaInCorso) {
+      return;
+    }
+
+    if (
+      !window.confirm(
+        "Uscire dal gruppo? Non riceverai più i suoi messaggi."
+      )
+    ) {
+      return;
+    }
+
+    setUscitaInCorso(true);
+    setErrore("");
+
+    try {
+      /*
+       * Prima si cancella il membro: la regola Firestore permette a
+       * ognuno di cancellare soltanto il proprio documento. Il
+       * messaggio di sistema viene dopo, cosi' un errore sul messaggio
+       * non impedisce di uscire davvero.
+       */
+      await deleteDoc(membroRef);
+
+      setMembro(null);
+      onClose();
+
+      try {
+        await addDoc(messaggiRef, {
+          postId: group.id,
+          userId: user.uid,
+          nickname: "Spotted Bologna",
+          text: `${nomeMostrato} è uscito/a dal gruppo`,
+          type: "system",
+          createdAt: new Date().toISOString()
+        });
+      } catch (erroreMessaggio) {
+        console.warn(
+          "Uscita fatta, messaggio di sistema non scritto:",
+          erroreMessaggio
+        );
+      }
+    } catch (erroreUscita) {
+      console.error(
+        "Uscita dal gruppo non riuscita:",
+        erroreUscita
+      );
+
+      setErrore(
+        "Non è stato possibile uscire dal gruppo. Riprova."
+      );
+    } finally {
+      setUscitaInCorso(false);
     }
   };
 
@@ -542,6 +608,19 @@ function GroupChat({
                     giorniRimanenti === 1 ? "giorno" : "giorni"
                   }`}
             </span>
+          )}
+
+          {dentro && (
+            <button
+              type="button"
+              className="chat-esci"
+              disabled={uscitaInCorso}
+              title="Esci dal gruppo"
+              aria-label="Esci dal gruppo"
+              onClick={esciDalGruppo}
+            >
+              🚪 Esci
+            </button>
           )}
 
           {user && (

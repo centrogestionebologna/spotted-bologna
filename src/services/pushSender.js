@@ -70,16 +70,34 @@ const eseguiRichiestaWorkerPubblica = async (
   endpoint,
   payload
 ) => {
-  const risposta = await fetch(
-    `${WORKER_URL}${endpoint}`,
-    {
+  const invia = () =>
+    fetch(`${WORKER_URL}${endpoint}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify(payload)
-    }
-  );
+      body: JSON.stringify(payload),
+      /*
+       * keepalive: la richiesta finisce anche se chi scrive chiude o
+       * ricarica la pagina subito dopo l'invio dello spotted. Senza,
+       * la notifica agli admin poteva non partire mai.
+       */
+      keepalive: true
+    });
+
+  let risposta;
+
+  try {
+    risposta = await invia();
+  } catch (erroreRete) {
+    /* Un secondo tentativo copre i cali di rete di pochi secondi. */
+    console.warn(
+      "Notifica pubblica non partita, nuovo tentativo:",
+      erroreRete
+    );
+
+    risposta = await invia();
+  }
 
   return leggiRispostaWorker(risposta);
 };

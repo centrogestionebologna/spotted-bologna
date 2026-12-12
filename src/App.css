@@ -7900,6 +7900,32 @@ details summary {
   margin-left: auto;
 }
 
+/* Uscita dal gruppo: sta nella testata, accanto alla campanella. */
+.chat-esci {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  background: transparent;
+  color: #e9edef;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-esci:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.chat-esci:disabled {
+  opacity: 0.5;
+}
+
+.chat-esci + .chat-campanella {
+  margin-left: 0;
+}
+
 .chat-campanella:disabled {
   opacity: 0.5;
 }

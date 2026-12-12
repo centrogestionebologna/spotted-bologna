@@ -2365,9 +2365,14 @@ const inviaComunicazioneServizio = async () => {
         );
     }
 
+    /*
+     * La comunicazione arriva a tutti, tranne a chi la scrive. Chi ha
+     * spento la voce dalle impostazioni non la riceve.
+     */
     const destinatari = elencoIscritti.filter(
       (iscritto) =>
         iscritto?.id &&
+        iscritto.id !== user?.uid &&
         !iscritto.banned &&
         iscritto.notifyServiceNotices !== false
     );

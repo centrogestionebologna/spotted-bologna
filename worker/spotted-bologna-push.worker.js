@@ -3612,20 +3612,10 @@ async function notificaAmministratoriServer({
       if (!inviaPush) continue;
 
       /*
-       * "Nuovi post pubblicati" e' l'unico avviso che ha un
-       * equivalente nel riepilogo: chi ha scelto giornaliera o
-       * settimanale lo trova li' e non riceve anche la push
-       * immediata. La preferenza "Immediata" controlla proprio
-       * questa push. Pending, segnalazioni e nuovi iscritti restano
-       * invece sempre immediati.
+       * Ogni avviso scelto dall'admin parte subito, anche se ha
+       * scelto un riepilogo: un nuovo spotted non deve aspettare le
+       * 14 del giorno dopo. Il riepilogo resta un messaggio in piu'.
        */
-      if (
-        type === "new-post" &&
-        admin.newsletter !== "immediata"
-      ) {
-        continue;
-      }
-
       const push = await inviaPushAUtente({
         env,
         accessToken,
@@ -7021,7 +7011,30 @@ if (
               )}`
           });
 
+        /*
+         * Chi pubblica la comunicazione non riceve l'avviso di se
+         * stesso. Si controlla qui, sul Worker, perche' l'elenco
+         * degli iscritti nel browser puo' essere vecchio.
+         */
+        const documentoComunicazione =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso:
+              `serviceNotices/${encodeURIComponent(
+                noticeId
+              )}`
+          }).catch(() => null);
+
+        const autoreComunicazione =
+          valoreFirestore(
+            documentoComunicazione?.fields?.authorId
+          );
+
         if (
+          (autoreComunicazione &&
+            autoreComunicazione ===
+              recipientUserId) ||
           valoreFirestore(
             documentoDestinatario?.fields
               ?.notifyServiceNotices
