@@ -5730,9 +5730,10 @@ details summary {
 .chat-testa {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
 
-  padding: 12px 14px;
+  padding: 10px 14px;
 
   background: #1f2c34;
 }
@@ -5751,8 +5752,9 @@ details summary {
   font-size: 19px;
 }
 
+/* Il titolo tiene almeno 150px: i pulsanti vanno a capo, non lui. */
 .chat-testa-testi {
-  flex: 1;
+  flex: 1 1 150px;
   min-width: 0;
 }
 
@@ -5962,6 +5964,52 @@ details summary {
     height: 88vh;
 
     border-radius: 22px 22px 0 0;
+  }
+}
+
+/*
+ * Testata della chat su telefono: avatar e pulsanti sulla prima riga,
+ * nome del gruppo e sottotitolo sulla seconda. Prima il titolo restava
+ * largo una lettera e andava a capo lettera per lettera.
+ */
+@media (max-width: 560px) {
+  .chat-testa {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .chat-avatar {
+    flex: 0 0 32px;
+
+    width: 32px;
+    height: 32px;
+
+    font-size: 15px;
+  }
+
+  .chat-testa-testi {
+    order: 1;
+    flex: 1 1 100%;
+  }
+
+  .chat-testa-testi h2 {
+    font-size: 14.5px;
+  }
+
+  .chat-testa-testi small {
+    font-size: 11px;
+  }
+
+  .chat-scadenza {
+    padding: 3px 8px;
+
+    font-size: 11px;
+  }
+
+  .chat-esci {
+    padding: 5px 8px;
+
+    font-size: 11.5px;
   }
 }
 
