@@ -167,10 +167,9 @@ function QuestionBox({
     domandaPopup,
     setDomandaPopup
   ] = useState(null);
-  const [
-    mostraRisposte,
-    setMostraRisposte
-  ] = useState(false);
+  /* Vista del pop up: scelte, modulo di risposta, altre risposte. */
+  const [vistaPopup, setVistaPopup] =
+    useState("scelte");
   const [
     rispostePopup,
     setRispostePopup
@@ -346,14 +345,14 @@ function QuestionBox({
     setErrore("");
     setMessaggio("");
     setDomandaPopup(domanda);
-    setMostraRisposte(false);
+    setVistaPopup("scelte");
     setRispostePopup([]);
     setErroreRisposte("");
   };
 
   const chiudiDomanda = () => {
     setDomandaPopup(null);
-    setMostraRisposte(false);
+    setVistaPopup("scelte");
   };
 
   const cliccaDomanda = (domanda, indice) => {
@@ -365,16 +364,17 @@ function QuestionBox({
     apriDomanda(domanda, indice);
   };
 
-  /* Dal pop up si passa alla risposta: la domanda resta selezionata. */
+  /* Dal pop up si passa al modulo di risposta, dentro lo stesso pop up. */
   const rispondiDalPopup = () => {
     const domanda = domandaPopup;
 
     if (!domanda) return;
 
-    chiudiDomanda();
     setRisposta("");
     setFotoRisposta("");
+    setErrore("");
     setDomandaSelezionata(domanda.id);
+    setVistaPopup("risposta");
   };
 
   /*
@@ -428,7 +428,7 @@ function QuestionBox({
   };
 
   const vediAltreRisposte = () => {
-    setMostraRisposte(true);
+    setVistaPopup("risposte");
     caricaRisposte(domandaPopup);
   };
 
@@ -500,7 +500,7 @@ function QuestionBox({
     const gestisciTasto = (evento) => {
       if (evento.key === "Escape") {
         setDomandaPopup(null);
-        setMostraRisposte(false);
+        setVistaPopup("scelte");
       }
     };
 
@@ -635,6 +635,8 @@ function QuestionBox({
       setMessaggio(
         "Risposta pubblicata come spotted anonimo. La trovi nel feed."
       );
+
+      chiudiDomanda();
     } catch (erroreInvio) {
       console.error(
         "Errore invio risposta:",
@@ -771,6 +773,117 @@ function QuestionBox({
     }
   };
 
+  /*
+   * Il modulo di risposta vive nel pop up, non nella card: si apre
+   * con «Rispondi» e resta sullo stesso sfondo scuro.
+   */
+  const moduloRisposta = (
+    <form
+      className="question-answer-area"
+      onSubmit={inviaRisposta}
+    >
+      <span className="question-answer-for">
+        Rispondi a
+      </span>
+
+      <p className="question-answer-for-text">
+        “{(domandaAttiva || domandaPopup)?.text}”
+      </p>
+
+      <span className="question-answer-type">
+        Risposta richiesta:{" "}
+        {etichettaTipoRisposta(tipoRisposta)}
+      </span>
+
+      {rispostaConTesto && (
+        <>
+          <label htmlFor="risposta-domanda">
+            La tua risposta
+          </label>
+
+          <textarea
+            id="risposta-domanda"
+            rows="4"
+            maxLength={500}
+            value={risposta}
+            onChange={(evento) =>
+              setRisposta(evento.target.value)
+            }
+            placeholder="Scrivi qui la tua risposta anonima..."
+          />
+        </>
+      )}
+
+      {rispostaConFoto && (
+        <div className="question-image-field">
+          <span className="question-image-label">
+            Immagine della risposta
+          </span>
+
+          {fotoRisposta ? (
+            <div className="question-image-preview">
+              <img
+                src={fotoRisposta}
+                alt="Anteprima della risposta"
+              />
+
+              <button
+                type="button"
+                className="question-image-remove"
+                onClick={() => setFotoRisposta("")}
+              >
+                Cambia immagine
+              </button>
+            </div>
+          ) : (
+            <label className="question-image-picker">
+              {caricamentoFoto
+                ? "Carico l'immagine..."
+                : "📷 Scegli un'immagine"}
+
+              <input
+                type="file"
+                accept="image/*"
+                onChange={selezionaFotoRisposta}
+                disabled={caricamentoFoto}
+              />
+            </label>
+          )}
+        </div>
+      )}
+
+      <p className="question-publish-note">
+        🕶️ La risposta sarà pubblicata come spotted
+        anonimo, con domanda e{" "}
+        {tipoRisposta === "immagine"
+          ? "immagine"
+          : tipoRisposta === "testo-immagine"
+          ? "testo con immagine"
+          : "testo"}
+        .
+      </p>
+
+      <div className="question-form-footer">
+        <span>{risposta.length}/500</span>
+
+        <button
+          type="submit"
+          className="question-submit"
+          disabled={
+            invioRisposta ||
+            caricamentoFoto ||
+            (rispostaConTesto && !risposta.trim()) ||
+            (rispostaConFoto && !fotoRisposta)
+          }
+        >
+          {invioRisposta
+            ? "Pubblicazione..."
+            : "Pubblica risposta anonima"}
+        </button>
+      </div>
+    </form>
+  );
+
   return (
     <section
       className={`section-card question-box${
@@ -838,10 +951,7 @@ function QuestionBox({
             : " Torna a trovarci presto."}
         </p>
       ) : (
-        <form
-          className="question-answer-form"
-          onSubmit={inviaRisposta}
-        >
+        <div className="question-answer-form">
           <span
             className="question-list-label"
             id="domanda-community-label"
@@ -948,123 +1058,11 @@ function QuestionBox({
             )}
           </div>
 
-          {domandaAttiva ? (
-            <div className="question-answer-area">
-              <span className="question-answer-for">
-                Rispondi a
-              </span>
-
-              <p className="question-answer-for-text">
-                “{domandaAttiva.text}”
-              </p>
-
-              <span className="question-answer-type">
-                Risposta richiesta:{" "}
-                {etichettaTipoRisposta(tipoRisposta)}
-              </span>
-
-              {rispostaConTesto && (
-                <>
-                  <label htmlFor="risposta-domanda">
-                    La tua risposta
-                  </label>
-
-                  <textarea
-                    id="risposta-domanda"
-                    rows="4"
-                    maxLength={500}
-                    value={risposta}
-                    onChange={(evento) =>
-                      setRisposta(
-                        evento.target.value
-                      )
-                    }
-                    placeholder="Scrivi qui la tua risposta anonima..."
-                  />
-                </>
-              )}
-
-              {rispostaConFoto && (
-                <div className="question-image-field">
-                  <span className="question-image-label">
-                    Immagine della risposta
-                  </span>
-
-                  {fotoRisposta ? (
-                    <div className="question-image-preview">
-                      <img
-                        src={fotoRisposta}
-                        alt="Anteprima della risposta"
-                      />
-
-                      <button
-                        type="button"
-                        className="question-image-remove"
-                        onClick={() =>
-                          setFotoRisposta("")
-                        }
-                      >
-                        Cambia immagine
-                      </button>
-                    </div>
-                  ) : (
-                    <label className="question-image-picker">
-                      {caricamentoFoto
-                        ? "Carico l'immagine..."
-                        : "📷 Scegli un'immagine"}
-
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={
-                          selezionaFotoRisposta
-                        }
-                        disabled={caricamentoFoto}
-                      />
-                    </label>
-                  )}
-                </div>
-              )}
-
-              <p className="question-publish-note">
-                🕶️ La risposta sarà pubblicata come
-                spotted anonimo, con domanda e{" "}
-                {tipoRisposta === "immagine"
-                  ? "immagine"
-                  : tipoRisposta === "testo-immagine"
-                  ? "testo con immagine"
-                  : "testo"}
-                .
-              </p>
-
-              <div className="question-form-footer">
-                <span>{risposta.length}/500</span>
-
-                <button
-                  type="submit"
-                  className="question-submit"
-                  disabled={
-                    invioRisposta ||
-                    caricamentoFoto ||
-                    (rispostaConTesto &&
-                      !risposta.trim()) ||
-                    (rispostaConFoto &&
-                      !fotoRisposta)
-                  }
-                >
-                  {invioRisposta
-                    ? "Pubblicazione..."
-                    : "Pubblica risposta anonima"}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <p className="question-wheel-empty">
-              Tocca una domanda per scrivere la
-              risposta.
-            </p>
-          )}
-        </form>
+          <p className="question-wheel-empty">
+            Tocca una domanda per rispondere o vedere le
+            altre risposte.
+          </p>
+        </div>
       )}
 
       {messaggio && (
@@ -1321,7 +1319,7 @@ function QuestionBox({
               {domandaPopup.text}
             </h3>
 
-            {!mostraRisposte ? (
+            {vistaPopup === "scelte" && (
               <div className="question-popup-azioni">
                 <button
                   type="button"
@@ -1339,7 +1337,11 @@ function QuestionBox({
                   💬 Vedi altre risposte
                 </button>
               </div>
-            ) : (
+            )}
+
+            {vistaPopup === "risposta" && moduloRisposta}
+
+            {vistaPopup === "risposte" && (
               <div className="question-popup-risposte">
                 <div className="question-popup-risposte-testa">
                   <strong>Altre risposte</strong>
@@ -1347,7 +1349,7 @@ function QuestionBox({
                   <button
                     type="button"
                     onClick={() =>
-                      setMostraRisposte(false)
+                      setVistaPopup("scelte")
                     }
                   >
                     ← Indietro
