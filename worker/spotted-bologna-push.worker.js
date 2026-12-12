@@ -3988,7 +3988,14 @@ async function recuperaProfiliUtenti({
           fields.notifyModules
         ),
         banned:
-          valoreFirestore(fields.banned) === true
+          valoreFirestore(fields.banned) === true,
+        createdAt: valoreFirestore(fields.createdAt),
+        lastSeenAt: valoreFirestore(fields.lastSeenAt),
+        lastSeenDay: valoreFirestore(fields.lastSeenDay),
+        usageSeconds:
+          valoreFirestore(fields.usageSeconds),
+        usageSessions:
+          valoreFirestore(fields.usageSessions)
       };
     });
 }
@@ -4854,6 +4861,160 @@ async function eseguiRiepiloghiAutomatici(env) {
       );
     }
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * Utilizzo dell'app
+ * ------------------------------------------------------------------ */
+
+const GIORNO_MS = 24 * 60 * 60 * 1000;
+
+function numeroLimite(valore, minimo, massimo) {
+  const numero = Number(valore);
+
+  if (!Number.isFinite(numero)) return minimo;
+
+  return Math.min(
+    massimo,
+    Math.max(minimo, Math.floor(numero))
+  );
+}
+
+/*
+ * Un ping registra una visita e i secondi passati nell'app. Giorno e
+ * utente si aggiornano in un solo commit: una sotto-richiesta per
+ * ping, non due.
+ */
+async function registraUtilizzo({
+  env,
+  accessToken,
+  uid,
+  secondi,
+  nuovaSessione
+}) {
+  const adesso = new Date();
+  const giorno = dataChiaveItalia(adesso);
+  const base =
+    `projects/${env.FIREBASE_PROJECT_ID}/` +
+    "databases/(default)/documents";
+
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    "documents:commit";
+
+  const writes = [
+    {
+      update: {
+        name: `${base}/usageDaily/${giorno}`,
+        fields: {
+          day: { stringValue: giorno }
+        }
+      },
+      updateMask: { fieldPaths: ["day"] },
+      updateTransforms: [
+        {
+          fieldPath: "seconds",
+          increment: {
+            integerValue: String(secondi)
+          }
+        },
+        {
+          fieldPath: "views",
+          increment: { integerValue: "1" }
+        },
+        {
+          fieldPath: "sessions",
+          increment: {
+            integerValue: nuovaSessione ? "1" : "0"
+          }
+        },
+        {
+          fieldPath: "userIds",
+          appendMissingElements: {
+            values: [{ stringValue: uid }]
+          }
+        }
+      ]
+    },
+    {
+      update: {
+        name: `${base}/users/${uid}`,
+        fields: {
+          lastSeenAt: {
+            stringValue: adesso.toISOString()
+          },
+          lastSeenDay: { stringValue: giorno }
+        }
+      },
+      updateMask: {
+        fieldPaths: ["lastSeenAt", "lastSeenDay"]
+      },
+      /*
+       * Solo su un profilo che esiste gia': un ping non deve mai
+       * creare un utente senza ruolo e nickname.
+       */
+      currentDocument: { exists: true },
+      updateTransforms: [
+        {
+          fieldPath: "usageSeconds",
+          increment: {
+            integerValue: String(secondi)
+          }
+        },
+        {
+          fieldPath: "usageSessions",
+          increment: {
+            integerValue: nuovaSessione ? "1" : "0"
+          }
+        }
+      ]
+    }
+  ];
+
+  const inviaCommit = async (elencoWrites) => {
+    const risposta = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        writes: elencoWrites
+      })
+    });
+
+    if (!risposta.ok) {
+      const dettaglio = await risposta
+        .text()
+        .catch(() => "");
+
+      throw new Error(
+        `Firestore ${risposta.status}: ${dettaglio.slice(
+          0,
+          400
+        )}`
+      );
+    }
+  };
+
+  try {
+    await inviaCommit(writes);
+  } catch (errore) {
+    console.error(
+      "Errore commit utilizzo:",
+      errore.message
+    );
+
+    /*
+     * Il profilo puo' non esistere ancora (prime aperture di un nuovo
+     * iscritto): in quel caso il commit intero fallisce, quindi si
+     * salva almeno il giorno e si riprovera' l'utente al ping dopo.
+     */
+    await inviaCommit([writes[0]]);
+  }
+
+  return giorno;
 }
 
 export default {
@@ -8291,6 +8452,334 @@ if (
             error:
               errore.message ||
               "Errore durante la notifica della proposta."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Utilizzo dell'app: una chiamata ogni cinque minuti da chi ha
+     * l'app aperta. Registra secondi, aperture e utenti attivi del
+     * giorno.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/usage-ping"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const secondi = numeroLimite(
+          corpo.seconds,
+          0,
+          600
+        );
+        const nuovaSessione =
+          corpo.newSession === true;
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(
+            serviceAccount
+          );
+
+        const giorno = await registraUtilizzo({
+          env,
+          accessToken,
+          uid: identita.uid,
+          secondi,
+          nuovaSessione
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            day: giorno
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /usage-ping:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la registrazione dell'utilizzo."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Statistiche di utilizzo per la Dashboard Community (solo admin).
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/usage-stats"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita =
+          await verificaFirebaseIdToken(
+            idToken,
+            env
+          );
+
+        const profilo = await recuperaUtenteFirestore(
+          identita.uid,
+          idToken,
+          env
+        );
+
+        if (!utenteAmministratore(profilo)) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo gli amministratori possono vedere l'utilizzo."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const giorni = numeroLimite(
+          corpo.days,
+          7,
+          90
+        );
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(
+            serviceAccount
+          );
+
+        const documenti =
+          await leggiCollezioneConServiceAccount({
+            env,
+            accessToken,
+            percorso: "usageDaily"
+          });
+
+        const perGiorno = new Map();
+
+        documenti.forEach((documento) => {
+          const fields = documento.fields || {};
+          const giorno = valoreFirestore(
+            fields.day
+          );
+
+          if (!giorno) return;
+
+          perGiorno.set(giorno, {
+            day: giorno,
+            seconds:
+              Number(
+                valoreFirestore(fields.seconds)
+              ) || 0,
+            views:
+              Number(
+                valoreFirestore(fields.views)
+              ) || 0,
+            sessions:
+              Number(
+                valoreFirestore(fields.sessions)
+              ) || 0,
+            userIds:
+              listaFirestore(fields.userIds) || []
+          });
+        });
+
+        const oggi = new Date();
+        const elenco = [];
+
+        for (
+          let indietro = giorni - 1;
+          indietro >= 0;
+          indietro -= 1
+        ) {
+          const data = new Date(
+            oggi.getFullYear(),
+            oggi.getMonth(),
+            oggi.getDate() - indietro
+          );
+          const chiave = dataChiaveItalia(data);
+          const giorno = perGiorno.get(chiave);
+
+          elenco.push({
+            day: chiave,
+            activeUsers: giorno
+              ? giorno.userIds.length
+              : 0,
+            seconds: giorno ? giorno.seconds : 0,
+            views: giorno ? giorno.views : 0,
+            sessions: giorno ? giorno.sessions : 0
+          });
+        }
+
+        const somma = (lista) =>
+          lista.reduce(
+            (totale, giorno) => ({
+              activeUsers: Math.max(
+                totale.activeUsers,
+                giorno.activeUsers
+              ),
+              seconds:
+                totale.seconds + giorno.seconds,
+              views: totale.views + giorno.views,
+              sessions:
+                totale.sessions + giorno.sessions
+            }),
+            {
+              activeUsers: 0,
+              seconds: 0,
+              views: 0,
+              sessions: 0
+            }
+          );
+
+        /*
+         * Utenti diversi nel periodo: un utente che torna tre giorni
+         * conta una volta sola.
+         */
+        const unici = (lista) => {
+          const visti = new Set();
+
+          lista.forEach((giorno) => {
+            const documento = perGiorno.get(
+              giorno.day
+            );
+
+            (documento?.userIds || []).forEach(
+              (uid) => visti.add(uid)
+            );
+          });
+
+          return visti.size;
+        };
+
+        const profili =
+          await recuperaProfiliUtenti({
+            env,
+            accessToken
+          });
+
+        const topUsers = profili
+          .map((utente) => ({
+            uid: utente.uid,
+            nickname: utente.nickname || "",
+            lastSeenAt: utente.lastSeenAt || "",
+            lastSeenDay: utente.lastSeenDay || "",
+            totalSeconds:
+              Number(utente.usageSeconds) || 0,
+            sessions:
+              Number(utente.usageSessions) || 0
+          }))
+          .filter(
+            (utente) =>
+              utente.totalSeconds > 0 ||
+              utente.lastSeenAt
+          )
+          .sort(
+            (primo, secondo) =>
+              secondo.totalSeconds - primo.totalSeconds
+          )
+          .slice(0, 30);
+
+        return rispostaJson(
+          {
+            success: true,
+            days: elenco,
+            today: elenco[elenco.length - 1],
+            week: {
+              ...somma(elenco.slice(-7)),
+              uniqueUsers: unici(elenco.slice(-7))
+            },
+            month: {
+              ...somma(elenco),
+              uniqueUsers: unici(elenco)
+            },
+            topUsers,
+            generatedAt: new Date().toISOString()
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /usage-stats:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante il calcolo dell'utilizzo."
           },
           500,
           origin,

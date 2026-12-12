@@ -71,6 +71,8 @@ import {
   infoSupportoPush
 } from "./services/pushNotifications";
 
+import { avviaTracciamentoUtilizzo } from "./services/usageTracker";
+
 /*
  * Etichette leggibili per le preferenze salvate sul profilo: nella
  * Dashboard Community i valori grezzi ("giornaliera", true, ...) non
@@ -917,6 +919,16 @@ const assicuraProfiloUtente = async (currentUser) => {
 
   return { userRef, creato };
 };
+
+/*
+ * Tracciamento dell'utilizzo per la Dashboard Community: una nuova
+ * sessione a ogni apertura e i secondi passati nell'app.
+ */
+useEffect(() => {
+  if (!user) return undefined;
+
+  return avviaTracciamentoUtilizzo();
+}, [user]);
 
 // eslint-disable-next-line react-hooks/exhaustive-deps
 useEffect(() => {

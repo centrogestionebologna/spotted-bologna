@@ -111,6 +111,15 @@ export const aggiornaConteggioIscrittiServer = async (
   );
 };
 
+/* Statistiche di utilizzo per la Dashboard Community (solo admin). */
+export const statisticheUtilizzo = async (
+  giorni = 30
+) => {
+  return eseguiRichiestaWorker("/usage-stats", {
+    days: giorni
+  });
+};
+
 export const notificaNuovoPending = async (
   pendingPostId
 ) => {

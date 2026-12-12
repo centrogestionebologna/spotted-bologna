@@ -4,11 +4,13 @@ import InstagramSettings from "./InstagramSettings";
 import InstagramAiPanel from "./InstagramAiPanel";
 import InstagramAnalytics from "./InstagramAnalytics";
 import SocialIntegrations from "./SocialIntegrations";
+import UsageDashboard from "./UsageDashboard";
 
 const PAGINA_UTENTI = 10;
 
 const SEZIONI = [
   { key: "panoramica", etichetta: "Panoramica", icona: "📊" },
+  { key: "utilizzo", etichetta: "Utilizzo", icona: "📈" },
   { key: "utenti", etichetta: "Utenti", icona: "👥" },
   { key: "regole", etichetta: "Regole", icona: "⚙️" },
   {
@@ -1461,6 +1463,17 @@ function CommunityDashboard({
             </section>
           </div>
         </>
+      )}
+
+      {sezione === "utilizzo" && (
+        <UsageDashboard
+          utenti={utenti}
+          posts={posts}
+          comments={comments}
+          likes={likes}
+          registro={registro}
+          pendingPosts={pendingPosts}
+        />
       )}
 
       {sezione === "utenti" && (
