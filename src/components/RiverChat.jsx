@@ -41,8 +41,19 @@ const SOGLIA_PIENA = 4;
  */
 const COLLEZIONE_MEMORIA = "riverMemory";
 
-/* Ogni voce è una foglia diversa: il glifo dipende dal client. */
-const GLIFI = ["🍃", "🪶", "🌾", "🕊️", "🐟", "🌙"];
+/* Come funziona: nel pop up sta dentro un riquadro che si apre. */
+const TESTO_INTRO =
+  "Una chat che non resta. Scrivi un messaggio e mettilo in rete: " +
+  "il pacchetto scende sullo schermo, resta visibile dieci secondi " +
+  "e poi si cancella. Nessuno può rileggerlo, nemmeno tu. Puoi " +
+  "scriverne quanti vuoi, uno dopo l'altro: ognuno viaggia per conto " +
+  "suo. I messaggi con link o pubblicità vengono scartati e cadono " +
+  "come scorie. Se hai un'ora in mente, il 📅 programma un avviso: " +
+  "resta in coda, con giorno e ora, finché non arriva quel momento. " +
+  "Poi parte.";
+
+/* Ogni voce ha un simbolo diverso: il glifo dipende dal client. */
+const GLIFI = ["⚡", "🛰️", "💠", "🔹", "◈", "▮"];
 
 const creaClientId = () => {
   if (typeof window === "undefined") {
@@ -187,7 +198,12 @@ const etaMessaggio = (messaggio, adesso) => {
   return Number.isNaN(data) ? DURATA : adesso - data;
 };
 
-function RiverChat({ user, isAdmin = false }) {
+function RiverChat({
+  user,
+  isAdmin = false,
+  /* Nel pop up la chat e' gia' aperta: niente compressa. */
+  espansa = false
+}) {
   const [messaggi, setMessaggi] = useState([]);
   const [adesso, setAdesso] = useState(() => Date.now());
   const [testo, setTesto] = useState("");
@@ -206,7 +222,7 @@ function RiverChat({ user, isAdmin = false }) {
 
   /* La card parte compressa: il titolo apre il resto, il tocco sul
      titolo la richiude. */
-  const [compressa, setCompressa] = useState(true);
+  const [compressa, setCompressa] = useState(!espansa);
   const [appuntamentoAperto, setAppuntamentoAperto] = useState(false);
   const [appuntamentoQuando, setAppuntamentoQuando] = useState(
     prossimoAppuntamento
@@ -247,7 +263,7 @@ function RiverChat({ user, isAdmin = false }) {
         );
 
         setErrore(
-          `Il fiume è in secca: ${erroreFiume.message}`
+          `Nessuna connessione: ${erroreFiume.message}`
         );
       }
     );
@@ -628,7 +644,7 @@ function RiverChat({ user, isAdmin = false }) {
 
     if (!Contesto) {
       setAvviso(
-        "Questo browser non sa far scorrere il fiume in audio."
+        "Questo browser non può riprodurre l'audio."
       );
 
       return;
@@ -703,7 +719,7 @@ function RiverChat({ user, isAdmin = false }) {
       );
 
       setAvviso(
-        "Il fiume non riesce a suonare in questo momento."
+        "L'audio non parte in questo momento."
       );
     }
   };
@@ -735,7 +751,7 @@ function RiverChat({ user, isAdmin = false }) {
       setErrore("");
       setSassi((precedenti) => [...precedenti, sasso]);
       setAvviso(
-        "Quella foglia era un sasso: niente link, contatti o pubblicità. Riprova senza."
+        "Messaggio scartato: niente link, contatti o pubblicità. Riprova senza."
       );
 
       window.setTimeout(() => {
@@ -837,13 +853,13 @@ function RiverChat({ user, isAdmin = false }) {
     const quando = new Date(appuntamentoQuando).getTime();
 
     if (!Number.isFinite(quando)) {
-      setAvviso("Scegli il giorno e l'ora dell'appuntamento.");
+      setAvviso("Scegli il giorno e l'ora del timer.");
       return;
     }
 
     if (quando < Date.now() + 60000) {
       setAvviso(
-        "Scegli un'ora futura: la barchetta deve avere il tempo di arrivare."
+        "Scegli un'ora futura: il timer deve avere il tempo di arrivare."
       );
       return;
     }
@@ -883,7 +899,7 @@ function RiverChat({ user, isAdmin = false }) {
       setAppuntamentoQuando(prossimoAppuntamento());
       setAppuntamentoAperto(false);
       setAvviso(
-        `⛵ Barchetta in rada: ${etichetta}. Resta in acqua fino a quell'ora.`
+        `⏱️ Timer in coda: ${etichetta}. Resta in attesa fino a quell'ora.`
       );
     } catch (erroreInvio) {
       console.error(
@@ -892,7 +908,7 @@ function RiverChat({ user, isAdmin = false }) {
       );
 
       setErrore(
-        `Appuntamento non inviato: ${erroreInvio.message}`
+        `Timer non inviato: ${erroreInvio.message}`
       );
     } finally {
       setInvio(false);
@@ -955,7 +971,7 @@ function RiverChat({ user, isAdmin = false }) {
         [voce.id]: "fatto"
       }));
       setAvviso(
-        "Foglia salvata: è in approvazione, nessuno la vede prima di un admin."
+        "Messaggio salvato: è in approvazione, nessuno lo vede prima di un admin."
       );
     } catch (errorePending) {
       console.error(
@@ -968,7 +984,7 @@ function RiverChat({ user, isAdmin = false }) {
         [voce.id]: "errore"
       }));
       setAvviso(
-        `Non è stato possibile salvare la foglia: ${errorePending.message}`
+        `Non è stato possibile salvare il messaggio: ${errorePending.message}`
       );
     }
   };
@@ -1006,15 +1022,15 @@ function RiverChat({ user, isAdmin = false }) {
 
       setMemoria([]);
       setInviate({});
-      setAvviso("Memoria del fiume svuotata.");
+      setAvviso("Archivio svuotato.");
     } catch (erroreSvuotamento) {
       console.error(
-        "Memoria del fiume non svuotata:",
+        "Archivio non svuotato:",
         erroreSvuotamento
       );
 
       setErrore(
-        `Non è stato possibile svuotare la memoria: ${erroreSvuotamento.message}`
+        `Non è stato possibile svuotare l'archivio: ${erroreSvuotamento.message}`
       );
     } finally {
       setSvuotamentoMemoria(false);
@@ -1036,11 +1052,14 @@ function RiverChat({ user, isAdmin = false }) {
           aria-expanded={!compressa}
           aria-label={
             compressa
-              ? "Apri il fiume"
-              : "Comprimi il fiume"
+              ? "Apri la chat temporanea"
+              : "Comprimi la chat temporanea"
           }
           onClick={(evento) => {
             evento.stopPropagation();
+
+            if (espansa) return;
+
             setCompressa((corrente) => !corrente);
           }}
           onKeyDown={(evento) => {
@@ -1049,6 +1068,9 @@ function RiverChat({ user, isAdmin = false }) {
               evento.key === " "
             ) {
               evento.preventDefault();
+
+              if (espansa) return;
+
               setCompressa(
                 (corrente) => !corrente
               );
@@ -1056,9 +1078,9 @@ function RiverChat({ user, isAdmin = false }) {
           }}
         >
           <span className="river-eyebrow">
-            Dieci secondi, poi acqua
+            Messaggi effimeri · 10 secondi
           </span>
-          <h2>🌊 Il Fiume</h2>
+          <h2>🛰️ Chat temporanea</h2>
         </div>
 
         <div className="river-head-azioni">
@@ -1073,8 +1095,8 @@ function RiverChat({ user, isAdmin = false }) {
             aria-pressed={suono}
             title={
               suono
-                ? "Zittisci il fiume"
-                : "Ascolta il fiume"
+                ? "Spegni l'audio"
+                : "Ascolta l'audio"
             }
           >
             {suono ? "🔊" : "🔈"}
@@ -1088,34 +1110,33 @@ function RiverChat({ user, isAdmin = false }) {
               piena ? " is-piena" : ""
             }`}
           >
-            {piena ? "🌊 Piena" : "⏳ 10s"}
+            {piena ? "⚡ Carico" : "⏳ 10s"}
           </span>
 
-          <span className="card-testa-apri">
-            {compressa
-              ? "Tocca per aprire ▾"
-              : "Tocca il titolo per chiudere ▴"}
-          </span>
+          {!espansa && (
+            <span className="card-testa-apri">
+              {compressa
+                ? "Tocca per aprire ▾"
+                : "Tocca il titolo per chiudere ▴"}
+            </span>
+          )}
         </div>
       </div>
 
-      <p className="river-intro">
-        Una chat che non resta. Scrivi quello che ti passa per la
-        testa e affidalo alla corrente: la foglia scende piano e
-        resta sullo schermo dieci secondi, poi non esiste più.
-        Nessuno può rileggerla, nemmeno tu. Puoi scriverne quante
-        vuoi, una dopo l'altra: ognuna scende per conto suo. Le
-        foglie con link o pubblicità affondano come sassi. Se hai
-        un'ora in mente, il 📅 mette in acqua una barchetta: resta
-        ormeggiata in rada, con giorno e ora, finché non arriva quel
-        momento. Poi salpa.
-      </p>
+      {espansa ? (
+        <details className="river-intro river-intro-chiuso">
+          <summary>Come funziona</summary>
+          <p>{TESTO_INTRO}</p>
+        </details>
+      ) : (
+        <p className="river-intro">{TESTO_INTRO}</p>
+      )}
 
       <div
         className={`river-scena${piena ? " is-piena" : ""}`}
         role="log"
         aria-live="polite"
-        aria-label="Messaggi che scorrono nel fiume"
+        aria-label="Messaggi temporanei"
       >
         <div className="river-cielo" aria-hidden="true">
           <span className="river-lucciola river-lucciola-a" />
@@ -1141,7 +1162,7 @@ function RiverChat({ user, isAdmin = false }) {
         {barchetteInAcqua.length > 0 && (
           <div
             className="river-rada"
-            aria-label="Appuntamenti in attesa"
+            aria-label="Timer in attesa"
           >
             {barchetteInAcqua
               .slice(0, BARCHETTE_IN_RADA)
@@ -1157,15 +1178,15 @@ function RiverChat({ user, isAdmin = false }) {
                     }`}
                     title={
                       partita
-                        ? "È l'ora: la barchetta salpa"
-                        : "Appuntamento in attesa"
+                        ? "È l'ora: il timer è scattato"
+                        : "Timer in attesa"
                     }
                   >
                     <span
                       className="river-barchetta-glifo"
                       aria-hidden="true"
                     >
-                      ⛵
+                      ⏱️
                     </span>
                     <span className="river-barchetta-ora">
                       {etichettaAppuntamento(quando)}
@@ -1177,7 +1198,7 @@ function RiverChat({ user, isAdmin = false }) {
             {barchetteInAcqua.length > BARCHETTE_IN_RADA && (
               <span className="river-rada-altre">
                 +{barchetteInAcqua.length - BARCHETTE_IN_RADA} in
-                rada
+                coda
               </span>
             )}
           </div>
@@ -1233,7 +1254,7 @@ function RiverChat({ user, isAdmin = false }) {
             className="river-sasso"
             aria-hidden="true"
           >
-            <span className="river-sasso-glifo">🪨</span>
+            <span className="river-sasso-glifo">⚠️</span>
             <span className="river-sasso-testo">
               {sasso.text}
             </span>
@@ -1245,9 +1266,9 @@ function RiverChat({ user, isAdmin = false }) {
           barchetteInAcqua.length === 0 &&
           !errore && (
             <p className="river-vuoto">
-              La corrente è liscia.
+              Nessun dato in transito.
               <br />
-              Lancia la prima foglia 🌿
+              Invia il primo messaggio ⚡
             </p>
           )}
       </div>
@@ -1259,11 +1280,11 @@ function RiverChat({ user, isAdmin = false }) {
         >
           <div>
             <span className="river-appuntamento-titolo">
-              ⛵ Un appuntamento
+              ⏱️ Un timer
             </span>
             <p className="river-appuntamento-nota">
-              Scegli giorno e ora dal calendario: la barchetta
-              resta in acqua finché non arriva quel momento.
+              Scegli giorno e ora: il timer resta in coda finché
+              non arriva quel momento.
             </p>
           </div>
 
@@ -1284,7 +1305,7 @@ function RiverChat({ user, isAdmin = false }) {
             new Date(appuntamentoQuando).getTime()
           ) && (
             <p className="river-appuntamento-anteprima">
-              In rada: ⛵{" "}
+              In coda: ⏱️{" "}
               {etichettaAppuntamento(
                 new Date(appuntamentoQuando).getTime()
               )}
@@ -1297,7 +1318,7 @@ function RiverChat({ user, isAdmin = false }) {
               className="river-appuntamento-invia"
               disabled={invio}
             >
-              Metti in acqua ⛵
+              Programma ⏱️
             </button>
 
             <button
@@ -1321,7 +1342,7 @@ function RiverChat({ user, isAdmin = false }) {
             appuntamentoAperto ? " is-on" : ""
           }`}
           aria-expanded={appuntamentoAperto}
-          aria-label="Aggiungi un appuntamento al fiume"
+          aria-label="Programma un avviso nella chat temporanea"
           title="Dai un'ora: ci si trova"
           onClick={() =>
             setAppuntamentoAperto((aperto) => !aperto)
@@ -1336,8 +1357,8 @@ function RiverChat({ user, isAdmin = false }) {
           className="river-input"
           value={testo}
           maxLength={CARATTERI_MASSIMI}
-          placeholder="Affida un pensiero alla corrente…"
-          aria-label="Messaggio per il fiume"
+          placeholder="Scrivi un messaggio…"
+          aria-label="Messaggio per la chat temporanea"
           onChange={(evento) =>
             setTesto(evento.target.value)
           }
@@ -1350,7 +1371,7 @@ function RiverChat({ user, isAdmin = false }) {
         <button
           type="submit"
           className="river-invia"
-          aria-label="Lascia andare il messaggio nel fiume"
+          aria-label="Invia il messaggio temporaneo"
           disabled={invio || !testo.trim()}
           onPointerDown={(evento) => evento.preventDefault()}
         >
@@ -1359,9 +1380,9 @@ function RiverChat({ user, isAdmin = false }) {
           ) : (
             <>
               <span className="river-invia-parola">
-                Lascia andare
+                Invia
               </span>
-              <span className="river-invia-glifo">🌿</span>
+              <span className="river-invia-glifo">⚡</span>
             </>
           )}
         </button>
@@ -1370,14 +1391,16 @@ function RiverChat({ user, isAdmin = false }) {
       <div className="river-piede">
         <span className="river-conteggio">
           {visibili.length === 0
-            ? "Nessuna voce nella corrente"
+            ? "Nessun messaggio attivo"
             : `${visibili.length} ${
-                visibili.length === 1 ? "voce" : "voci"
-              } nella corrente`}
+                visibili.length === 1
+                  ? "messaggio attivo"
+                  : "messaggi attivi"
+              }`}
         </span>
 
         <span className="river-nota">
-          Foglie anonime · dieci secondi in acqua
+          Anonimi · dieci secondi online
         </span>
       </div>
 
@@ -1392,7 +1415,7 @@ function RiverChat({ user, isAdmin = false }) {
               setMemoriaAperta((aperta) => !aperta)
             }
           >
-            🫧 Memoria del fiume
+            🗄️ Archivio
             {memoria.length > 0 && (
               <span className="river-memoria-conteggio">
                 {memoria.length}
@@ -1420,16 +1443,16 @@ function RiverChat({ user, isAdmin = false }) {
           {memoriaAperta && (
             <div className="river-memoria-corpo">
               <p className="river-memoria-nota">
-                Solo gli admin vedono questa memoria: qui resta
-                tutto quello che viene scritto nel fiume, anche
-                dopo che la foglia è sparita. Da qui si manda
-                quello che merita come spotted, sempre in
-                approvazione e mai online da solo.
+                Solo gli admin vedono l'archivio: qui resta tutto
+                quello che viene scritto, anche dopo che il
+                messaggio è sparito. Da qui si manda quello che
+                merita come spotted, sempre in approvazione e mai
+                online da solo.
               </p>
 
               {memoria.length === 0 ? (
                 <p className="river-memoria-vuoto">
-                  Il fiume non ricorda ancora niente.
+                  L'archivio è vuoto.
                 </p>
               ) : (
                 <ul className="river-memoria-lista">
@@ -1451,7 +1474,7 @@ function RiverChat({ user, isAdmin = false }) {
                             ? "👤 Utente registrato"
                             : "🕶️ Ospite"}
                           {voce.tipo === "appuntamento"
-                            ? " · ⛵ appuntamento"
+                            ? " · ⏱️ timer"
                             : ""}
                         </span>
 

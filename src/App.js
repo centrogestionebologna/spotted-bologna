@@ -12,6 +12,8 @@ import NicknameSettings from "./components/NicknameSettings";
 import NotificationSettings from "./components/NotificationSettings";
 import QuestionBox from "./components/QuestionBox";
 import RiverChat from "./components/RiverChat";
+import DirectChats from "./components/DirectChats";
+import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
 import { creaImmagineSpotted } from "./utils/immagineSpotted";
 import { esportaJpeg } from "./utils/esportaJpeg";
 import { creaCaptionInstagram } from "./utils/captionInstagram";
@@ -624,28 +626,68 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     useState(false);
   const [adminHubSezione, setAdminHubSezione] =
     useState("community");
-  const swipeAdmin = useRef(null);
   const swipeAdminHub = useRef(null);
+
+  /*
+   * Direct: la pagina delle chat, come i messaggi di Instagram. Si
+   * apre con uno swipe verso sinistra dal feed e si chiude con uno
+   * swipe verso destra.
+   */
+  const [schermataDirect, setSchermataDirect] =
+    useState(false);
+  const [mostraAvvisoDirect, setMostraAvvisoDirect] =
+    useState(false);
+  const [chatTemporaneaAperta, setChatTemporaneaAperta] =
+    useState(false);
+  const swipePagina = useRef(null);
+
+  /* Il primo accesso (nickname e notifiche) viene prima di tutto. */
+  const onboardingInCorso =
+    Boolean(user) && (!savedNickname || passoNotifiche);
 
   const apriAdminHub = (sezione = "community") => {
     setAdminHubSezione(sezione);
     setAdminHubAperto(true);
   };
 
-  const avviaSwipeAdmin = (evento) => {
+  /*
+   * Il gesto dello swipe vale per tutto il foglio: a sinistra apre il
+   * Direct, a destra lo chiude (o apre la pagina admin, per gli admin).
+   */
+  const avviaSwipePagina = (evento) => {
     const tocco = evento.touches && evento.touches[0];
 
-    swipeAdmin.current = tocco
-      ? { x: tocco.clientX, y: tocco.clientY }
-      : null;
+    if (!tocco) {
+      swipePagina.current = null;
+      return;
+    }
+
+    const elemento =
+      evento.target instanceof Element ? evento.target : null;
+
+    swipePagina.current = {
+      x: tocco.clientX,
+      y: tocco.clientY,
+
+      /* Sopra un pop up aperto il gesto non apre il Direct. */
+      suFinestra: Boolean(
+        elemento &&
+          elemento.closest(
+            ".pannello-sfondo, .chat-finestra, .chat-temporanea-popup, .admin-hub"
+          )
+      )
+    };
   };
 
-  const chiudiSwipeAdmin = (evento) => {
-    const partenza = swipeAdmin.current;
+  const chiudiSwipePagina = (evento) => {
+    const partenza = swipePagina.current;
 
-    swipeAdmin.current = null;
+    swipePagina.current = null;
 
     if (!partenza) return;
+
+    /* Sopra un pop up aperto il gesto non apre il Direct. */
+    if (partenza.suFinestra) return;
 
     const tocco =
       evento.changedTouches && evento.changedTouches[0];
@@ -655,23 +697,59 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     const dx = tocco.clientX - partenza.x;
     const dy = Math.abs(tocco.clientY - partenza.y);
 
-    /* Gli elenchi che scorrono in orizzontale tengono il loro gesto. */
-    const suElencoOrizzontale =
-      evento.target instanceof Element &&
-      Boolean(
-        evento.target.closest(
-          ".community-tabs, .admin-hub-tabs, input[type='range']"
-        )
-      );
+    /*
+     * Conta solo il movimento: basta che vada di lato. Il gesto
+     * funziona da qualunque punto parta il dito.
+     */
+    if (Math.abs(dx) < 60 || dy > 90) return;
 
-    if (
-      !suElencoOrizzontale &&
-      dx > 100 &&
-      dy < 60 &&
-      !adminHubAperto
-    ) {
-      apriAdminHub("community");
+    if (Math.abs(dx) <= dy) return;
+
+    /* Verso sinistra: dal Direct si torna al feed. */
+    if (dx < 0) {
+      if (schermataDirect) {
+        setSchermataDirect(false);
+      }
+
+      return;
     }
+
+    if (schermataDirect || adminHubAperto) return;
+
+    /*
+     * Per gli admin il gesto dal bordo sinistro resta quello della
+     * pagina admin; da ogni altro punto lo swipe apre il Direct.
+     */
+    if (isAdmin && partenza.x <= 32) {
+      apriAdminHub("community");
+      return;
+    }
+
+    if (!onboardingInCorso) {
+      setSchermataDirect(true);
+    }
+  };
+
+  /*
+   * Il suggerimento dello swipe si chiude a mano. “Non mostrare più”
+   * resta scritto sul dispositivo, cosi' non torna al prossimo accesso.
+   */
+  const chiudiAvvisoDirect = (nonMostrare) => {
+    if (nonMostrare) {
+      try {
+        window.localStorage.setItem(
+          "spotted-avviso-direct",
+          "1"
+        );
+      } catch (errore) {
+        console.warn(
+          "Preferenza dell'avviso Direct non salvata:",
+          errore
+        );
+      }
+    }
+
+    setMostraAvvisoDirect(false);
   };
 
   /*
@@ -679,6 +757,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
    * si fa su Instagram. La striscia delle schede scorre da sola, quindi
    * il gesto li' non chiude la pagina.
    */
+  /* Lo swipe verso destra apre il Direct: vedi chiudiSwipePagina. */
   /*
    * Cerca la fila che scorre in orizzontale sotto il dito: schede della
    * dashboard, tabella utenti, barra delle schede admin. Se il gesto
@@ -5264,6 +5343,48 @@ useEffect(() => {
 }, [user, passoNotifiche]);
 
 /*
+ * Il suggerimento dello swipe verso sinistra: si vede a ogni accesso
+ * finché l'utente non tocca “Non mostrare più”.
+ */
+useEffect(() => {
+  if (!user || onboardingInCorso || schermataDirect) {
+    return undefined;
+  }
+
+  let nascosto = false;
+
+  try {
+    nascosto =
+      window.localStorage.getItem(
+        "spotted-avviso-direct"
+      ) === "1";
+  } catch (errore) {
+    nascosto = false;
+  }
+
+  if (nascosto) return undefined;
+
+  const timer = setTimeout(
+    () => setMostraAvvisoDirect(true),
+    1500
+  );
+
+  return () => clearTimeout(timer);
+}, [
+  user,
+  savedNickname,
+  onboardingInCorso,
+  schermataDirect
+]);
+
+/* Chiudendo il Direct si chiude anche il pop up della chat. */
+useEffect(() => {
+  if (!schermataDirect) {
+    setChatTemporaneaAperta(false);
+  }
+}, [schermataDirect]);
+
+/*
  * Con l'app aperta il browser non visualizza la notifica da solo
  * (su Android non compare proprio nulla): la mostriamo qui, con lo
  * stesso tag dell'evento, cosi' non si sovrappone a quella in background.
@@ -5340,9 +5461,6 @@ if (!avvioConcluso || !manutenzionePronta) {
  * preferenze di notifica si mostra solo il passaggio di onboarding,
  * senza gruppi ne' feed degli spotted.
  */
-const onboardingInCorso =
-  Boolean(user) && (!savedNickname || passoNotifiche);
-
 const supportoPushOnboarding = infoSupportoPush();
 
 /*
@@ -5390,8 +5508,8 @@ return (
         ? " is-manutenzione-accesso"
         : ""
     }`}
-    onTouchStart={isAdmin ? avviaSwipeAdmin : undefined}
-    onTouchEnd={isAdmin ? chiudiSwipeAdmin : undefined}
+    onTouchStart={avviaSwipePagina}
+    onTouchEnd={chiudiSwipePagina}
   >
 
     {user && (
@@ -5973,7 +6091,7 @@ return (
   </div>
 )}
 
-{onboardingInCorso ? null : (
+{onboardingInCorso || schermataDirect ? null : (
 <>
 
 <div className="section-card spotted-composer">
@@ -6162,8 +6280,6 @@ return (
   pubblicaRisposta={pubblicaRispostaDomanda}
   comprimiImmagine={comprimiImmagine}
 />
-
-<RiverChat user={user} isAdmin={isAdmin} />
 
 {user && mostraPropostaGruppo && (
 <div
@@ -6901,278 +7017,6 @@ return (
   </div>
 )}
 
-{user && !onboardingInCorso && (
-  <details className="admin-dashboard">
-
-<summary className="admin-dashboard-head">
-  <span className="admin-dashboard-titolo">
-    📚 Gruppi ({gruppi.length})
-  </span>
-
-  <span className="card-testa-apri admin-dashboard-apri">
-    <span className="admin-dashboard-apri-chiuso">
-      Tocca per aprire ▾
-    </span>
-    <span className="admin-dashboard-apri-aperto">
-      Tocca il titolo per chiudere ▴
-    </span>
-  </span>
-</summary>
-
-{isAdmin && (
-
-  <div className="section-card">
-
-<h2>➕ Nuovo gruppo</h2>
-    <input
-      type="text"
-      placeholder="Nome gruppo"
-      value={nomeGruppo}
-      onChange={(e) =>
-        setNomeGruppo(e.target.value)
-      }
-    />
-
-    <textarea
-      placeholder="Descrizione"
-      value={descrizioneGruppo}
-      onChange={(e) =>
-        setDescrizioneGruppo(
-          e.target.value
-        )
-      }
-    />
-
-      <label
-      style={{
-        display: "block",
-        marginTop: "10px",
-        color: "#ccc",
-        fontSize: "14px"
-      }}
-    >
-      📷 Foto del gruppo
-    </label>
-
-    <input
-      key={fotoGruppo ? "con-foto" : "senza-foto"}
-      type="file"
-      accept="image/*"
-      onChange={(e) =>
-        selezionaFoto(e, setFotoGruppo)
-      }
-    />
-
-    {fotoGruppo && (
-      <div>
-        <img
-          src={fotoGruppo}
-          alt="Anteprima"
-          className="group-photo-preview"
-        />
-        <button
-          onClick={() => setFotoGruppo("")}
-        >
-          Rimuovi foto
-        </button>
-      </div>
-    )}
-
-    <input
-      type="text"
-      placeholder="Link separati da virgola"
-      value={linkGruppo}
-      onChange={(e) =>
-        setLinkGruppo(
-          e.target.value
-        )
-      }
-    />
-
-
-
-
-
-
-
-    <button
-      onClick={aggiungiGruppo}
-    >
-      ➕ Aggiungi gruppo
-    </button>
-
-  </div>
-
-)}
-
-{gruppi.map((gruppo) => (
-  <div key={gruppo.id} className="group-card">
-
-    {gruppo.photo && (
-      <img
-        className="group-photo"
-        src={gruppo.photo}
-        alt={gruppo.name}
-      />
-    )}
-
-    <div className="group-info">
-
-      <h3 className="group-title">
-        {gruppo.name}
-      </h3>
-
-      {gruppo.description && (
-        <p className="group-description">
-          {gruppo.description}
-        </p>
-      )}
-
-      <div className="group-links">
-        {gruppo.links
-          ?.filter((link) => link)
-          .map((link, index) => (
-            <a
-              key={index}
-              href={link}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group-link-btn"
-            >
-              🔗 Apri gruppo
-            </a>
-          ))}
-      </div>
-
-      {isAdmin && (
-        <div className="group-admin-actions">
-
-          <button
-            onClick={() => {
-              setGruppoInModifica(gruppo.id);
-              setNomeGruppoEdit(gruppo.name || "");
-              setDescrizioneGruppoEdit(
-                gruppo.description || ""
-              );
-              setFotoGruppoEdit(gruppo.photo || "");
-              setLinkGruppoEdit(
-                gruppo.links?.join(", ") || ""
-              );
-            }}
-          >
-            ✏️ Modifica
-          </button>
-
-          <button
-            onClick={() =>
-              eliminaGruppo(gruppo.id)
-            }
-          >
-            🗑 Elimina
-          </button>
-
-        </div>
-      )}
-
-    </div>
-  </div>
-))}
-
-{isAdmin && gruppoInModifica && (
-
-  <div className="section-card">
-
-    <h3>✏️ Modifica gruppo</h3>
-
-    <input
-      type="text"
-      value={nomeGruppoEdit}
-      onChange={(e) =>
-        setNomeGruppoEdit(
-          e.target.value
-        )
-      }
-      placeholder="Nome gruppo"
-    />
-
-    <textarea
-      value={descrizioneGruppoEdit}
-      onChange={(e) =>
-        setDescrizioneGruppoEdit(
-          e.target.value
-        )
-      }
-      placeholder="Descrizione"
-    />
-
-      <label
-      style={{
-        display: "block",
-        marginTop: "10px",
-        color: "#ccc",
-        fontSize: "14px"
-      }}
-    >
-      📷 Foto del gruppo
-    </label>
-
-    <input
-      key={fotoGruppoEdit ? "con-foto" : "senza-foto"}
-      type="file"
-      accept="image/*"
-      onChange={(e) =>
-        selezionaFoto(e, setFotoGruppoEdit)
-      }
-    />
-
-    {fotoGruppoEdit && (
-      <div>
-        <img
-          src={fotoGruppoEdit}
-          alt="Anteprima"
-          className="group-photo-preview"
-        />
-        <button
-          onClick={() => setFotoGruppoEdit("")}
-        >
-          Rimuovi foto
-        </button>
-      </div>
-    )}
-
-    <input
-      type="text"
-      value={linkGruppoEdit}
-      onChange={(e) =>
-        setLinkGruppoEdit(
-          e.target.value
-        )
-      }
-      placeholder="Link separati da virgola"
-    />
-
-    <button
-      onClick={salvaModificaGruppo}
-    >
-      💾 Salva modifiche
-    </button>
-
-    <button
-      onClick={() =>
-        setGruppoInModifica(null)
-      }
-      style={{
-        marginLeft: "10px"
-      }}
-    >
-      ❌ Annulla
-    </button>
-
-  </div>
-
-)}
-  </details>
-)}
 
 {!onboardingInCorso && (
 <>
@@ -7608,6 +7452,417 @@ setRicercaSpotted(e.target.value)
   )}
 
 </>
+)}
+
+{/*
+  Direct: la pagina delle chat. Sta sopra al feed e si apre con uno
+  swipe verso sinistra. Il Fiume e' la prima card, poi le chat dei
+  gruppi e la card dei gruppi.
+*/}
+{!onboardingInCorso && schermataDirect && (
+  <div className="direct-pagina">
+
+    <div className="direct-testa">
+
+      <button
+        type="button"
+        className="direct-indietro"
+        aria-label="Torna al feed"
+        onClick={() => setSchermataDirect(false)}
+      >
+        ←
+      </button>
+
+      <div className="direct-testa-testi">
+        <h1>Direct</h1>
+        <p>Chat dei gruppi e chat temporanea</p>
+      </div>
+
+      <button
+        type="button"
+        className="direct-chiudi"
+        aria-label="Chiudi il Direct"
+        onClick={() => setSchermataDirect(false)}
+      >
+        ×
+      </button>
+
+    </div>
+
+    <ChatTemporaneaFinestra
+      onApri={() => setChatTemporaneaAperta(true)}
+    />
+
+    {user ? (
+      <DirectChats
+        user={user}
+        nickname={savedNickname}
+        isAdmin={isAdmin}
+        posts={posts}
+        likes={likes}
+        onMettiLike={toggleLike}
+      />
+    ) : (
+      <section className="direct-chat-lista">
+        <div className="direct-chat-testa">
+          <h2>💬 Chat dei gruppi</h2>
+        </div>
+
+        <p className="direct-vuoto">
+          Accedi per vedere le chat dei gruppi.
+        </p>
+      </section>
+    )}
+
+    {user && !onboardingInCorso && (
+  <details className="admin-dashboard">
+
+<summary className="admin-dashboard-head">
+  <span className="admin-dashboard-titolo">
+    📚 Gruppi ({gruppi.length})
+  </span>
+
+  <span className="card-testa-apri admin-dashboard-apri">
+    <span className="admin-dashboard-apri-chiuso">
+      Tocca per aprire ▾
+    </span>
+    <span className="admin-dashboard-apri-aperto">
+      Tocca il titolo per chiudere ▴
+    </span>
+  </span>
+</summary>
+
+{isAdmin && (
+
+  <div className="section-card">
+
+<h2>➕ Nuovo gruppo</h2>
+    <input
+      type="text"
+      placeholder="Nome gruppo"
+      value={nomeGruppo}
+      onChange={(e) =>
+        setNomeGruppo(e.target.value)
+      }
+    />
+
+    <textarea
+      placeholder="Descrizione"
+      value={descrizioneGruppo}
+      onChange={(e) =>
+        setDescrizioneGruppo(
+          e.target.value
+        )
+      }
+    />
+
+      <label
+      style={{
+        display: "block",
+        marginTop: "10px",
+        color: "#ccc",
+        fontSize: "14px"
+      }}
+    >
+      📷 Foto del gruppo
+    </label>
+
+    <input
+      key={fotoGruppo ? "con-foto" : "senza-foto"}
+      type="file"
+      accept="image/*"
+      onChange={(e) =>
+        selezionaFoto(e, setFotoGruppo)
+      }
+    />
+
+    {fotoGruppo && (
+      <div>
+        <img
+          src={fotoGruppo}
+          alt="Anteprima"
+          className="group-photo-preview"
+        />
+        <button
+          onClick={() => setFotoGruppo("")}
+        >
+          Rimuovi foto
+        </button>
+      </div>
+    )}
+
+    <input
+      type="text"
+      placeholder="Link separati da virgola"
+      value={linkGruppo}
+      onChange={(e) =>
+        setLinkGruppo(
+          e.target.value
+        )
+      }
+    />
+
+
+
+
+
+
+
+    <button
+      onClick={aggiungiGruppo}
+    >
+      ➕ Aggiungi gruppo
+    </button>
+
+  </div>
+
+)}
+
+{gruppi.map((gruppo) => (
+  <div key={gruppo.id} className="group-card">
+
+    {gruppo.photo && (
+      <img
+        className="group-photo"
+        src={gruppo.photo}
+        alt={gruppo.name}
+      />
+    )}
+
+    <div className="group-info">
+
+      <h3 className="group-title">
+        {gruppo.name}
+      </h3>
+
+      {gruppo.description && (
+        <p className="group-description">
+          {gruppo.description}
+        </p>
+      )}
+
+      <div className="group-links">
+        {gruppo.links
+          ?.filter((link) => link)
+          .map((link, index) => (
+            <a
+              key={index}
+              href={link}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group-link-btn"
+            >
+              🔗 Apri gruppo
+            </a>
+          ))}
+      </div>
+
+      {isAdmin && (
+        <div className="group-admin-actions">
+
+          <button
+            onClick={() => {
+              setGruppoInModifica(gruppo.id);
+              setNomeGruppoEdit(gruppo.name || "");
+              setDescrizioneGruppoEdit(
+                gruppo.description || ""
+              );
+              setFotoGruppoEdit(gruppo.photo || "");
+              setLinkGruppoEdit(
+                gruppo.links?.join(", ") || ""
+              );
+            }}
+          >
+            ✏️ Modifica
+          </button>
+
+          <button
+            onClick={() =>
+              eliminaGruppo(gruppo.id)
+            }
+          >
+            🗑 Elimina
+          </button>
+
+        </div>
+      )}
+
+    </div>
+  </div>
+))}
+
+{isAdmin && gruppoInModifica && (
+
+  <div className="section-card">
+
+    <h3>✏️ Modifica gruppo</h3>
+
+    <input
+      type="text"
+      value={nomeGruppoEdit}
+      onChange={(e) =>
+        setNomeGruppoEdit(
+          e.target.value
+        )
+      }
+      placeholder="Nome gruppo"
+    />
+
+    <textarea
+      value={descrizioneGruppoEdit}
+      onChange={(e) =>
+        setDescrizioneGruppoEdit(
+          e.target.value
+        )
+      }
+      placeholder="Descrizione"
+    />
+
+      <label
+      style={{
+        display: "block",
+        marginTop: "10px",
+        color: "#ccc",
+        fontSize: "14px"
+      }}
+    >
+      📷 Foto del gruppo
+    </label>
+
+    <input
+      key={fotoGruppoEdit ? "con-foto" : "senza-foto"}
+      type="file"
+      accept="image/*"
+      onChange={(e) =>
+        selezionaFoto(e, setFotoGruppoEdit)
+      }
+    />
+
+    {fotoGruppoEdit && (
+      <div>
+        <img
+          src={fotoGruppoEdit}
+          alt="Anteprima"
+          className="group-photo-preview"
+        />
+        <button
+          onClick={() => setFotoGruppoEdit("")}
+        >
+          Rimuovi foto
+        </button>
+      </div>
+    )}
+
+    <input
+      type="text"
+      value={linkGruppoEdit}
+      onChange={(e) =>
+        setLinkGruppoEdit(
+          e.target.value
+        )
+      }
+      placeholder="Link separati da virgola"
+    />
+
+    <button
+      onClick={salvaModificaGruppo}
+    >
+      💾 Salva modifiche
+    </button>
+
+    <button
+      onClick={() =>
+        setGruppoInModifica(null)
+      }
+      style={{
+        marginLeft: "10px"
+      }}
+    >
+      ❌ Annulla
+    </button>
+
+  </div>
+
+)}
+  </details>
+)}
+
+  </div>
+)}
+
+{/* La chat temporanea completa, a tutto schermo sopra il Direct. */}
+{chatTemporaneaAperta && schermataDirect && (
+  <div
+    className="pannello-sfondo chat-temporanea-sfondo"
+    role="presentation"
+    onClick={() => setChatTemporaneaAperta(false)}
+  >
+    <div
+      className="chat-temporanea-popup"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Chat temporanea"
+      onClick={(evento) => evento.stopPropagation()}
+    >
+      <div className="chat-temporanea-popup-testa">
+        <span>🛰️ Chat temporanea</span>
+
+        <button
+          type="button"
+          className="pannello-chiudi"
+          aria-label="Chiudi la chat temporanea"
+          onClick={() => setChatTemporaneaAperta(false)}
+        >
+          ×
+        </button>
+      </div>
+
+      <div className="chat-temporanea-popup-corpo">
+        <RiverChat
+          user={user}
+          isAdmin={isAdmin}
+          espansa
+        />
+      </div>
+    </div>
+  </div>
+)}
+
+{mostraAvvisoDirect && !schermataDirect && (
+  <div
+    className="direct-avviso"
+    role="dialog"
+    aria-label="Swipe per aprire le chat"
+  >
+    <button
+      type="button"
+      className="direct-avviso-chiudi"
+      aria-label="Chiudi l'avviso"
+      onClick={() => chiudiAvvisoDirect(false)}
+    >
+      ×
+    </button>
+
+    <span
+      className="direct-avviso-freccia"
+      aria-hidden="true"
+    >
+      ⟶
+    </span>
+
+    <div className="direct-avviso-testi">
+      <strong>Swipe a destra per le chat</strong>
+      <p>Il Direct raccoglie le chat dei gruppi e la chat temporanea.</p>
+    </div>
+
+    <button
+      type="button"
+      className="direct-avviso-non-piu"
+      onClick={() => chiudiAvvisoDirect(true)}
+    >
+      Non mostrare più
+    </button>
+  </div>
 )}
 
     </div>
