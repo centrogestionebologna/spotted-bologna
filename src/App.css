@@ -9291,7 +9291,7 @@ details summary {
   }
 
   50% {
-    transform: translateX(8px);
+    transform: translateX(-8px);
     opacity: 1;
   }
 }

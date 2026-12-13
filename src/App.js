@@ -705,28 +705,28 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     if (Math.abs(dx) <= dy) return;
 
-    /* Verso sinistra: dal Direct si torna al feed. */
+    /* Verso sinistra: dal feed si apre il Direct. */
     if (dx < 0) {
-      if (schermataDirect) {
-        setSchermataDirect(false);
+      if (schermataDirect || adminHubAperto) return;
+
+      if (!onboardingInCorso) {
+        setSchermataDirect(true);
       }
 
       return;
     }
 
-    if (schermataDirect || adminHubAperto) return;
-
-    /*
-     * Per gli admin il gesto dal bordo sinistro resta quello della
-     * pagina admin; da ogni altro punto lo swipe apre il Direct.
-     */
-    if (isAdmin && partenza.x <= 32) {
-      apriAdminHub("community");
+    /* Verso destra: dal Direct si torna al feed. */
+    if (schermataDirect) {
+      setSchermataDirect(false);
       return;
     }
 
-    if (!onboardingInCorso) {
-      setSchermataDirect(true);
+    if (adminHubAperto) return;
+
+    /* Nel feed la dashboard community si apre solo per gli admin. */
+    if (isAdmin) {
+      apriAdminHub("community");
     }
   };
 
@@ -7847,11 +7847,11 @@ setRicercaSpotted(e.target.value)
       className="direct-avviso-freccia"
       aria-hidden="true"
     >
-      ⟶
+      ⟵
     </span>
 
     <div className="direct-avviso-testi">
-      <strong>Swipe a destra per le chat</strong>
+      <strong>Swipe a sinistra per le chat</strong>
       <p>Il Direct raccoglie le chat dei gruppi e la chat temporanea.</p>
     </div>
 
