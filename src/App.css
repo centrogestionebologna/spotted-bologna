@@ -2174,6 +2174,23 @@ details summary {
   font-size: 13px;
 }
 
+.pannello-corpo .push-inapp-notice {
+  margin: 10px 0;
+  padding: 12px 14px;
+
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  border-radius: 12px;
+  background: rgba(250, 204, 21, 0.08);
+}
+
+.pannello-corpo .push-inapp-notice p {
+  margin: 0 0 6px;
+}
+
+.pannello-corpo .push-inapp-notice strong {
+  color: #facc15;
+}
+
 .pannello-corpo .newsletter-option {
   margin: 6px 0;
 }

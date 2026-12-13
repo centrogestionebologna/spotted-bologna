@@ -438,7 +438,8 @@ function ModaleUtente({
   altriDatiUtente
 }) {
   const uid = chiaveUtente(utente);
-  const push = dispositiviPush[uid];
+  const push =
+    dispositiviPush[uid] ?? utente.pushDevices;
   const extra = altriDatiUtente(utente) || [];
 
   useEffect(() => {
@@ -553,7 +554,12 @@ function ModaleUtente({
 
             <div className="community-detail-row">
               <span>Push abilitate sul profilo</span>
-              <strong>{descriviSiNo(utente.pushEnabled)}</strong>
+              <strong>
+                {descriviSiNo(
+                  utente.pushEnabled === true ||
+                    Number(utente.pushDevices) > 0
+                )}
+              </strong>
             </div>
 
             <div className="community-detail-row">
@@ -1611,7 +1617,9 @@ function CommunityDashboard({
                     {utentiPagina.map((utente) => {
                       const uid = chiaveUtente(utente);
                       const attivita = attivitaDi(utente);
-                      const push = dispositiviPush[uid];
+                      const push =
+                        dispositiviPush[uid] ??
+                        utente.pushDevices;
                       const newsletter =
                         opzioneNewsletter(utente.newsletter);
 

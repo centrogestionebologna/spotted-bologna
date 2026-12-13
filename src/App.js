@@ -4029,6 +4029,7 @@ const salvaPreferenzeNotifiche = async (cambiamenti) => {
       doc(db, "users", user.uid),
       {
         ...cambiamenti,
+        notificheImpostate: true,
 
         ...(isAdmin && {
           adminNotificationsConfigured: true

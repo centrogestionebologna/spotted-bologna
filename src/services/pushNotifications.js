@@ -1,7 +1,10 @@
 import { getToken, deleteToken, onMessage } from "firebase/messaging";
 import {
+  collection,
   deleteDoc,
   doc,
+  getDoc,
+  getDocs,
   serverTimestamp,
   setDoc
 } from "firebase/firestore";
@@ -38,6 +41,62 @@ export const infoSupportoPush = () => {
     window.navigator.standalone === true;
 
   return { iOS, standalone };
+};
+
+/**
+ * Rileva i browser aperti dentro un'altra app (Instagram, Facebook,
+ * TikTok). Li' le notifiche push non funzionano: il sito va aperto
+ * nel browser vero del telefono.
+ */
+export const rilevaBrowserInApp = () => {
+  const ua = navigator.userAgent || "";
+
+  const nome =
+    /Instagram/i.test(ua)
+      ? "Instagram"
+      : /FBAN|FBAV|FB_IAB|FBIOS/i.test(ua)
+      ? "Facebook"
+      : /musical_ly|BytedanceWebview|TikTok/i.test(ua)
+      ? "TikTok"
+      : /Snapchat/i.test(ua)
+      ? "Snapchat"
+      : /LinkedInApp/i.test(ua)
+      ? "LinkedIn"
+      : /Line\//i.test(ua)
+      ? "LINE"
+      : /; wv\)/i.test(ua)
+      ? "un'altra app"
+      : "";
+
+  return {
+    inApp: Boolean(nome),
+    nome,
+    android: /Android/i.test(ua),
+    iOS: /iPhone|iPad|iPod/i.test(ua)
+  };
+};
+
+/**
+ * Prova ad aprire la pagina nel browser esterno del telefono.
+ * Funziona su Android; su iPhone il browser non si puo' aprire da
+ * codice, quindi resta l'istruzione nel pannello.
+ */
+export const apriNelBrowserEsterno = () => {
+  const href = window.location.href;
+  const { android } = rilevaBrowserInApp();
+
+  if (!android) return false;
+
+  const senzaSchema = href.replace(/^https?:\/\//, "");
+
+  window.location.href =
+    `intent://${senzaSchema}#Intent;scheme=https;` +
+    `package=com.android.chrome;` +
+    `S.browser_fallback_url=${encodeURIComponent(
+      href
+    )};end`;
+
+  return true;
 };
 
 /**
@@ -138,12 +197,48 @@ export const registraServiceWorkerPush = async () => {
 };
 
 /**
- * Attiva le notifiche push per l'utente autenticato.
+ * Riallinea sul profilo il numero di dispositivi con le push attive.
+ * Senza questo passaggio la dashboard mostrava “Push abilitate: no”
+ * anche a chi le aveva attivate: i token stanno solo nella
+ * sottocollezione pushTokens.
  */
+const sincronizzaProfiloPush = async (utente) => {
+  try {
+    const snapshot = await getDocs(
+      collection(db, "users", utente.uid, "pushTokens")
+    );
+
+    const attivi = snapshot.docs.filter(
+      (documento) =>
+        documento.data().enabled !== false
+    ).length;
+
+    await setDoc(
+      doc(db, "users", utente.uid),
+      {
+        pushEnabled: attivi > 0,
+        pushDevices: attivi,
+        ...(attivi > 0 && { notificheImpostate: true }),
+        pushUpdatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+  } catch (errore) {
+    console.warn(
+      "Stato push non salvato sul profilo:",
+      errore
+    );
+  }
+};
+
 /**
  * Salva (o aggiorna) il token del dispositivo sul profilo dell'utente.
  */
-const salvaTokenPush = async (utente, token) => {
+const salvaTokenPush = async (
+  utente,
+  token,
+  forza = false
+) => {
   const tokenId = await generaIdToken(token);
 
   const tokenRef = doc(
@@ -154,21 +249,64 @@ const salvaTokenPush = async (utente, token) => {
     tokenId
   );
 
-  await setDoc(
-    tokenRef,
-    {
-      token,
-      enabled: true,
-      userId: utente.uid,
-      browser: navigator.userAgent,
-      platform: navigator.platform || null,
-      permission: Notification.permission,
-      updatedAt: serverTimestamp()
-    },
-    {
-      merge: true
+  const esistente = await getDoc(tokenRef);
+  const dati = esistente.data() || {};
+
+  const giaSalvato =
+    esistente.exists() &&
+    dati.token === token &&
+    dati.enabled !== false;
+
+  /*
+   * Il riallineamento parte a ogni ritorno sull'app: senza questo
+   * controllo ogni focus avrebbe riscritto token e profilo. Il profilo
+   * si riallinea comunque una volta al giorno, per correggere i dati
+   * vecchi dopo un aggiornamento.
+   */
+  const chiaveGiorno = `push-profilo-sync:${
+    utente.uid
+  }`;
+
+  const oggi = new Date()
+    .toISOString()
+    .slice(0, 10);
+
+  let sincronizzatoOggi = false;
+
+  try {
+    sincronizzatoOggi =
+      window.localStorage.getItem(chiaveGiorno) === oggi;
+  } catch (errore) {
+    sincronizzatoOggi = false;
+  }
+
+  if (!giaSalvato) {
+    await setDoc(
+      tokenRef,
+      {
+        token,
+        enabled: true,
+        userId: utente.uid,
+        browser: navigator.userAgent,
+        platform: navigator.platform || null,
+        permission: Notification.permission,
+        updatedAt: serverTimestamp()
+      },
+      {
+        merge: true
+      }
+    );
+  }
+
+  if (forza || !giaSalvato || !sincronizzatoOggi) {
+    await sincronizzaProfiloPush(utente);
+
+    try {
+      window.localStorage.setItem(chiaveGiorno, oggi);
+    } catch (errore) {
+      /* Senza memoria locale si riallinea piu' spesso. */
     }
-  );
+  }
 
   return tokenId;
 };
@@ -302,6 +440,14 @@ export const attivaNotifichePush = async () => {
     );
   }
 
+  const browserInApp = rilevaBrowserInApp();
+
+  if (browserInApp.inApp) {
+    throw new Error(
+      `Le notifiche non funzionano nel browser di ${browserInApp.nome}. Apri Spotted Bologna in Chrome o Safari e riprova.`
+    );
+  }
+
   const supporto = infoSupportoPush();
 
   if (supporto.iOS && !supporto.standalone) {
@@ -354,7 +500,8 @@ export const attivaNotifichePush = async () => {
 
   const tokenId = await salvaTokenPush(
     utente,
-    token
+    token,
+    true
   );
 
   return {
@@ -404,6 +551,8 @@ export const disattivaNotifichePush = async () => {
   );
 
   await deleteToken(messaging);
+
+  await sincronizzaProfiloPush(utente);
 
   return {
     success: true

@@ -3,7 +3,9 @@ import { useState } from "react";
 import {
   attivaNotifichePush,
   verificaNotifichePush,
-  infoSupportoPush
+  infoSupportoPush,
+  rilevaBrowserInApp,
+  apriNelBrowserEsterno
 } from "../services/pushNotifications";
 import { scegliTemaSpotted } from "../utils/temaSpotted";
 
@@ -111,6 +113,7 @@ function NotificationSettings({
     notifications.length - notificheVisibili.length;
 
   const supportoPush = infoSupportoPush();
+  const browserInApp = rilevaBrowserInApp();
 
   const notificheGiaAttive =
     typeof Notification !== "undefined" &&
@@ -180,25 +183,59 @@ function NotificationSettings({
           quando il sito non è aperto.
         </p>
 
-        <button
-          type="button"
-          onClick={gestisciAttivazionePush}
-          disabled={attivazionePush}
-        >
-          {attivazionePush
-            ? "Attivazione..."
-            : "Attiva notifiche push"}
-        </button>
+        {browserInApp.inApp ? (
+          <div className="push-inapp-notice">
+            <p>
+              <strong>
+                Stai usando il browser di{" "}
+                {browserInApp.nome}.
+              </strong>{" "}
+              Qui le notifiche push non funzionano.
+            </p>
 
-        <button
-          type="button"
-          onClick={gestisciVerificaPush}
-          disabled={verificaPush || attivazionePush}
-        >
-          {verificaPush
-            ? "Invio della prova..."
-            : "📨 Invia notifica di prova"}
-        </button>
+            {browserInApp.android ? (
+              <button
+                type="button"
+                onClick={() => apriNelBrowserEsterno()}
+              >
+                🌐 Apri nel browser
+              </button>
+            ) : (
+              <p className="push-notifications-message">
+                Tocca ⋯ in alto a destra, scegli “Apri nel
+                browser” e attiva le notifiche da li'.
+              </p>
+            )}
+
+            <p className="push-notifications-message">
+              Se il pulsante non funziona, copia questo
+              indirizzo e incollalo in Chrome o Safari:{" "}
+              {window.location.host}
+            </p>
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={gestisciAttivazionePush}
+              disabled={attivazionePush}
+            >
+              {attivazionePush
+                ? "Attivazione..."
+                : "Attiva notifiche push"}
+            </button>
+
+            <button
+              type="button"
+              onClick={gestisciVerificaPush}
+              disabled={verificaPush || attivazionePush}
+            >
+              {verificaPush
+                ? "Invio della prova..."
+                : "📨 Invia notifica di prova"}
+            </button>
+          </>
+        )}
 
         {supportoPush.iOS && !supportoPush.standalone && (
           <p className="push-notifications-message">
