@@ -68,7 +68,9 @@ import {
   mostraNotificaInPrimoPiano,
   sincronizzaTokenPush,
   verificaNotifichePush,
-  infoSupportoPush
+  infoSupportoPush,
+  rilevaBrowserInApp,
+  apriNelBrowserEsterno
 } from "./services/pushNotifications";
 
 import { avviaTracciamentoUtilizzo } from "./services/usageTracker";
@@ -121,6 +123,9 @@ const CAMPI_UTENTE_MOSTRATI = [
   "adminNotificationsConfigured",
   "notificheImpostate",
   "pushEnabled",
+  "pushDevices",
+  "pushInAttesa",
+  "pushUpdatedAt",
   "createdAt",
   "banned"
 ];
@@ -1754,6 +1759,19 @@ if (
 
 const datiUtente = userSnap.data();
 
+/*
+ * Chi ha scelto le notifiche dal browser di Instagram non ha potuto
+ * attivare le push. Riaprendo il sito nel browser vero il passo
+ * ricompare, con il pulsante che funziona.
+ */
+if (
+  datiUtente.pushInAttesa === true &&
+  datiUtente.pushEnabled !== true &&
+  !rilevaBrowserInApp().inApp
+) {
+  setPassoNotifiche(true);
+}
+
 if (datiUtente.nickname) {
   setSavedNickname(
     datiUtente.nickname
@@ -1939,7 +1957,15 @@ const confermaOnboardingNotifiche = async () => {
           doc(db, "users", user.uid),
           {
             newsletter,
-            notificheImpostate: true
+            notificheImpostate: true,
+
+            /*
+             * Dal browser di Instagram le push non partono: il passo
+             * resta in attesa, cosi' riappare quando il sito si apre
+             * in Chrome o Safari.
+             */
+            pushInAttesa:
+              rilevaBrowserInApp().inApp
           },
           { merge: true }
         );
@@ -5216,6 +5242,28 @@ useEffect(() => {
 }, [user]);
 
 /*
+ * Il browser di Instagram non puo' attivare le push: appena compare
+ * il passo delle notifiche si segna sul profilo che l'attivazione
+ * resta da fare. Al primo avvio nel browser vero il passo ricompare.
+ */
+useEffect(() => {
+  if (!user || !passoNotifiche) return;
+
+  if (!rilevaBrowserInApp().inApp) return;
+
+  setDoc(
+    doc(db, "users", user.uid),
+    { pushInAttesa: true },
+    { merge: true }
+  ).catch((errore) => {
+    console.warn(
+      "Stato push in attesa non salvato:",
+      errore
+    );
+  });
+}, [user, passoNotifiche]);
+
+/*
  * Con l'app aperta il browser non visualizza la notifica da solo
  * (su Android non compare proprio nulla): la mostriamo qui, con lo
  * stesso tag dell'evento, cosi' non si sovrappone a quella in background.
@@ -5296,6 +5344,13 @@ const onboardingInCorso =
   Boolean(user) && (!savedNickname || passoNotifiche);
 
 const supportoPushOnboarding = infoSupportoPush();
+
+/*
+ * Dall'Instagram del profilo il link si apre nel suo browser: qui le
+ * push non possono partire. L'avviso si vede subito, prima di
+ * “Continua”, cosi' l'utente puo' passare al browser vero.
+ */
+const browserInAppOnboarding = rilevaBrowserInApp();
 
 const analisiPubblicitaSpotted =
   analizzaPubblicita(spottedText);
@@ -5853,6 +5908,38 @@ return (
       “Mai”.
     </p>
 
+    {browserInAppOnboarding.inApp && (
+      <div className="push-inapp-notice">
+        <p>
+          <strong>
+            Stai usando il browser di{" "}
+            {browserInAppOnboarding.nome}.
+          </strong>{" "}
+          Qui le notifiche push non funzionano.
+        </p>
+
+        {browserInAppOnboarding.android ? (
+          <button
+            type="button"
+            onClick={() => apriNelBrowserEsterno()}
+          >
+            🌐 Apri nel browser
+          </button>
+        ) : (
+          <p className="push-notifications-message">
+            Tocca ⋯ in alto a destra, scegli “Apri nel
+            browser” e attiva le notifiche da li'.
+          </p>
+        )}
+
+        <p className="push-notifications-message">
+          Dopo l'apertura nel browser scegli di nuovo il
+          riepilogo e premi Continua: la notifica di prova
+          arriva subito.
+        </p>
+      </div>
+    )}
+
     {supportoPushOnboarding.iOS &&
       !supportoPushOnboarding.standalone && (
         <p className="push-notifications-message">
@@ -5876,7 +5963,8 @@ return (
       >
         {salvataggioNotifiche
           ? "Attivazione notifiche..."
-          : pushOnboardingFallita
+          : pushOnboardingFallita ||
+            browserInAppOnboarding.inApp
           ? "Continua senza notifiche push"
           : "Continua"}
       </button>

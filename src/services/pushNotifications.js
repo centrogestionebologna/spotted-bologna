@@ -218,7 +218,10 @@ const sincronizzaProfiloPush = async (utente) => {
       {
         pushEnabled: attivi > 0,
         pushDevices: attivi,
-        ...(attivi > 0 && { notificheImpostate: true }),
+        ...(attivi > 0 && {
+          notificheImpostate: true,
+          pushInAttesa: false
+        }),
         pushUpdatedAt: serverTimestamp()
       },
       { merge: true }

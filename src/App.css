@@ -2174,7 +2174,7 @@ details summary {
   font-size: 13px;
 }
 
-.pannello-corpo .push-inapp-notice {
+.push-inapp-notice {
   margin: 10px 0;
   padding: 12px 14px;
 
@@ -2183,12 +2183,20 @@ details summary {
   background: rgba(250, 204, 21, 0.08);
 }
 
-.pannello-corpo .push-inapp-notice p {
+.push-inapp-notice p {
   margin: 0 0 6px;
+
+  color: #e8e8e8;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-.pannello-corpo .push-inapp-notice strong {
+.push-inapp-notice strong {
   color: #facc15;
+}
+
+.push-inapp-notice button {
+  margin: 6px 0 8px;
 }
 
 .pannello-corpo .newsletter-option {
