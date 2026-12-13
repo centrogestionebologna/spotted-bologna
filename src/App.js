@@ -705,11 +705,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     if (Math.abs(dx) <= dy) return;
 
-    /* Verso sinistra: dal feed si apre il Direct. */
+    /* Verso sinistra: dal feed si apre il Direct, solo con l'accesso. */
     if (dx < 0) {
       if (schermataDirect || adminHubAperto) return;
 
-      if (!onboardingInCorso) {
+      if (user && savedNickname && !onboardingInCorso) {
         setSchermataDirect(true);
       }
 
@@ -6281,6 +6281,14 @@ return (
   comprimiImmagine={comprimiImmagine}
 />
 
+{/*
+ * Senza account non c'e' il Direct: la chat temporanea resta qui,
+ * compressa, sotto le domande e risposte.
+ */}
+{!user && (
+  <RiverChat user={user} isAdmin={isAdmin} />
+)}
+
 {user && mostraPropostaGruppo && (
 <div
   className="pannello-sfondo"
@@ -7459,7 +7467,7 @@ setRicercaSpotted(e.target.value)
   swipe verso sinistra. Il Fiume e' la prima card, poi le chat dei
   gruppi e la card dei gruppi.
 */}
-{!onboardingInCorso && schermataDirect && (
+{user && savedNickname && !onboardingInCorso && schermataDirect && (
   <div className="direct-pagina">
 
     <div className="direct-testa">
@@ -7493,26 +7501,14 @@ setRicercaSpotted(e.target.value)
       onApri={() => setChatTemporaneaAperta(true)}
     />
 
-    {user ? (
-      <DirectChats
-        user={user}
-        nickname={savedNickname}
-        isAdmin={isAdmin}
-        posts={posts}
-        likes={likes}
-        onMettiLike={toggleLike}
-      />
-    ) : (
-      <section className="direct-chat-lista">
-        <div className="direct-chat-testa">
-          <h2>💬 Chat dei gruppi</h2>
-        </div>
-
-        <p className="direct-vuoto">
-          Accedi per vedere le chat dei gruppi.
-        </p>
-      </section>
-    )}
+    <DirectChats
+      user={user}
+      nickname={savedNickname}
+      isAdmin={isAdmin}
+      posts={posts}
+      likes={likes}
+      onMettiLike={toggleLike}
+    />
 
     {user && !onboardingInCorso && (
   <details className="admin-dashboard">
