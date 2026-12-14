@@ -47,6 +47,7 @@ function ModerazioneCard({
   const [errore, setErrore] = useState("");
   const [messaggio, setMessaggio] = useState("");
   const [verificaInCorso, setVerificaInCorso] = useState(false);
+  const [erroreVerifica, setErroreVerifica] = useState("");
   const [ultimaVerifica, setUltimaVerifica] = useState(null);
   const [ultimaVerificaOk, setUltimaVerificaOk] =
     useState(false);
@@ -157,8 +158,7 @@ function ModerazioneCard({
   };
 
   const eseguiVerifica = async () => {
-    setErrore("");
-    setMessaggio("");
+    setErroreVerifica("");
     setEsitoVerifica(null);
     setVerificaInCorso(true);
 
@@ -174,10 +174,13 @@ function ModerazioneCard({
       setUltimaVerificaMessaggio(
         risultato.messaggio || ""
       );
-    } catch (erroreVerifica) {
-      setErrore(
-        erroreVerifica.message ||
-          "Verifica non riuscita."
+    } catch (erroreChiamata) {
+      const testo = erroreChiamata.message || "";
+
+      setErroreVerifica(
+        /non trovato|404/i.test(testo)
+          ? "Il Worker online non ha ancora questo controllo: pubblica di nuovo il file del Worker e riprova."
+          : testo || "Verifica non riuscita."
       );
     } finally {
       setVerificaInCorso(false);
@@ -356,6 +359,12 @@ function ModerazioneCard({
             ? "Controllo Gemini…"
             : "🔍 Verifica funzionamento"}
         </button>
+
+        {erroreVerifica && (
+          <p className="moderazione-avviso is-errore">
+            {erroreVerifica}
+          </p>
+        )}
 
         {esitoVerifica && (
           <p
