@@ -166,6 +166,7 @@ export const salvaConfigurazioneModerazione = async ({
   attivo,
   modello,
   apiKey,
+  groqKey,
   istruzioni
 }) => {
   const idToken = await leggiTokenUtente();
@@ -184,6 +185,10 @@ export const salvaConfigurazioneModerazione = async ({
         apiKey:
           typeof apiKey === "string"
             ? apiKey.trim().slice(0, 200)
+            : "",
+        groqKey:
+          typeof groqKey === "string"
+            ? groqKey.trim().slice(0, 200)
             : "",
         istruzioni: Array.isArray(istruzioni)
           ? istruzioni.slice(0, 30)

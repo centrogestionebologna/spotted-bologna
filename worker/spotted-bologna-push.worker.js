@@ -5098,10 +5098,22 @@ async function leggiConfigurazioneModerazione({
       ""
   ).trim();
 
+  const chiaveGroq = String(
+    valoreFirestore(fields.chiaveGroq) ||
+      env.GROQ_API_KEY ||
+      ""
+  ).trim();
+
   return {
     attivo:
       valoreFirestore(fields.attivo) === true,
     chiave,
+    chiaveGroq,
+    modelloGroq:
+      String(
+        valoreFirestore(fields.modelloGroq) ||
+          MODELLO_GROQ_PREDEFINITO
+      ).trim() || MODELLO_GROQ_PREDEFINITO,
     modello:
       String(
         valoreFirestore(fields.modello) ||
@@ -5127,6 +5139,7 @@ async function salvaConfigurazioneModerazione({
   attivo,
   modello,
   chiave,
+  chiaveGroq,
   istruzioni
 }) {
   const endpoint =
@@ -5136,6 +5149,7 @@ async function salvaConfigurazioneModerazione({
     `?updateMask.fieldPaths=attivo` +
     `&updateMask.fieldPaths=modello` +
     `&updateMask.fieldPaths=chiave` +
+    `&updateMask.fieldPaths=chiaveGroq` +
     `&updateMask.fieldPaths=istruzioni` +
     `&updateMask.fieldPaths=aggiornatoIl`;
 
@@ -5155,6 +5169,9 @@ async function salvaConfigurazioneModerazione({
         },
         chiave: {
           stringValue: chiave
+        },
+        chiaveGroq: {
+          stringValue: chiaveGroq || ""
         },
         istruzioni: {
           arrayValue: {
@@ -5247,7 +5264,8 @@ async function analizzaTestoConGemini({
     );
   }
 
-  const risultatoVerdetto = await chiamaGemini({
+  const risultatoVerdetto = await chiamaModerazione({
+    env,
     configurazione,
     testo
   });
@@ -5293,6 +5311,9 @@ async function chiamaGemini({
       headers: {
         "Content-Type": "application/json"
       },
+      signal: AbortSignal.timeout(
+        TIMEOUT_PROVIDER_MS
+      ),
       body: JSON.stringify({
         systemInstruction: {
           parts: [
@@ -5336,7 +5357,37 @@ async function chiamaGemini({
     .join("")
     .trim();
 
-  const pulito = grezzo
+  return leggiVerdetto(grezzo);
+}
+
+/* ------------------------------------------------------------------ *
+ * Controllo periodico della moderazione
+ * ------------------------------------------------------------------ */
+
+const TESTO_PROVA_MODERAZIONE =
+  "Vendo il mio nuovo corso di trading: sconto del 50% solo oggi! " +
+  "Scrivimi su Instagram @mario.trading";
+
+/*
+ * Catena dei fornitori di moderazione.
+ *
+ * Il primo che risponde in tempo decide. Se Gemini è lento o ha
+ * finito le richieste gratuite, si passa a Groq, poi a Workers AI.
+ * Cosi' il controllo non resta appeso e non usa mai una carta.
+ */
+const TIMEOUT_PROVIDER_MS = 3500;
+
+const MODELLO_GROQ_PREDEFINITO =
+  "openai/gpt-oss-20b";
+
+const MODELLI_WORKERS_AI = [
+  "@cf/openai/gpt-oss-20b",
+  "@cf/meta/llama-3.1-8b-instruct"
+];
+
+/* Legge il JSON del verdetto, uguale per tutti i fornitori. */
+function leggiVerdetto(grezzo) {
+  const pulito = String(grezzo || "")
     .replace(/^```(?:json)?/i, "")
     .replace(/```$/, "")
     .trim();
@@ -5363,13 +5414,202 @@ async function chiamaGemini({
   };
 }
 
-/* ------------------------------------------------------------------ *
- * Controllo periodico della moderazione
- * ------------------------------------------------------------------ */
+/* Promessa con tempo massimo: Workers AI non accetta un signal. */
+function conTimeout(promessa, nome) {
+  let timer = null;
 
-const TESTO_PROVA_MODERAZIONE =
-  "Vendo il mio nuovo corso di trading: sconto del 50% solo oggi! " +
-  "Scrivimi su Instagram @mario.trading";
+  return Promise.race([
+    promessa,
+    new Promise((risolvi, rifiuta) => {
+      timer = setTimeout(
+        () =>
+          rifiuta(
+            new Error(
+              `${nome} non ha risposto in ${
+                TIMEOUT_PROVIDER_MS / 1000
+              } secondi.`
+            )
+          ),
+        TIMEOUT_PROVIDER_MS
+      );
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+/* Fornitore di riserva: Groq, piano gratuito senza carta. */
+async function chiamaGroq({ configurazione, testo }) {
+  if (!configurazione.chiaveGroq) {
+    throw new Error(
+      "Manca la chiave API di Groq: aggiungila dalla Dashboard Community."
+    );
+  }
+
+  const risposta = await fetch(
+    "https://api.groq.com/openai/v1/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${configurazione.chiaveGroq}`
+      },
+      signal: AbortSignal.timeout(
+        TIMEOUT_PROVIDER_MS
+      ),
+      body: JSON.stringify({
+        model: configurazione.modelloGroq,
+        temperature: 0,
+        max_tokens: 120,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: promptModerazione(
+              configurazione.istruzioni
+            )
+          },
+          { role: "user", content: testo }
+        ]
+      })
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `Groq ha risposto ${risposta.status}.`
+    );
+  }
+
+  return leggiVerdetto(
+    risultato?.choices?.[0]?.message?.content || ""
+  );
+}
+
+/*
+ * Terzo fornitore: Workers AI. Gira nello stesso Worker, senza chiavi
+ * e senza carta. Serve il collegamento "AI" del piano gratuito.
+ */
+async function chiamaWorkersAI({
+  env,
+  configurazione,
+  testo
+}) {
+  if (!env.AI || typeof env.AI.run !== "function") {
+    throw new Error(
+      "Il collegamento Workers AI non è attivo nel Worker."
+    );
+  }
+
+  let ultimoErrore = null;
+
+  for (const modello of MODELLI_WORKERS_AI) {
+    try {
+      const risposta = await conTimeout(
+        env.AI.run(modello, {
+          messages: [
+            {
+              role: "system",
+              content: promptModerazione(
+                configurazione.istruzioni
+              )
+            },
+            { role: "user", content: testo }
+          ],
+          max_tokens: 160,
+          temperature: 0
+        }),
+        "Workers AI"
+      );
+
+      const grezzo =
+        typeof risposta?.response === "string"
+          ? risposta.response
+          : risposta?.choices?.[0]?.message
+              ?.content ||
+            risposta?.result?.response ||
+            "";
+
+      if (!grezzo) {
+        ultimoErrore = new Error(
+          "Workers AI ha risposto senza testo."
+        );
+        continue;
+      }
+
+      return leggiVerdetto(grezzo);
+    } catch (errore) {
+      ultimoErrore = errore;
+    }
+  }
+
+  throw (
+    ultimoErrore ||
+    new Error("Workers AI non disponibile.")
+  );
+}
+
+/*
+ * Prova i fornitori in ordine. Restituisce il primo verdetto valido e
+ * dice quale fornitore ha risposto.
+ */
+async function chiamaModerazione({
+  env,
+  configurazione,
+  testo
+}) {
+  const tentativi = [
+    {
+      nome: "Gemini",
+      esegui: () =>
+        chiamaGemini({ configurazione, testo })
+    },
+    {
+      nome: "Groq",
+      esegui: () =>
+        chiamaGroq({ configurazione, testo })
+    },
+    {
+      nome: "Workers AI",
+      esegui: () =>
+        chiamaWorkersAI({
+          env,
+          configurazione,
+          testo
+        })
+    }
+  ];
+
+  let ultimoErrore = null;
+
+  for (const tentativo of tentativi) {
+    try {
+      const verdetto = await tentativo.esegui();
+
+      return {
+        ...verdetto,
+        fornitore: tentativo.nome
+      };
+    } catch (errore) {
+      ultimoErrore = errore;
+
+      console.warn(
+        `Moderazione: ${tentativo.nome} non ha risposto —`,
+        errore.message
+      );
+    }
+  }
+
+  throw (
+    ultimoErrore ||
+    new Error(
+      "Nessun fornitore di moderazione ha risposto."
+    )
+  );
+}
 
 /*
  * Controllo di uno spotted appena inviato.
@@ -5466,7 +5706,8 @@ async function moderaSpottedInCoda({
         configurazione.attivo === true &&
         configurazione.chiave
       ) {
-        const verdetto = await chiamaGemini({
+        const verdetto = await chiamaModerazione({
+          env,
           configurazione,
           testo
         });
@@ -6713,6 +6954,11 @@ export default {
             );
           }
 
+          const chiaveGroq =
+            typeof corpo.groqKey === "string"
+              ? corpo.groqKey.trim().slice(0, 200)
+              : "";
+
           const attuale =
             await leggiConfigurazioneModerazione({
               env,
@@ -6726,6 +6972,8 @@ export default {
             modello:
               modello || MODELLO_GEMINI_PREDEFINITO,
             chiave: chiave || attuale.chiave,
+            chiaveGroq:
+              chiaveGroq || attuale.chiaveGroq,
             istruzioni: istruzioniModerazione(
               corpo.istruzioni
             )
@@ -6750,6 +6998,18 @@ export default {
               configurazione.chiave.length > 4
                 ? `…${configurazione.chiave.slice(-4)}`
                 : "",
+            chiaveGroqConfigurata: Boolean(
+              configurazione.chiaveGroq
+            ),
+            chiaveGroqSuggerimento:
+              configurazione.chiaveGroq.length > 4
+                ? `…${configurazione.chiaveGroq.slice(
+                    -4
+                  )}`
+                : "",
+            workersAiCollegato: Boolean(
+              env.AI && typeof env.AI.run === "function"
+            ),
             ultimaVerifica:
               configurazione.ultimaVerifica,
             ultimaVerificaOk:

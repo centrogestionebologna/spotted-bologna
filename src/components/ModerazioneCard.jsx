@@ -42,6 +42,13 @@ function ModerazioneCard({
     useState(false);
   const [chiaveSuggerimento, setChiaveSuggerimento] =
     useState("");
+  const [chiaveGroq, setChiaveGroq] = useState("");
+  const [chiaveGroqConfigurata, setChiaveGroqConfigurata] =
+    useState(false);
+  const [chiaveGroqSuggerimento, setChiaveGroqSuggerimento] =
+    useState("");
+  const [workersAiCollegato, setWorkersAiCollegato] =
+    useState(false);
   const [istruzioni, setIstruzioni] = useState([]);
   const [nuovaIstruzione, setNuovaIstruzione] = useState("");
   const [caricamento, setCaricamento] = useState(true);
@@ -64,6 +71,15 @@ function ModerazioneCard({
     );
     setChiaveConfigurata(risultato.chiaveConfigurata === true);
     setChiaveSuggerimento(risultato.chiaveSuggerimento || "");
+    setChiaveGroqConfigurata(
+      risultato.chiaveGroqConfigurata === true
+    );
+    setChiaveGroqSuggerimento(
+      risultato.chiaveGroqSuggerimento || ""
+    );
+    setWorkersAiCollegato(
+      risultato.workersAiCollegato === true
+    );
     setIstruzioni(
       Array.isArray(risultato.istruzioni)
         ? risultato.istruzioni
@@ -128,6 +144,10 @@ function ModerazioneCard({
             cambiamenti.apiKey !== undefined
               ? cambiamenti.apiKey
               : apiKey,
+          groqKey:
+            cambiamenti.groqKey !== undefined
+              ? cambiamenti.groqKey
+              : chiaveGroq,
           istruzioni:
             cambiamenti.istruzioni !== undefined
               ? cambiamenti.istruzioni
@@ -136,6 +156,7 @@ function ModerazioneCard({
 
       applicaConfigurazione(risultato);
       setApiKey("");
+      setChiaveGroq("");
       setMessaggio("✅ Moderazione aggiornata.");
     } catch (erroreSalvataggio) {
       setErrore(
@@ -301,6 +322,25 @@ function ModerazioneCard({
         </label>
 
         <label className="moderazione-campo">
+          <span>Chiave API Groq (riserva)</span>
+
+          <input
+            type="password"
+            value={chiaveGroq}
+            onChange={(evento) =>
+              setChiaveGroq(evento.target.value)
+            }
+            placeholder={
+              chiaveGroqConfigurata
+                ? `Già salvata ${chiaveGroqSuggerimento}`
+                : "Facoltativa: console.groq.com/keys"
+            }
+            aria-label="Chiave API Groq"
+            autoComplete="off"
+          />
+        </label>
+
+        <label className="moderazione-campo">
           <span>Chiave API Google</span>
 
           <input
@@ -327,6 +367,18 @@ function ModerazioneCard({
         {chiaveConfigurata
           ? " Una chiave è già collegata: lascia il campo vuoto per tenerla."
           : ""}
+      </p>
+
+      <p className="community-chart-note">
+        <strong>Ordine dei controlli:</strong> Gemini, poi Groq
+        (chiave gratuita su console.groq.com/keys), poi
+        Workers AI. Ogni fornitore ha 3,5 secondi: se non
+        risponde passa il successivo, così il controllo non
+        resta appeso. Tutti i piani gratuiti non chiedono una
+        carta.
+        {workersAiCollegato
+          ? " Workers AI è collegato al Worker, nessuna chiave da inserire."
+          : " Per usare Workers AI aggiungi il collegamento AI al Worker su Cloudflare (Settings, Bindings)."}
       </p>
 
       <button
