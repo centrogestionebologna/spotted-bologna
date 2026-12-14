@@ -417,7 +417,8 @@ function listaFirestore(campo) {
 async function recuperaUtenteFirestore(
   uid,
   idToken,
-  env
+  env,
+  giaRiprovato = false
 ) {
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
@@ -438,6 +439,38 @@ async function recuperaUtenteFirestore(
       "Errore lettura utente Firestore:",
       risultato
     );
+
+    /*
+     * Regole Firestore che negano la lettura o token appena creato:
+     * riprovo con il service account, che non passa dalle regole.
+     * L'uid qui e' gia' verificato da Firebase Authentication, quindi
+     * la lettura resta sicura.
+     */
+    if (
+      !giaRiprovato &&
+      env?.FIREBASE_SERVICE_ACCOUNT
+    ) {
+      try {
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        return await recuperaUtenteFirestore(
+          uid,
+          accessToken,
+          env,
+          true
+        );
+      } catch (erroreRiprova) {
+        console.error(
+          "Riprova lettura profilo con service account:",
+          erroreRiprova
+        );
+      }
+    }
 
     throw new Error(
       "Impossibile verificare il profilo dell'utente."
@@ -5824,6 +5857,7 @@ async function moderaSpottedInCoda({
 
   let flagIA = false;
   let motivoIA = "";
+  let controlloEseguito = false;
 
   if (parolaVietataTrovata) {
     flagIA = true;
@@ -5839,20 +5873,30 @@ async function moderaSpottedInCoda({
         testo
       });
 
+      controlloEseguito = true;
       flagIA = verdetto.flagged === true;
       motivoIA = String(
         verdetto.motivo || ""
       ).trim();
     } catch (erroreIA) {
-      /*
-       * Un guasto dell'IA non blocca lo spotted: le regole locali del
-       * browser hanno gia' fatto il primo filtro.
-       */
       console.warn(
         "Controllo IA dello spotted non riuscito:",
         erroreIA.message
       );
     }
+  }
+
+  /*
+   * Nessun verdetto (IA spenta oppure tutti i fornitori fermi): lo
+   * spotted va in approvazione. Non si pubblica un testo che nessuno
+   * ha controllato.
+   */
+  if (!controlloEseguito && testo.length > 0) {
+    flagIA = true;
+    motivoIA =
+      configurazione?.attivo === true
+        ? "controllo automatico non riuscito"
+        : "controllo automatico spento";
   }
 
   if (flagIA) {
