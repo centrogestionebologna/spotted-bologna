@@ -472,8 +472,12 @@ async function recuperaUtenteFirestore(
       }
     }
 
+    /*
+     * Il codice di Firestore finisce nel messaggio: 403 = regole o
+     * progetto sbagliato, 404 = documento utente mancante.
+     */
     throw new Error(
-      "Impossibile verificare il profilo dell'utente."
+      `Impossibile verificare il profilo dell'utente (Firestore ${risposta.status}).`
     );
   }
 
@@ -5129,7 +5133,7 @@ async function paroleVietatePerIA({
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents/bannedWords?pageSize=300`;
+    `documents/bannedWords?pageSize=100`;
 
   const risposta = await fetch(endpoint, {
     headers: {
@@ -5160,9 +5164,13 @@ async function paroleVietatePerIA({
     .filter(Boolean)
     .slice(0, 200);
 
+  /*
+   * Ogni parola letta costa una lettura Firestore del piano
+   * gratuito: la lista resta in memoria per mezz'ora.
+   */
   cacheParoleVietate = {
     elenco,
-    scade: Date.now() + 60 * 1000
+    scade: Date.now() + 30 * 60 * 1000
   };
 
   return elenco;
