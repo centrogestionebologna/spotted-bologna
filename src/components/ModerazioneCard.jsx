@@ -604,6 +604,14 @@ function ModerazioneCard({
         linguaggio promozionale e profili citati vanno sempre in
         approvazione, anche quando l'IA è spenta.
       </p>
+
+      <p className="community-chart-note">
+        L'IA riceve anche l'elenco delle parole vietate: le
+        controlla insieme al resto, anche quando sono scritte
+        staccate o con simboli in mezzo. Il controllo diretto
+        resta attivo, quindi uno spotted con una parola
+        vietata va in approvazione anche se l'IA non risponde.
+      </p>
     </section>
   );
 }

@@ -5079,6 +5079,62 @@ function istruzioniModerazione(valore) {
     .slice(0, 30);
 }
 
+/*
+ * Parole vietate scritte dalla Dashboard. Restano in memoria per un
+ * minuto: ogni controllo non deve rileggere tutta la collezione.
+ */
+let cacheParoleVietate = { elenco: [], scade: 0 };
+
+async function paroleVietatePerIA({
+  env,
+  accessToken
+}) {
+  if (cacheParoleVietate.scade > Date.now()) {
+    return cacheParoleVietate.elenco;
+  }
+
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/bannedWords?pageSize=300`;
+
+  const risposta = await fetch(endpoint, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`
+    }
+  });
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `Firestore ha risposto ${risposta.status}.`
+    );
+  }
+
+  const elenco = (risultato?.documents || [])
+    .map((documento) =>
+      String(
+        valoreFirestore(documento.fields?.word) ||
+          ""
+      )
+        .trim()
+        .toLowerCase()
+    )
+    .filter(Boolean)
+    .slice(0, 200);
+
+  cacheParoleVietate = {
+    elenco,
+    scade: Date.now() + 60 * 1000
+  };
+
+  return elenco;
+}
+
 async function leggiConfigurazioneModerazione({
   env,
   accessToken
@@ -5104,6 +5160,20 @@ async function leggiConfigurazioneModerazione({
       ""
   ).trim();
 
+  let paroleVietate = [];
+
+  try {
+    paroleVietate = await paroleVietatePerIA({
+      env,
+      accessToken
+    });
+  } catch (erroreParole) {
+    console.warn(
+      "Parole vietate non lette per l'IA:",
+      erroreParole.message
+    );
+  }
+
   return {
     attivo:
       valoreFirestore(fields.attivo) === true,
@@ -5122,6 +5192,7 @@ async function leggiConfigurazioneModerazione({
     istruzioni: istruzioniModerazione(
       listaFirestore(fields.istruzioni)
     ),
+    paroleVietate,
     ultimaVerifica:
       valoreFirestore(fields.ultimaVerifica) || null,
     ultimaVerificaOk:
@@ -5199,7 +5270,10 @@ async function salvaConfigurazioneModerazione({
   }
 }
 
-function promptModerazione(istruzioni) {
+function promptModerazione(
+  istruzioni,
+  paroleVietate = []
+) {
   const regole = [
     "Sei il moderatore automatico di Spotted Bologna, una bacheca di messaggi anonimi.",
     "Leggi il testo e decidi se deve andare in approvazione manuale.",
@@ -5215,6 +5289,19 @@ function promptModerazione(istruzioni) {
   if (istruzioni.length > 0) {
     regole.push("Istruzioni aggiuntive dell'amministratore:");
     regole.push(...istruzioni.map((voce) => `- ${voce}`));
+  }
+
+  /*
+   * Le parole vietate scritte dagli admin entrano nel controllo
+   * dell'IA: contano anche con spazi, punti o simboli in mezzo.
+   */
+  if (paroleVietate.length > 0) {
+    regole.push(
+      'Se il testo contiene una parola vietata (anche con spazi, punti, simboli o lettere staccate), rispondi con {"bandisci": true, "motivo": "Parola vietata"}.'
+    );
+    regole.push(
+      `Parole vietate: ${paroleVietate.join(", ")}`
+    );
   }
 
   regole.push(
@@ -5258,9 +5345,9 @@ async function analizzaTestoConGemini({
     };
   }
 
-  if (!configurazione.chiave) {
+  if (!moderazioneDisponibile({ env, configurazione })) {
     throw new Error(
-      "Manca la chiave API di Gemini: aggiungila dalla Dashboard Community."
+      "Manca la chiave API della moderazione: aggiungila dalla Dashboard Community."
     );
   }
 
@@ -5319,7 +5406,8 @@ async function chiamaGemini({
           parts: [
             {
               text: promptModerazione(
-                configurazione.istruzioni
+                configurazione.istruzioni,
+                configurazione.paroleVietate
               )
             }
           ]
@@ -5514,7 +5602,8 @@ async function chiamaWorkersAI({
             {
               role: "system",
               content: promptModerazione(
-                configurazione.istruzioni
+                configurazione.istruzioni,
+                configurazione.paroleVietate
               )
             },
             { role: "user", content: testo }
@@ -5549,6 +5638,21 @@ async function chiamaWorkersAI({
   throw (
     ultimoErrore ||
     new Error("Workers AI non disponibile.")
+  );
+}
+
+/*
+ * C'e' almeno un fornitore pronto? Basta una chiave fra Gemini e
+ * Groq, oppure il collegamento Workers AI.
+ */
+function moderazioneDisponibile({
+  env,
+  configurazione
+}) {
+  return Boolean(
+    configurazione.chiave ||
+      configurazione.chiaveGroq ||
+      (env?.AI && typeof env.AI.run === "function")
   );
 }
 
@@ -5691,32 +5795,54 @@ async function moderaSpottedInCoda({
     return "pending";
   }
 
+  let configurazione = null;
+
+  try {
+    configurazione =
+      await leggiConfigurazioneModerazione({
+        env,
+        accessToken
+      });
+  } catch (erroreConfigurazione) {
+    console.warn(
+      "Configurazione della moderazione non letta:",
+      erroreConfigurazione.message
+    );
+  }
+
+  /*
+   * Le parole vietate vanno anche all'IA, ma un controllo diretto qui
+   * costa niente e vale sempre, anche se tutti i fornitori sono fermi.
+   */
+  const parolaVietataTrovata =
+    testo.length > 0
+      ? (configurazione?.paroleVietate || []).find(
+          (parola) =>
+            testo.toLowerCase().includes(parola)
+        )
+      : "";
+
   let flagIA = false;
   let motivoIA = "";
 
-  if (testo) {
+  if (parolaVietataTrovata) {
+    flagIA = true;
+    motivoIA = `Parola vietata: ${parolaVietataTrovata}`;
+  } else if (
+    testo &&
+    configurazione?.attivo === true
+  ) {
     try {
-      const configurazione =
-        await leggiConfigurazioneModerazione({
-          env,
-          accessToken
-        });
+      const verdetto = await chiamaModerazione({
+        env,
+        configurazione,
+        testo
+      });
 
-      if (
-        configurazione.attivo === true &&
-        configurazione.chiave
-      ) {
-        const verdetto = await chiamaModerazione({
-          env,
-          configurazione,
-          testo
-        });
-
-        flagIA = verdetto.flagged === true;
-        motivoIA = String(
-          verdetto.motivo || ""
-        ).trim();
-      }
+      flagIA = verdetto.flagged === true;
+      motivoIA = String(
+        verdetto.motivo || ""
+      ).trim();
     } catch (erroreIA) {
       /*
        * Un guasto dell'IA non blocca lo spotted: le regole locali del
@@ -5730,10 +5856,11 @@ async function moderaSpottedInCoda({
   }
 
   if (flagIA) {
-    const motivo = [
-      motivoIniziale,
-      `IA: ${motivoIA || "contenuto da approvare"}`
-    ]
+    const etichetta = parolaVietataTrovata
+      ? motivoIA
+      : `IA: ${motivoIA || "contenuto da approvare"}`;
+
+    const motivo = [motivoIniziale, etichetta]
       .filter(Boolean)
       .join(" · ")
       .slice(0, 300);
