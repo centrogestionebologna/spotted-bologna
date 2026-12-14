@@ -1123,7 +1123,7 @@ useEffect(() => {
       try {
 
       setUser(currentUser);
-      await caricaFollowers();
+      await caricaFollowers(currentUser.uid);
       caricaGruppi();
       const userRef = doc(
         db,
@@ -1275,10 +1275,18 @@ if (datiUtente.newsletter) {
     setLikes(lista);
   };
 
-const caricaFollowers = async () => {
-  const snapshot = await getDocs(
-    collection(db, "postFollowers")
-  );
+/*
+ * I follow servono al singolo utente per sapere se segue un post. Il
+ * pannello admin li conta tutti: legge tutta la collezione solo lui.
+ */
+const caricaFollowers = async (uidPersonale = "") => {
+  const base = collection(db, "postFollowers");
+
+  const origine = uidPersonale
+    ? query(base, where("userId", "==", uidPersonale))
+    : base;
+
+  const snapshot = await getDocs(origine);
 
   const lista = [];
 
@@ -1401,7 +1409,54 @@ useEffect(() => {
   return () => unsubscribe();
 }, [isAdmin]);
 
-const caricaParoleVietate = async () => {
+/*
+ * La dashboard conta i follow di tutti gli utenti: la collezione
+ * intera si legge solo quando serve, cioe' per un admin.
+ */
+useEffect(() => {
+  if (!isAdmin) return;
+
+  caricaFollowers().catch((errore) => {
+    console.warn(
+      "Follow non caricati per la dashboard:",
+      errore
+    );
+  });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [isAdmin]);
+
+/*
+ * Le parole vietate cambiano di rado: la lista resta nel browser per
+ * sei ore, cosi' non si rilegge tutta la collezione a ogni apertura.
+ * Il Worker le rilegge per conto suo quando controlla uno spotted.
+ */
+const CHIAVE_PAROLE_VIETATE = "spotted:paroleVietate";
+const DURATA_PAROLE_VIETATE = 6 * 60 * 60 * 1000;
+
+const caricaParoleVietate = async (forza = false) => {
+  if (!forza) {
+    try {
+      const salvate = JSON.parse(
+        window.localStorage.getItem(
+          CHIAVE_PAROLE_VIETATE
+        ) || "null"
+      );
+
+      if (
+        Array.isArray(salvate?.lista) &&
+        Date.now() - Number(salvate.lettoIl || 0) <
+          DURATA_PAROLE_VIETATE
+      ) {
+        setParoleVietate(salvate.lista);
+        return;
+      }
+    } catch (erroreCache) {
+      console.warn(
+        "Cache delle parole vietate non leggibile:",
+        erroreCache
+      );
+    }
+  }
 
   const snapshot = await getDocs(
     collection(db, "bannedWords")
@@ -1417,6 +1472,21 @@ const caricaParoleVietate = async () => {
   });
 
   setParoleVietate(lista);
+
+  try {
+    window.localStorage.setItem(
+      CHIAVE_PAROLE_VIETATE,
+      JSON.stringify({
+        lista,
+        lettoIl: Date.now()
+      })
+    );
+  } catch (erroreCache) {
+    console.warn(
+      "Cache delle parole vietate non salvata:",
+      erroreCache
+    );
+  }
 };
 
 const caricaImpostazioni = async () => {
@@ -4429,7 +4499,7 @@ if (esisteGia) {
 
   setNuovaParola("");
 
-  caricaParoleVietate();
+  caricaParoleVietate(true);
 
 };
 
@@ -4452,7 +4522,7 @@ async (id) => {
     categoria: "admin"
   });
 
-  caricaParoleVietate();
+  caricaParoleVietate(true);
 
 };
 const salvaLog = async (
