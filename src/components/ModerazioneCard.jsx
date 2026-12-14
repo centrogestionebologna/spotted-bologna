@@ -34,7 +34,9 @@ function ModerazioneCard({
   eliminaParolaVietata = () => {}
 }) {
   const [attiva, setAttiva] = useState(false);
-  const [modello, setModello] = useState("gemini-2.5-flash");
+  const [modello, setModello] = useState(
+    "gemini-3.5-flash-lite"
+  );
   const [apiKey, setApiKey] = useState("");
   const [chiaveConfigurata, setChiaveConfigurata] =
     useState(false);
@@ -58,7 +60,7 @@ function ModerazioneCard({
   const applicaConfigurazione = (risultato) => {
     setAttiva(risultato.attiva === true);
     setModello(
-      risultato.modello || "gemini-2.5-flash"
+      risultato.modello || "gemini-3.5-flash-lite"
     );
     setChiaveConfigurata(risultato.chiaveConfigurata === true);
     setChiaveSuggerimento(risultato.chiaveSuggerimento || "");
@@ -185,6 +187,18 @@ function ModerazioneCard({
     } finally {
       setVerificaInCorso(false);
     }
+  };
+
+  /*
+   * Il modello suggerito dalla verifica è già provato sul campo: lo
+   * salvo e ricontrollo subito, senza altri passaggi a mano.
+   */
+  const usaModelloSuggerito = async (nome) => {
+    if (!nome) return;
+
+    setModello(nome);
+    await salva({ modello: nome });
+    await eseguiVerifica();
   };
 
   const aggiungiIstruzione = () => {
@@ -359,6 +373,21 @@ function ModerazioneCard({
             ? "Controllo Gemini…"
             : "🔍 Verifica funzionamento"}
         </button>
+
+        {esitoVerifica?.suggerimento && (
+          <button
+            type="button"
+            className="community-primary-btn"
+            onClick={() =>
+              usaModelloSuggerito(
+                esitoVerifica.suggerimento
+              )
+            }
+            disabled={verificaInCorso || salvataggio}
+          >
+            Usa {esitoVerifica.suggerimento}
+          </button>
+        )}
 
         {erroreVerifica && (
           <p className="moderazione-avviso is-errore">

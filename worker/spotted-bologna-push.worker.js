@@ -5029,7 +5029,8 @@ async function registraUtilizzo({
  * Moderazione con Gemini
  * ------------------------------------------------------------------ */
 
-const MODELLO_GEMINI_PREDEFINITO = "gemini-2.5-flash";
+const MODELLO_GEMINI_PREDEFINITO =
+  "gemini-3.5-flash-lite";
 const MODERAZIONE_MAX_CARATTERI = 1000;
 
 function istruzioniModerazione(valore) {
@@ -5214,6 +5215,38 @@ async function analizzaTestoConGemini({
     );
   }
 
+  const risultatoVerdetto = await chiamaGemini({
+    configurazione,
+    testo
+  });
+
+  if (cacheModerazione.size > 200) {
+    cacheModerazione.clear();
+  }
+
+  cacheModerazione.set(testo, {
+    verdetto: risultatoVerdetto,
+    scade: Date.now() + 10 * 60 * 1000
+  });
+
+  return risultatoVerdetto;
+}
+
+/*
+ * Una singola chiamata a Gemini con il modello indicato nella
+ * configurazione passata. Serve anche alla verifica per provare i
+ * modelli candidati senza toccare quello salvato.
+ */
+async function chiamaGemini({
+  configurazione,
+  testo
+}) {
+  if (!configurazione.chiave) {
+    throw new Error(
+      "Manca la chiave API di Gemini: aggiungila dalla Dashboard Community."
+    );
+  }
+
   const modello = encodeURIComponent(
     configurazione.modello
   );
@@ -5288,7 +5321,7 @@ async function analizzaTestoConGemini({
     verdetto?.bandisci === true ||
     verdetto?.flagged === true;
 
-  const risultatoVerdetto = {
+  return {
     attiva: true,
     flagged: bandisci,
     motivo: String(verdetto?.motivo || "")
@@ -5296,17 +5329,6 @@ async function analizzaTestoConGemini({
       .trim()
       .slice(0, 120)
   };
-
-  if (cacheModerazione.size > 200) {
-    cacheModerazione.clear();
-  }
-
-  cacheModerazione.set(testo, {
-    verdetto: risultatoVerdetto,
-    scade: Date.now() + 10 * 60 * 1000
-  });
-
-  return risultatoVerdetto;
 }
 
 /* ------------------------------------------------------------------ *
@@ -5470,21 +5492,42 @@ async function eseguiVerificaModerazione({
     return esito;
   }
 
+  let elenco = [];
+
   try {
-    const elenco = await elencoModelliGemini(
+    elenco = await elencoModelliGemini(
       configurazione.chiave
     );
-
-    const configurato = versioneModello(
-      configurazione.modello
+  } catch (erroreElenco) {
+    console.warn(
+      "Elenco modelli Gemini non disponibile:",
+      erroreElenco.message
     );
+  }
 
-    if (!elenco.includes(configurazione.modello)) {
-      esito.messaggio =
-        `Il modello ${configurazione.modello} non è più disponibile.`;
-    }
+  const configurato = versioneModello(
+    configurazione.modello
+  );
 
-    if (configurato) {
+  let prova = null;
+
+  try {
+    prova = await chiamaGemini({
+      configurazione,
+      testo: TESTO_PROVA_MODERAZIONE
+    });
+  } catch (erroreProva) {
+    console.warn(
+      "Prova Gemini con il modello attuale non riuscita:",
+      erroreProva.message
+    );
+  }
+
+  if (prova) {
+    esito.riconosceProva = prova.flagged === true;
+    esito.ok = esito.riconosceProva;
+
+    if (configurato && elenco.length > 0) {
       const migliore = modelloPiuRecente(
         elenco,
         configurato.famiglia
@@ -5502,38 +5545,70 @@ async function eseguiVerificaModerazione({
         esito.suggerimento = migliore.nome;
       }
     } else {
-      /* Modello con nome personalizzato: non paragono le versioni. */
       esito.aggiornato = true;
     }
 
-    const prova = await analizzaTestoConGemini({
-      env,
-      accessToken,
-      testo: TESTO_PROVA_MODERAZIONE,
-      saltaCache: true
-    });
+    if (!esito.riconosceProva) {
+      esito.messaggio =
+        "Gemini risponde ma non riconosce il testo pubblicitario di prova.";
+    } else if (!esito.aggiornato) {
+      esito.messaggio =
+        `Funziona con ${configurazione.modello}, ma c'è un modello più recente: ${esito.suggerimento}.`;
+    } else {
+      esito.messaggio =
+        `Funziona con ${configurazione.modello}.`;
+    }
+  } else {
+    /*
+     * Il modello scelto non risponde: spesso è un modello vecchio,
+     * chiuso ai nuovi utenti. Provo i più recenti e propongo il primo
+     * che risponde davvero.
+     */
+    const candidati = elenco
+      .filter(
+        (nome) => nome !== configurazione.modello
+      )
+      .map((nome) => ({
+        nome,
+        versione: versioneModello(nome)
+      }))
+      .filter((voce) => voce.versione)
+      .sort(
+        (primo, secondo) =>
+          secondo.versione.numero -
+          primo.versione.numero
+      )
+      .slice(0, 4);
 
-    esito.riconosceProva = prova.flagged === true;
-    esito.ok =
-      Boolean(esito.aggiornato) &&
-      esito.riconosceProva;
+    for (const candidato of candidati) {
+      try {
+        await chiamaGemini({
+          configurazione: {
+            ...configurazione,
+            modello: candidato.nome
+          },
+          testo: TESTO_PROVA_MODERAZIONE
+        });
 
-    if (!esito.messaggio) {
-      if (esito.ok) {
-        esito.messaggio = `Funziona con ${configurazione.modello}.`;
-      } else if (!esito.aggiornato) {
+        esito.suggerimento = candidato.nome;
+        esito.aggiornato = false;
         esito.messaggio =
-          `Funziona, ma c'è un modello più recente: ${esito.suggerimento}.`;
-      } else {
-        esito.messaggio =
-          "Gemini risponde ma non riconosce il testo pubblicitario di prova.";
+          `Il modello ${configurazione.modello} non risponde più. Funziona con ${candidato.nome}: premi "Usa ${candidato.nome}".`;
+        break;
+      } catch (erroreCandidato) {
+        console.warn(
+          "Prova del modello",
+          candidato.nome,
+          "non riuscita:",
+          erroreCandidato.message
+        );
       }
     }
-  } catch (errore) {
-    esito.messaggio =
-      errore.message || "Verifica non riuscita.";
-    esito.ok = false;
-    esito.aggiornato = false;
+
+    if (!esito.suggerimento) {
+      esito.messaggio =
+        `Il modello ${configurazione.modello} non risponde e non ho trovato un'alternativa. Controlla la chiave API.`;
+    }
   }
 
   await salvaEsitoVerifica({
