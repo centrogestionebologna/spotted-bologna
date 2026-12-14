@@ -9940,3 +9940,23 @@ details summary {
 .moderazione-avviso.is-errore {
   color: #ff9a9a;
 }
+
+/* Verifica della moderazione */
+.moderazione-verifica {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.moderazione-verifica .community-chart-note {
+  margin: 0;
+  flex: 1 1 260px;
+}
+
+.moderazione-verifica .moderazione-avviso {
+  flex-basis: 100%;
+}

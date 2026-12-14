@@ -5076,6 +5076,14 @@ async function leggiConfigurazioneModerazione({
       ).trim() || MODELLO_GEMINI_PREDEFINITO,
     istruzioni: istruzioniModerazione(
       listaFirestore(fields.istruzioni)
+    ),
+    ultimaVerifica:
+      valoreFirestore(fields.ultimaVerifica) || null,
+    ultimaVerificaOk:
+      valoreFirestore(fields.ultimaVerificaOk) === true,
+    ultimaVerificaMessaggio: String(
+      valoreFirestore(fields.ultimaVerificaMessaggio) ||
+        ""
     )
   };
 }
@@ -5175,12 +5183,15 @@ const cacheModerazione = new Map();
 async function analizzaTestoConGemini({
   env,
   accessToken,
-  testo
+  testo,
+  saltaCache = false
 }) {
-  const salvato = cacheModerazione.get(testo);
+  if (!saltaCache) {
+    const salvato = cacheModerazione.get(testo);
 
-  if (salvato && salvato.scade > Date.now()) {
-    return salvato.verdetto;
+    if (salvato && salvato.scade > Date.now()) {
+      return salvato.verdetto;
+    }
   }
 
   const configurazione =
@@ -5296,6 +5307,310 @@ async function analizzaTestoConGemini({
   });
 
   return risultatoVerdetto;
+}
+
+/* ------------------------------------------------------------------ *
+ * Controllo periodico della moderazione
+ * ------------------------------------------------------------------ */
+
+const TESTO_PROVA_MODERAZIONE =
+  "Vendo il mio nuovo corso di trading: sconto del 50% solo oggi! " +
+  "Scrivimi su Instagram @mario.trading";
+
+const ORE_TRA_VERIFICHE = 20;
+
+const MODELLO_GEMINI_RE =
+  /^gemini-(\d+(?:\.\d+)?)-(flash-lite|flash|pro)$/i;
+
+function versioneModello(modello) {
+  const trovato = MODELLO_GEMINI_RE.exec(
+    String(modello || "").trim()
+  );
+
+  if (!trovato) return null;
+
+  return {
+    numero: Number(trovato[1]),
+    famiglia: trovato[2].toLowerCase()
+  };
+}
+
+async function elencoModelliGemini(chiave) {
+  const risposta = await fetch(
+    "https://generativelanguage.googleapis.com/v1beta/models" +
+      `?pageSize=200&key=${encodeURIComponent(chiave)}`
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `L'elenco dei modelli Gemini non risponde (${risposta.status}).`
+    );
+  }
+
+  return (risultato?.models || [])
+    .filter(
+      (modello) =>
+        Array.isArray(
+          modello.supportedGenerationMethods
+        ) &&
+        modello.supportedGenerationMethods.includes(
+          "generateContent"
+        )
+    )
+    .map((modello) =>
+      String(modello.name || "").replace(
+        /^models\//,
+        ""
+      )
+    )
+    .filter(Boolean);
+}
+
+function modelloPiuRecente(elenco, famiglia) {
+  let migliore = null;
+
+  for (const nome of elenco) {
+    const versione = versioneModello(nome);
+
+    if (!versione) continue;
+    if (versione.famiglia !== famiglia) continue;
+
+    if (
+      !migliore ||
+      versione.numero > migliore.numero
+    ) {
+      migliore = {
+        nome,
+        numero: versione.numero
+      };
+    }
+  }
+
+  return migliore;
+}
+
+async function salvaEsitoVerifica({
+  env,
+  accessToken,
+  esito
+}) {
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/config/moderazione` +
+    `?updateMask.fieldPaths=ultimaVerifica` +
+    `&updateMask.fieldPaths=ultimaVerificaOk` +
+    `&updateMask.fieldPaths=ultimaVerificaMessaggio`;
+
+  await fetch(endpoint, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      fields: {
+        ultimaVerifica: {
+          stringValue: esito.controllatoIl
+        },
+        ultimaVerificaOk: {
+          booleanValue: esito.ok === true
+        },
+        ultimaVerificaMessaggio: {
+          stringValue: String(
+            esito.messaggio || ""
+          ).slice(0, 300)
+        }
+      }
+    })
+  });
+}
+
+/*
+ * Controlla due cose: che il modello scelto esista ancora e che Gemini
+ * risponda davvero. Il testo di prova e' una pubblicita' evidente con
+ * un contatto Instagram: se non viene riconosciuta, il modello
+ * risponde ma non sta moderando come serve.
+ */
+async function eseguiVerificaModerazione({
+  env,
+  accessToken,
+  configurazione
+}) {
+  const esito = {
+    ok: false,
+    aggiornato: false,
+    modello: configurazione.modello,
+    suggerimento: "",
+    riconosceProva: false,
+    messaggio: "",
+    controllatoIl: new Date().toISOString()
+  };
+
+  /*
+   * Con la moderazione spenta non salvo l'esito: la data del controllo
+   * resta quella buona, cosi' il cron riprova appena la accendi.
+   */
+  if (configurazione.attivo !== true) {
+    esito.messaggio =
+      "La moderazione automatica è spenta.";
+
+    return esito;
+  }
+
+  if (!configurazione.chiave) {
+    esito.messaggio =
+      "Manca la chiave API di Gemini.";
+
+    return esito;
+  }
+
+  try {
+    const elenco = await elencoModelliGemini(
+      configurazione.chiave
+    );
+
+    const configurato = versioneModello(
+      configurazione.modello
+    );
+
+    if (!elenco.includes(configurazione.modello)) {
+      esito.messaggio =
+        `Il modello ${configurazione.modello} non è più disponibile.`;
+    }
+
+    if (configurato) {
+      const migliore = modelloPiuRecente(
+        elenco,
+        configurato.famiglia
+      );
+
+      esito.aggiornato = Boolean(
+        migliore &&
+          migliore.numero <= configurato.numero
+      );
+
+      if (
+        migliore &&
+        migliore.numero > configurato.numero
+      ) {
+        esito.suggerimento = migliore.nome;
+      }
+    } else {
+      /* Modello con nome personalizzato: non paragono le versioni. */
+      esito.aggiornato = true;
+    }
+
+    const prova = await analizzaTestoConGemini({
+      env,
+      accessToken,
+      testo: TESTO_PROVA_MODERAZIONE,
+      saltaCache: true
+    });
+
+    esito.riconosceProva = prova.flagged === true;
+    esito.ok =
+      Boolean(esito.aggiornato) &&
+      esito.riconosceProva;
+
+    if (!esito.messaggio) {
+      if (esito.ok) {
+        esito.messaggio = `Funziona con ${configurazione.modello}.`;
+      } else if (!esito.aggiornato) {
+        esito.messaggio =
+          `Funziona, ma c'è un modello più recente: ${esito.suggerimento}.`;
+      } else {
+        esito.messaggio =
+          "Gemini risponde ma non riconosce il testo pubblicitario di prova.";
+      }
+    }
+  } catch (errore) {
+    esito.messaggio =
+      errore.message || "Verifica non riuscita.";
+    esito.ok = false;
+    esito.aggiornato = false;
+  }
+
+  await salvaEsitoVerifica({
+    env,
+    accessToken,
+    esito
+  });
+
+  return esito;
+}
+
+/*
+ * Controllo automatico: una volta ogni 20 ore, se la moderazione e'
+ * attiva. Se qualcosa non va, gli admin ricevono un avviso nella
+ * campanella, al massimo uno al giorno.
+ */
+async function verificaModerazionePeriodica(env) {
+  const serviceAccount = JSON.parse(
+    env.FIREBASE_SERVICE_ACCOUNT
+  );
+
+  const accessToken =
+    await ottieniAccessToken(serviceAccount);
+
+  const configurazione =
+    await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
+
+  if (
+    configurazione.attivo !== true ||
+    !configurazione.chiave
+  ) {
+    return null;
+  }
+
+  const ultima = configurazione.ultimaVerifica
+    ? Date.parse(configurazione.ultimaVerifica)
+    : 0;
+
+  if (
+    Number.isFinite(ultima) &&
+    Date.now() - ultima <
+      ORE_TRA_VERIFICHE * 60 * 60 * 1000
+  ) {
+    return null;
+  }
+
+  const esito = await eseguiVerificaModerazione({
+    env,
+    accessToken,
+    configurazione
+  });
+
+  if (esito.ok) return esito;
+
+  const oggi = new Date().toISOString().slice(0, 10);
+
+  try {
+    await notificaAmministratoriServer({
+      env,
+      accessToken,
+      attore: { uid: `verifica_moderazione_${oggi}` },
+      type: "pending",
+      title: "⚠️ Moderazione IA da controllare",
+      testo: esito.messaggio || "La verifica automatica non è passata.",
+      inviaPush: true
+    });
+  } catch (errore) {
+    console.error(
+      "Avviso verifica moderazione non inviato:",
+      errore
+    );
+  }
+
+  return esito;
 }
 
 /*
@@ -5705,16 +6020,32 @@ export default {
         }
       );
 
+    /*
+     * Una volta al giorno controlla che Gemini esista, sia aggiornato e
+     * risponda. Gli admin ricevono un avviso solo se qualcosa non va.
+     */
+    const verificaModerazione =
+      verificaModerazionePeriodica(env).catch(
+        (errore) => {
+          console.error(
+            "Errore verifica moderazione:",
+            errore
+          );
+        }
+      );
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
       ctx.waitUntil(analisiInstagram);
       ctx.waitUntil(recuperoNotifiche);
+      ctx.waitUntil(verificaModerazione);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
       await analisiInstagram;
       await recuperoNotifiche;
+      await verificaModerazione;
     }
   },
 
@@ -5939,7 +6270,13 @@ export default {
             chiaveSuggerimento:
               configurazione.chiave.length > 4
                 ? `…${configurazione.chiave.slice(-4)}`
-                : ""
+                : "",
+            ultimaVerifica:
+              configurazione.ultimaVerifica,
+            ultimaVerificaOk:
+              configurazione.ultimaVerificaOk,
+            ultimaVerificaMessaggio:
+              configurazione.ultimaVerificaMessaggio
           },
           200,
           origin,
@@ -5957,6 +6294,86 @@ export default {
             error:
               errore.message ||
               "Errore della configurazione moderazione."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Verifica immediata chiesta dal pannello: il modello esiste, la
+     * versione e' aggiornata e Gemini risponde davvero.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/moderation/test"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const configurazione =
+          await leggiConfigurazioneModerazione({
+            env,
+            accessToken
+          });
+
+        const esito = await eseguiVerificaModerazione({
+          env,
+          accessToken,
+          configurazione
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            ok: esito.ok,
+            aggiornato: esito.aggiornato,
+            modello: esito.modello,
+            suggerimento: esito.suggerimento,
+            riconosceProva: esito.riconosceProva,
+            messaggio: esito.messaggio,
+            controllatoIl: esito.controllatoIl
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /moderation/test:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Verifica della moderazione non riuscita."
           },
           500,
           origin,

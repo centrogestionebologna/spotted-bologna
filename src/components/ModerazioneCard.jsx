@@ -2,8 +2,24 @@ import { useEffect, useState } from "react";
 
 import {
   leggiConfigurazioneModerazione,
-  salvaConfigurazioneModerazione
+  salvaConfigurazioneModerazione,
+  verificaModerazione
 } from "../services/moderazioneAI";
+
+const formattaVerifica = (valore) => {
+  if (!valore) return "Mai";
+
+  const data = new Date(valore);
+
+  if (Number.isNaN(data.getTime())) return "Mai";
+
+  return data.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+};
 
 /*
  * Una sola card per tutta la moderazione: IA di Gemini, istruzioni
@@ -30,6 +46,13 @@ function ModerazioneCard({
   const [salvataggio, setSalvataggio] = useState(false);
   const [errore, setErrore] = useState("");
   const [messaggio, setMessaggio] = useState("");
+  const [verificaInCorso, setVerificaInCorso] = useState(false);
+  const [ultimaVerifica, setUltimaVerifica] = useState(null);
+  const [ultimaVerificaOk, setUltimaVerificaOk] =
+    useState(false);
+  const [ultimaVerificaMessaggio, setUltimaVerificaMessaggio] =
+    useState("");
+  const [esitoVerifica, setEsitoVerifica] = useState(null);
 
   const applicaConfigurazione = (risultato) => {
     setAttiva(risultato.attiva === true);
@@ -42,6 +65,13 @@ function ModerazioneCard({
       Array.isArray(risultato.istruzioni)
         ? risultato.istruzioni
         : []
+    );
+    setUltimaVerifica(risultato.ultimaVerifica || null);
+    setUltimaVerificaOk(
+      risultato.ultimaVerificaOk === true
+    );
+    setUltimaVerificaMessaggio(
+      risultato.ultimaVerificaMessaggio || ""
     );
   };
 
@@ -124,6 +154,34 @@ function ModerazioneCard({
 
     setAttiva(nuovo);
     salva({ attivo: nuovo });
+  };
+
+  const eseguiVerifica = async () => {
+    setErrore("");
+    setMessaggio("");
+    setEsitoVerifica(null);
+    setVerificaInCorso(true);
+
+    try {
+      const risultato = await verificaModerazione();
+
+      setEsitoVerifica(risultato);
+      setUltimaVerifica(
+        risultato.controllatoIl ||
+          new Date().toISOString()
+      );
+      setUltimaVerificaOk(risultato.ok === true);
+      setUltimaVerificaMessaggio(
+        risultato.messaggio || ""
+      );
+    } catch (erroreVerifica) {
+      setErrore(
+        erroreVerifica.message ||
+          "Verifica non riuscita."
+      );
+    } finally {
+      setVerificaInCorso(false);
+    }
   };
 
   const aggiungiIstruzione = () => {
@@ -270,6 +328,49 @@ function ModerazioneCard({
       {messaggio && (
         <p className="moderazione-avviso">{messaggio}</p>
       )}
+
+      <div className="moderazione-verifica">
+        <p className="community-chart-note">
+          {ultimaVerifica
+            ? `Ultimo controllo: ${formattaVerifica(
+                ultimaVerifica
+              )} · ${
+                ultimaVerificaOk
+                  ? "funziona"
+                  : "da controllare"
+              }${
+                ultimaVerificaMessaggio
+                  ? ` — ${ultimaVerificaMessaggio}`
+                  : ""
+              }`
+            : "Controllo automatico non ancora eseguito: parte da solo entro un'ora dall'attivazione."}
+        </p>
+
+        <button
+          type="button"
+          className="community-secondary-btn"
+          onClick={eseguiVerifica}
+          disabled={verificaInCorso || caricamento}
+        >
+          {verificaInCorso
+            ? "Controllo Gemini…"
+            : "🔍 Verifica funzionamento"}
+        </button>
+
+        {esitoVerifica && (
+          <p
+            className={`moderazione-avviso${
+              esitoVerifica.ok ? "" : " is-errore"
+            }`}
+          >
+            {esitoVerifica.ok ? "✅ " : "⚠️ "}
+            {esitoVerifica.messaggio}
+            {esitoVerifica.suggerimento
+              ? ` Modello consigliato: ${esitoVerifica.suggerimento}.`
+              : ""}
+          </p>
+        )}
+      </div>
 
       <div className="moderazione-sezione">
         <div className="community-card-head">

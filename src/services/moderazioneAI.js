@@ -97,6 +97,37 @@ export const leggiConfigurazioneModerazione = async () => {
   return risultato;
 };
 
+/*
+ * Verifica immediata: modello esistente, versione aggiornata e
+ * risposta reale di Gemini sul testo di prova.
+ */
+export const verificaModerazione = async () => {
+  const idToken = await leggiTokenUtente();
+
+  const risposta = await fetch(
+    `${WORKER_URL}/moderation/test`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`
+      }
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok || !risultato.success) {
+    throw new Error(
+      risultato.error ||
+        `Errore Worker (${risposta.status}).`
+    );
+  }
+
+  return risultato;
+};
+
 export const salvaConfigurazioneModerazione = async ({
   attivo,
   modello,
