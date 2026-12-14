@@ -68,6 +68,40 @@ export const controllaTestoModerazione = async (testo) => {
 };
 
 /*
+ * Spotted appena salvato: il Worker risponde subito e controlla dopo.
+ * Chi scrive non aspetta Gemini.
+ */
+export const moderazioneSpottedInCoda = async (
+  pendingPostId
+) => {
+  const risposta = await fetch(
+    `${WORKER_URL}/moderate-spotted`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        pendingPostId: String(pendingPostId || "")
+      })
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => ({}));
+
+  if (!risposta.ok || !risultato.success) {
+    throw new Error(
+      risultato.error ||
+        `Errore Worker (${risposta.status}).`
+    );
+  }
+
+  return risultato;
+};
+
+/*
  * Configurazione visibile dagli admin: mai la chiave intera, solo se
  * esiste e le ultime cifre.
  */

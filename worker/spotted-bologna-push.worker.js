@@ -1096,6 +1096,38 @@ async function scriviDocumentoConServiceAccount({
   return risposta.json();
 }
 
+/* Elimina un documento Firestore con il service account. */
+async function eliminaDocumentoConServiceAccount({
+  env,
+  accessToken,
+  percorso
+}) {
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/${percorso}`;
+
+  const risposta = await fetch(endpoint, {
+    method: "DELETE",
+    headers: {
+      Authorization: `Bearer ${accessToken}`
+    }
+  });
+
+  if (!risposta.ok && risposta.status !== 404) {
+    console.error(
+      "Errore cancellazione documento Firestore:",
+      await risposta.text()
+    );
+
+    throw new Error(
+      "Impossibile cancellare il documento su Firestore."
+    );
+  }
+
+  return true;
+}
+
 /* ------------------------------------------------------------------ *
  * Instagram
  * ------------------------------------------------------------------ */
@@ -5339,6 +5371,237 @@ const TESTO_PROVA_MODERAZIONE =
   "Vendo il mio nuovo corso di trading: sconto del 50% solo oggi! " +
   "Scrivimi su Instagram @mario.trading";
 
+/*
+ * Controllo di uno spotted appena inviato.
+ *
+ * Lo spotted sta in pendingPosts con moderationState "verifica": lo
+ * vede solo chi ha i permessi degli admin, e il Worker lo decide.
+ * Se Gemini approva, lo spotted passa in posts; se trova un problema
+ * resta in pending con il motivo.
+ */
+async function moderaSpottedInCoda({
+  env,
+  accessToken,
+  pendingPostId
+}) {
+  const percorso =
+    `pendingPosts/${encodeURIComponent(
+      pendingPostId
+    )}`;
+
+  const documento =
+    await leggiDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso
+    }).catch(() => null);
+
+  if (!documento) {
+    return "sparito";
+  }
+
+  const fields = documento.fields || {};
+
+  /* Gia' deciso da un altro giro: non tocco niente. */
+  if (
+    valoreFirestore(fields.moderationState) !==
+    "verifica"
+  ) {
+    return "gia deciso";
+  }
+
+  const testo = String(
+    valoreFirestore(fields.text) || ""
+  ).trim();
+
+  const autoreId =
+    valoreFirestore(fields.authorId) || "anonimo";
+
+  const foto = valoreFirestore(fields.photo);
+
+  const motivoIniziale = String(
+    valoreFirestore(fields.flagReason) || ""
+  ).trim();
+
+  /*
+   * Regole decise dagli admin (tutti gli spotted da approvare, foto
+   * da approvare): non serve l'IA, resta in pending.
+   */
+  if (
+    valoreFirestore(fields.approvalRequired) === true
+  ) {
+    await scriviDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso,
+      fields: {
+        moderationState: { stringValue: "pending" }
+      },
+      campiAggiornati: ["moderationState"]
+    });
+
+    await notificaSpottedPending({
+      env,
+      accessToken,
+      pendingPostId,
+      testo,
+      autoreId
+    });
+
+    return "pending";
+  }
+
+  let flagIA = false;
+  let motivoIA = "";
+
+  if (testo) {
+    try {
+      const configurazione =
+        await leggiConfigurazioneModerazione({
+          env,
+          accessToken
+        });
+
+      if (
+        configurazione.attivo === true &&
+        configurazione.chiave
+      ) {
+        const verdetto = await chiamaGemini({
+          configurazione,
+          testo
+        });
+
+        flagIA = verdetto.flagged === true;
+        motivoIA = String(
+          verdetto.motivo || ""
+        ).trim();
+      }
+    } catch (erroreIA) {
+      /*
+       * Un guasto dell'IA non blocca lo spotted: le regole locali del
+       * browser hanno gia' fatto il primo filtro.
+       */
+      console.warn(
+        "Controllo IA dello spotted non riuscito:",
+        erroreIA.message
+      );
+    }
+  }
+
+  if (flagIA) {
+    const motivo = [
+      motivoIniziale,
+      `IA: ${motivoIA || "contenuto da approvare"}`
+    ]
+      .filter(Boolean)
+      .join(" · ")
+      .slice(0, 300);
+
+    await scriviDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso,
+      fields: {
+        moderationState: { stringValue: "pending" },
+        flagReason: { stringValue: motivo }
+      },
+      campiAggiornati: ["moderationState", "flagReason"]
+    });
+
+    await notificaSpottedPending({
+      env,
+      accessToken,
+      pendingPostId,
+      testo,
+      autoreId
+    });
+
+    return "pending";
+  }
+
+  /* Approvato: copio i campi utili in posts. */
+  const campiPost = {
+    text: { stringValue: testo },
+    authorId: { stringValue: autoreId },
+    createdAt: {
+      stringValue:
+        valoreFirestore(fields.createdAt) ||
+        new Date().toISOString()
+    },
+    status: { stringValue: "published" },
+    reports: { integerValue: "0" },
+    reportedBy: { arrayValue: { values: [] } }
+  };
+
+  if (foto) {
+    campiPost.photo = { stringValue: foto };
+    campiPost.hasPhoto = { booleanValue: true };
+  }
+
+  const creato =
+    await creaDocumentoConServiceAccount({
+      env,
+      accessToken,
+      collectionId: "posts",
+      fields: campiPost
+    });
+
+  const nuovoPostId =
+    creato?.name?.split("/").pop() || "";
+
+  await eliminaDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso
+  });
+
+  await notificaAmministratoriServer({
+    env,
+    accessToken,
+    attore: { uid: autoreId },
+    type: "new-post",
+    title: "📝 Nuovo spotted pubblicato",
+    testo:
+      testo || "📷 Spotted con foto pubblicato.",
+    postId: nuovoPostId,
+    inviaPush: true
+  }).catch((errore) => {
+    console.error(
+      "Notifica spotted pubblicato non riuscita:",
+      errore
+    );
+  });
+
+  return "pubblicato";
+}
+
+async function notificaSpottedPending({
+  env,
+  accessToken,
+  pendingPostId,
+  testo,
+  autoreId
+}) {
+  await notificaAmministratoriServer({
+    env,
+    accessToken,
+    attore: { uid: autoreId || "anonimo" },
+    type: "pending",
+    title: "📩 Nuovo spotted da approvare",
+    testo: (testo || "📷 Spotted con foto in attesa.").slice(
+      0,
+      240
+    ),
+    postId: pendingPostId,
+    inviaPush: true
+  }).catch((errore) => {
+    console.error(
+      "Notifica spotted pending non riuscita:",
+      errore
+    );
+  });
+}
+
 const ORE_TRA_VERIFICHE = 20;
 
 const MODELLO_GEMINI_RE =
@@ -5972,6 +6235,40 @@ async function recuperaNotificheMancanti(env) {
       continue;
     }
 
+    /*
+     * Spotted ancora in controllo dopo due minuti: la richiesta e'
+     * andata persa (rete, pagina chiusa, errore). Riprovo qui, cosi'
+     * non resta in sospeso per sempre.
+     */
+    if (
+      valoreFirestore(post.fields.moderationState) ===
+      "verifica"
+    ) {
+      const creatoIl = Date.parse(
+        valoreFirestore(post.fields.createdAt) || ""
+      );
+
+      if (
+        !Number.isFinite(creatoIl) ||
+        Date.now() - creatoIl > 120000
+      ) {
+        try {
+          await moderaSpottedInCoda({
+            env,
+            accessToken,
+            pendingPostId: post.id
+          });
+        } catch (erroreCoda) {
+          console.error(
+            "Ripresa del controllo in coda non riuscita:",
+            erroreCoda
+          );
+        }
+
+        continue;
+      }
+    }
+
     try {
       await notificaAmministratoriServer({
         env,
@@ -6124,7 +6421,7 @@ export default {
     }
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const origin =
       request.headers.get("Origin") || "";
 
@@ -6237,6 +6534,113 @@ export default {
             error:
               errore.message ||
               "Errore della moderazione automatica."
+          },
+          502,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Spotted appena inviato.
+     *
+     * Il browser salva lo spotted in pendingPosts e chiama qui: la
+     * risposta parte subito, il controllo di Gemini gira dopo (in
+     * background). Chi scrive non aspetta l'IA, e i clic ripetuti non
+     * creano una coda di controlli.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/moderate-spotted"
+    ) {
+      try {
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const pendingPostId = String(
+          corpo.pendingPostId || ""
+        ).trim();
+
+        if (!pendingPostId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Spotted mancante."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const documento =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso:
+              `pendingPosts/` +
+              `${encodeURIComponent(pendingPostId)}`
+          });
+
+        if (!documento) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Lo spotted non esiste."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const controllo = moderaSpottedInCoda({
+          env,
+          accessToken,
+          pendingPostId
+        }).catch((errore) => {
+          console.error(
+            "Controllo dello spotted in coda non riuscito:",
+            errore
+          );
+        });
+
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(controllo);
+        } else {
+          await controllo;
+        }
+
+        return rispostaJson(
+          {
+            success: true,
+            presoInCarico: true
+          },
+          202,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /moderate-spotted:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore del controllo automatico."
           },
           502,
           origin,

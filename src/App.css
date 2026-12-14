@@ -1974,6 +1974,58 @@ details summary {
 }
 
 /* Pannelli aperti da nickname e campanella. */
+/* Pop up "stiamo controllando il tuo spotted" */
+.spotted-check-sfondo {
+  z-index: 90;
+  cursor: progress;
+}
+
+.spotted-check-popup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+
+  width: min(360px, 100%);
+  padding: 26px 22px;
+
+  border-radius: 22px;
+  border: 1px solid rgba(244, 197, 66, 0.28);
+  background: #151515;
+
+  text-align: center;
+}
+
+.spotted-check-giro {
+  width: 34px;
+  height: 34px;
+
+  border-radius: 50%;
+  border: 3px solid rgba(244, 197, 66, 0.25);
+  border-top-color: #f4c542;
+
+  animation: spotted-check-gira 0.9s linear infinite;
+}
+
+.spotted-check-popup strong {
+  font-size: 17px;
+  color: #f6f6f6;
+}
+
+.spotted-check-popup p {
+  margin: 0;
+
+  font-size: 14px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+@keyframes spotted-check-gira {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .pannello-sfondo {
   position: fixed;
   inset: 0;

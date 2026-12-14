@@ -6,7 +6,10 @@ import AdminPanel from "./components/AdminPanel";
 import CommunityDashboard from "./components/CommunityDashboard";
 import ManutenzionePage from "./components/ManutenzionePage";
 import { analizzaPubblicita } from "./utils/moderazione";
-import { controllaTestoModerazione } from "./services/moderazioneAI";
+import {
+  controllaTestoModerazione,
+  moderazioneSpottedInCoda
+} from "./services/moderazioneAI";
 import { registraEvento } from "./utils/registro";
 import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
@@ -597,6 +600,29 @@ const [notifyModules, setNotifyModules] =
 
   const [ultimoInvio, setUltimoInvio] =
   useState(0);
+
+  const [spottedInInvio, setSpottedInInvio] =
+  useState(false);
+
+  const [
+  controlloSpottedAperto,
+  setControlloSpottedAperto
+] = useState(false);
+
+  /*
+   * Il pop up del controllo si chiude da solo: serve solo a evitare
+   * che chi scrive prema di nuovo Invia.
+   */
+  useEffect(() => {
+    if (!controlloSpottedAperto) return undefined;
+
+    const timer = setTimeout(
+      () => setControlloSpottedAperto(false),
+      6000
+    );
+
+    return () => clearTimeout(timer);
+  }, [controlloSpottedAperto]);
 
 const [gruppoInModifica, setGruppoInModifica] =
   useState(null);
@@ -1454,9 +1480,14 @@ setPosts(lista);
     const lista = [];
 
     snapshot.forEach((docu) => {
+      const dati = docu.data();
+
+      /* Gli spotted in controllo compaiono solo quando è deciso. */
+      if (dati.moderationState === "verifica") return;
+
       lista.push({
         id: docu.id,
-        ...docu.data()
+        ...dati
       });
     });
 
@@ -1471,18 +1502,32 @@ setPosts(lista);
       collection(db, "pendingPosts"),
       async (snapshot) => {
         if (snapshot.metadata.fromCache) return;
-        setPendingPosts(snapshot.docs.map((postDoc) => ({
-          id: postDoc.id,
-          ...postDoc.data()
-        })));
+        setPendingPosts(
+          snapshot.docs
+            .filter(
+              (postDoc) =>
+                postDoc.data().moderationState !==
+                "verifica"
+            )
+            .map((postDoc) => ({
+              id: postDoc.id,
+              ...postDoc.data()
+            }))
+        );
 
-        const pendingDaNotificare = primoSnapshotServer
-          ? snapshot.docs
-          : snapshot.docChanges()
-              .filter((change) =>
-                change.type === "added" && !change.doc.data().originalId
-              )
-              .map((change) => change.doc);
+        const pendingDaNotificare = (
+          primoSnapshotServer
+            ? snapshot.docs
+            : snapshot.docChanges()
+                .filter((change) =>
+                  change.type === "added" && !change.doc.data().originalId
+                )
+                .map((change) => change.doc)
+        ).filter(
+          (pendingDoc) =>
+            pendingDoc.data().moderationState !==
+            "verifica"
+        );
         primoSnapshotServer = false;
         if (pendingDaNotificare.length === 0) return;
 
@@ -2292,6 +2337,11 @@ const pubblicaRispostaDomanda = async (
 const inviaSpotted = async () => {
   const adesso = Date.now();
 
+  /* Un clic solo: il secondo non deve creare un altro spotted. */
+  if (spottedInInvio) {
+    return;
+  }
+
   if (adesso - ultimoInvio < 30000) {
     alert(
       "Attendi 30 secondi prima di inviare un altro spotted."
@@ -2319,53 +2369,31 @@ const inviaSpotted = async () => {
     return;
   }
 
-  const testoMinuscolo =
-    testoPulito.toLowerCase();
+  const testoMinuscolo = testoPulito.toLowerCase();
 
-  const contieneParolaVietata =
-    paroleVietate.some((parola) => {
-      const parolaVietata =
-        String(parola.word || "")
-          .trim()
-          .toLowerCase();
+  const contieneParolaVietata = paroleVietate.some(
+    (parola) => {
+      const parolaVietata = String(parola.word || "")
+        .trim()
+        .toLowerCase();
 
       return (
         parolaVietata &&
-        testoMinuscolo.includes(
-          parolaVietata
-        )
+        testoMinuscolo.includes(parolaVietata)
       );
-    });
+    }
+  );
 
   /*
-   * La pubblicità viene sempre messa in moderazione, anche quando
-   * la pubblicazione automatica è attiva.
+   * La pubblicità viene sempre messa in moderazione, anche quando la
+   * pubblicazione automatica è attiva.
    */
-  const analisiAnnuncio =
-    analizzaPubblicita(testoPulito);
-
-  /*
-   * Controllo con Gemini: insulti, allusioni sessuali, pubblicità e
-   * contatti personali. Se l'IA non risponde si va avanti con le
-   * regole locali, senza bloccare lo spotted.
-   */
-  const controlloIA =
-    await controllaTestoModerazione(testoPulito);
+  const analisiAnnuncio = analizzaPubblicita(testoPulito);
 
   const motiviModerazione = [];
 
   if (analisiAnnuncio.rilevata) {
-    motiviModerazione.push(
-      analisiAnnuncio.flagReason
-    );
-  }
-
-  if (controlloIA.flagged) {
-    motiviModerazione.push(
-      controlloIA.motivo
-        ? `IA: ${controlloIA.motivo}`
-        : "IA: contenuto da approvare"
-    );
+    motiviModerazione.push(analisiAnnuncio.flagReason);
   }
 
   if (contieneParolaVietata) {
@@ -2374,105 +2402,114 @@ const inviaSpotted = async () => {
 
   /*
    * Le foto vanno sempre in moderazione: le parole vietate non
-   * controllano un'immagine. La scelta si cambia dalla Dashboard
-   * Community, sezione Regole.
+   * controllano un'immagine.
    */
   const fotoDaApprovare =
     Boolean(fotoPulita) && approvalEnabledPhotos;
 
-  const vaInModerazione =
+  /* Questi casi non hanno bisogno dell'IA: pending subito. */
+  const decisioneLocale =
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
-    controlloIA.flagged ||
     approvalEnabledPosts ||
     fotoDaApprovare;
+
+  /* Testo senza regole locali: lo controlla Gemini dopo. */
+  const daControllareConIA =
+    !decisioneLocale && Boolean(testoPulito);
 
   const nuovoPost = {
     text: testoPulito,
     authorId: user?.uid || "anonimo",
     createdAt: new Date().toISOString(),
-    status: vaInModerazione
-      ? "pending"
-      : "published",
+    status: "pending",
     reports: 0,
     reportedBy: [],
     ...(fotoPulita
       ? { photo: fotoPulita, hasPhoto: true }
       : {}),
+    approvalRequired: decisioneLocale,
     flagReason:
       motiviModerazione.length > 0
         ? motiviModerazione.join(" · ")
-        : null
+        : null,
+    moderationState: daControllareConIA
+      ? "verifica"
+      : "pending"
   };
 
   /*
-   * Il campo si svuota prima di toccare il server: salvataggio, push e
-   * ricarico del feed avvengono dopo, senza far aspettare chi scrive.
+   * Il campo si svuota subito: chi scrive non aspetta né il server né
+   * la moderazione.
    */
   setUltimoInvio(Date.now());
   setSpottedText("");
   setSpottedFoto("");
+  setSpottedInInvio(true);
 
   try {
-    if (vaInModerazione) {
-      const pendingRef = await addDoc(
-        collection(db, "pendingPosts"),
-        nuovoPost
-      );
-      console.log(
-        "Pending creato correttamente:",
-        pendingRef.id
+    /*
+     * Lo spotted da controllare entra nella lista interna:
+     * pendingPosts con moderationState "verifica". Nel feed non
+     * compare finché il controllo non è finito.
+     */
+    const pendingRef = await addDoc(
+      collection(db, "pendingPosts"),
+      nuovoPost
+    );
+
+    if (daControllareConIA) {
+      setControlloSpottedAperto(true);
+
+      /*
+       * Il Worker risponde subito e controlla dopo: se Gemini mette
+       * molto tempo, chi scrive non resta fermo. Se il Worker non
+       * risponde, lo spotted resta in pending per gli admin.
+       */
+      await moderazioneSpottedInCoda(pendingRef.id).catch(
+        async (erroreControllo) => {
+          console.warn(
+            "Controllo automatico non avviato:",
+            erroreControllo
+          );
+
+          await updateDoc(
+            doc(db, "pendingPosts", pendingRef.id),
+            {
+              moderationState: "pending",
+              flagReason:
+                "Controllo automatico non disponibile"
+            }
+          ).catch(() => {});
+        }
       );
 
       registraEvento({
-        azione: "Spotted inviato in pending",
+        azione: "Spotted inviato in controllo",
         dettaglio: (nuovoPost.text || "").slice(0, 200),
         autore: savedNickname || "Ospite",
         autoreId: user?.uid || "anonimo",
         categoria: "pending"
       });
 
-      /*
-       * La notifica agli amministratori la manda il Worker: cosi'
-       * arriva anche se in quel momento nessun admin ha l'app aperta.
-       * Chi pubblica senza account non ha un token Firebase, quindi
-       * passa dall'endpoint pubblico che rilegge lo spotted.
-       */
-      const avvisoPending = user
-        ? notificaNuovoPending(pendingRef.id)
-        : notificaSpottedAnonimo({
-            pendingPostId: pendingRef.id
-          });
-
-      /*
-       * Attesa breve: la notifica parte prima dell'avviso a schermo,
-       * cosi' non si perde se la pagina viene chiusa subito dopo.
-       */
-      await avvisoPending.catch(
-        (erroreNotifica) => {
-          console.warn(
-            "Spotted in moderazione, notifica non inviata:",
-            erroreNotifica
-          );
-        }
-      );
-
       if (isAdmin) {
         caricaPendingPosts();
       }
 
-      alert(
-        "Il tuo spotted è stato inviato per l'approvazione."
-      );
-    } else {
+      return;
+    }
+
+    /* Solo foto, senza approvazione richiesta: pubblica subito. */
+    if (!decisioneLocale) {
       const postRef = await addDoc(
         collection(db, "posts"),
-        nuovoPost
-      );
-
-      console.log(
-        "Spotted pubblicato automaticamente:",
-        postRef.id
+        {
+          ...nuovoPost,
+          status: "published",
+          approvalRequired: false,
+          moderationState: null,
+          flagReason: null
+        }
       );
 
       if (user) {
@@ -2492,11 +2529,6 @@ const inviaSpotted = async () => {
           );
         });
       } else {
-        /*
-         * Senza account non c'e' un Firebase ID token: lo spotted
-         * viene notificato dall'endpoint pubblico, che rilegge il
-         * documento con il service account.
-         */
         await notificaSpottedAnonimo({
           postId: postRef.id
         }).catch((erroreNotifica) => {
@@ -2509,10 +2541,43 @@ const inviaSpotted = async () => {
 
       caricaPost();
 
-      alert(
-        "Il tuo spotted è stato pubblicato."
-      );
+      alert("Il tuo spotted è stato pubblicato.");
+
+      return;
     }
+
+    registraEvento({
+      azione: "Spotted inviato in pending",
+      dettaglio: (nuovoPost.text || "").slice(0, 200),
+      autore: savedNickname || "Ospite",
+      autoreId: user?.uid || "anonimo",
+      categoria: "pending"
+    });
+
+    /*
+     * La notifica agli amministratori la manda il Worker: cosi'
+     * arriva anche se in quel momento nessun admin ha l'app aperta.
+     */
+    const avvisoPending = user
+      ? notificaNuovoPending(pendingRef.id)
+      : notificaSpottedAnonimo({
+          pendingPostId: pendingRef.id
+        });
+
+    await avvisoPending.catch((erroreNotifica) => {
+      console.warn(
+        "Spotted in moderazione, notifica non inviata:",
+        erroreNotifica
+      );
+    });
+
+    if (isAdmin) {
+      caricaPendingPosts();
+    }
+
+    alert(
+      "Il tuo spotted è stato inviato per l'approvazione."
+    );
   } catch (erroreSalvataggio) {
     console.error(
       "Errore durante l'invio dello spotted:",
@@ -2527,6 +2592,8 @@ const inviaSpotted = async () => {
     alert(
       "Non è stato possibile inviare lo spotted. Riprova."
     );
+  } finally {
+    setSpottedInInvio(false);
   }
 };
 
@@ -6289,8 +6356,9 @@ return (
         type="button"
         className="composer-submit"
         onClick={inviaSpotted}
+        disabled={spottedInInvio}
       >
-        🚀 Invia
+        {spottedInInvio ? "⏳ Invio…" : "🚀 Invia"}
       </button>
 
       <label
@@ -7901,6 +7969,34 @@ setRicercaSpotted(e.target.value)
   </details>
 )}
 
+  </div>
+)}
+
+{/* Controllo dello spotted in corso: evita invii ripetuti. */}
+{controlloSpottedAperto && (
+  <div
+    className="pannello-sfondo spotted-check-sfondo"
+    role="presentation"
+  >
+    <div
+      className="spotted-check-popup"
+      role="status"
+      aria-live="polite"
+    >
+      <span
+        className="spotted-check-giro"
+        aria-hidden="true"
+      />
+
+      <strong>
+        Stiamo controllando il tuo spotted
+      </strong>
+
+      <p>
+        Ci vuole qualche secondo. Non premere di nuovo
+        Invia: appena è pronto lo trovi nel feed.
+      </p>
+    </div>
   </div>
 )}
 
