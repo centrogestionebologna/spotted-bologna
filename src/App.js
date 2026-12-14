@@ -652,13 +652,57 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   };
 
   /*
+   * Legge il punto di partenza e di arrivo del gesto, sia col dito
+   * sia col mouse: sul computer basta premere e trascinare di lato.
+   */
+  const puntoDelGesto = (evento) => {
+    const tocco =
+      (evento.touches && evento.touches[0]) ||
+      (evento.changedTouches &&
+        evento.changedTouches[0]);
+
+    if (tocco) {
+      return { x: tocco.clientX, y: tocco.clientY };
+    }
+
+    if (
+      typeof evento.clientX === "number" &&
+      typeof evento.clientY === "number" &&
+      typeof evento.button === "number"
+    ) {
+      return { x: evento.clientX, y: evento.clientY };
+    }
+
+    return null;
+  };
+
+  /*
+   * Col mouse il gesto non parte da un campo di testo o da un menu:
+   * li' il trascinamento serve a scrivere o a selezionare.
+   */
+  const mouseBloccato = (evento) => {
+    if (evento.type !== "mousedown") return false;
+    if (evento.button !== 0) return true;
+
+    const elemento =
+      evento.target instanceof Element ? evento.target : null;
+
+    return Boolean(
+      elemento &&
+        elemento.closest(
+          "input, textarea, select, [contenteditable='true']"
+        )
+    );
+  };
+
+  /*
    * Il gesto dello swipe vale per tutto il foglio: a sinistra apre il
    * Direct, a destra lo chiude (o apre la pagina admin, per gli admin).
    */
   const avviaSwipePagina = (evento) => {
-    const tocco = evento.touches && evento.touches[0];
+    const punto = puntoDelGesto(evento);
 
-    if (!tocco) {
+    if (!punto || mouseBloccato(evento)) {
       swipePagina.current = null;
       return;
     }
@@ -667,8 +711,8 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       evento.target instanceof Element ? evento.target : null;
 
     swipePagina.current = {
-      x: tocco.clientX,
-      y: tocco.clientY,
+      x: punto.x,
+      y: punto.y,
 
       /* Sopra un pop up aperto il gesto non apre il Direct. */
       suFinestra: Boolean(
@@ -690,13 +734,12 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     /* Sopra un pop up aperto il gesto non apre il Direct. */
     if (partenza.suFinestra) return;
 
-    const tocco =
-      evento.changedTouches && evento.changedTouches[0];
+    const punto = puntoDelGesto(evento);
 
-    if (!tocco) return;
+    if (!punto) return;
 
-    const dx = tocco.clientX - partenza.x;
-    const dy = Math.abs(tocco.clientY - partenza.y);
+    const dx = punto.x - partenza.x;
+    const dy = Math.abs(punto.y - partenza.y);
 
     /*
      * Conta solo il movimento: basta che vada di lato. Il gesto
@@ -785,9 +828,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   };
 
   const avviaSwipeAdminHub = (evento) => {
-    const tocco = evento.touches && evento.touches[0];
+    const punto = puntoDelGesto(evento);
 
-    if (!tocco) {
+    if (!punto || mouseBloccato(evento)) {
       swipeAdminHub.current = null;
       return;
     }
@@ -800,8 +843,8 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       : null;
 
     swipeAdminHub.current = {
-      x: tocco.clientX,
-      y: tocco.clientY,
+      x: punto.x,
+      y: punto.y,
       fila,
       filaScorrimento: fila ? fila.scrollLeft : 0,
       nelContenuto: Boolean(
@@ -817,10 +860,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     if (!partenza) return;
 
-    const tocco =
-      evento.changedTouches && evento.changedTouches[0];
+    const punto = puntoDelGesto(evento);
 
-    if (!tocco) return;
+    if (!punto) return;
 
     /* La fila ha scorso davvero: il gesto era suo, non della pagina. */
     if (
@@ -830,8 +872,8 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       return;
     }
 
-    const dx = tocco.clientX - partenza.x;
-    const dy = Math.abs(tocco.clientY - partenza.y);
+    const dx = punto.x - partenza.x;
+    const dy = Math.abs(punto.y - partenza.y);
 
     /* Solo dal contenuto: la testa e le schede admin restano fuori. */
     if (partenza.nelContenuto && dx < -80 && dy < 70) {
@@ -5582,6 +5624,8 @@ return (
     }`}
     onTouchStart={avviaSwipePagina}
     onTouchEnd={chiudiSwipePagina}
+    onMouseDown={avviaSwipePagina}
+    onMouseUp={chiudiSwipePagina}
   >
 
     {user && (
@@ -6873,6 +6917,8 @@ return (
     aria-labelledby="admin-hub-titolo"
     onTouchStart={avviaSwipeAdminHub}
     onTouchEnd={chiudiSwipeAdminHub}
+    onMouseDown={avviaSwipeAdminHub}
+    onMouseUp={chiudiSwipeAdminHub}
   >
     <div className="admin-hub-head">
       <div>
