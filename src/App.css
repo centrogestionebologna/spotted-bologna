@@ -9892,3 +9892,51 @@ details summary {
 
   box-shadow: none;
 }
+
+/* Moderazione in un'unica card (Dashboard Community) */
+.moderazione-campi {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  margin: 14px 0;
+}
+
+.moderazione-campo {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.moderazione-campo input {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.28);
+  color: inherit;
+  font-size: 14px;
+}
+
+.moderazione-sezione {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.moderazione-sezione .community-word-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.moderazione-avviso {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: #7ef0c0;
+}
+
+.moderazione-avviso.is-errore {
+  color: #ff9a9a;
+}

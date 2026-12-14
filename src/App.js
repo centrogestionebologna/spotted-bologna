@@ -6,6 +6,7 @@ import AdminPanel from "./components/AdminPanel";
 import CommunityDashboard from "./components/CommunityDashboard";
 import ManutenzionePage from "./components/ManutenzionePage";
 import { analizzaPubblicita } from "./utils/moderazione";
+import { controllaTestoModerazione } from "./services/moderazioneAI";
 import { registraEvento } from "./utils/registro";
 import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
@@ -2147,6 +2148,33 @@ const pubblicaRispostaDomanda = async (
    * La risposta è uno spotted a tutti gli effetti: finisce nella
    * stessa collezione del feed, senza autore e con la domanda allegata.
    */
+  /*
+   * Anche le risposte passano dalla moderazione: parole vietate,
+   * pubblicità e controllo Gemini.
+   */
+  const analisiRisposta = analizzaPubblicita(testo);
+  const controlloRisposta =
+    await controllaTestoModerazione(testo);
+
+  const motiviRisposta = [];
+
+  if (analisiRisposta.rilevata) {
+    motiviRisposta.push(analisiRisposta.flagReason);
+  }
+
+  if (controlloRisposta.flagged) {
+    motiviRisposta.push(
+      controlloRisposta.motivo
+        ? `IA: ${controlloRisposta.motivo}`
+        : "IA: contenuto da approvare"
+    );
+  }
+
+  const flagReasonRisposta =
+    motiviRisposta.length > 0
+      ? motiviRisposta.join(" · ")
+      : null;
+
   const nuovoPost = {
     text: testo,
     ...(vuoleImmagine
@@ -2161,22 +2189,45 @@ const pubblicaRispostaDomanda = async (
     type: "questionAnswer",
     authorId: "anonimo",
     createdAt: new Date().toISOString(),
-    status: "published",
+    status: flagReasonRisposta
+      ? "pending"
+      : "published",
     reports: 0,
     reportedBy: [],
-    flagReason: null
+    flagReason: flagReasonRisposta
   };
+
+  /*
+   * Una risposta da approvare finisce in pending, come gli spotted.
+   * La notifica la manda il Worker, cosi' arriva anche ad app chiusa.
+   */
+  if (flagReasonRisposta) {
+    const pendingRef = await addDoc(
+      collection(db, "pendingPosts"),
+      nuovoPost
+    );
+
+    notificaSpottedAnonimo({
+      pendingPostId: pendingRef.id
+    }).catch((erroreNotifica) => {
+      console.warn(
+        "Risposta in moderazione, notifica non inviata:",
+        erroreNotifica
+      );
+    });
+
+    if (isAdmin) {
+      caricaPendingPosts();
+    }
+
+    return pendingRef.id;
+  }
 
   const postRef = await addDoc(
     collection(db, "posts"),
     nuovoPost
   );
 
-  /*
-   * Anche la risposta a una domanda è uno spotted anonimo: avvisa gli
-   * amministratori dal Worker, come per gli altri spotted pubblicati
-   * senza account, così la notifica arriva anche ad app chiusa.
-   */
   notificaSpottedAnonimo({
     postId: postRef.id
   }).catch((erroreNotifica) => {
@@ -2251,11 +2302,27 @@ const inviaSpotted = async () => {
   const analisiAnnuncio =
     analizzaPubblicita(testoPulito);
 
+  /*
+   * Controllo con Gemini: insulti, allusioni sessuali, pubblicità e
+   * contatti personali. Se l'IA non risponde si va avanti con le
+   * regole locali, senza bloccare lo spotted.
+   */
+  const controlloIA =
+    await controllaTestoModerazione(testoPulito);
+
   const motiviModerazione = [];
 
   if (analisiAnnuncio.rilevata) {
     motiviModerazione.push(
       analisiAnnuncio.flagReason
+    );
+  }
+
+  if (controlloIA.flagged) {
+    motiviModerazione.push(
+      controlloIA.motivo
+        ? `IA: ${controlloIA.motivo}`
+        : "IA: contenuto da approvare"
     );
   }
 
@@ -2274,6 +2341,7 @@ const inviaSpotted = async () => {
   const vaInModerazione =
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
+    controlloIA.flagged ||
     approvalEnabledPosts ||
     fotoDaApprovare;
 
@@ -2334,7 +2402,11 @@ const inviaSpotted = async () => {
             pendingPostId: pendingRef.id
           });
 
-      avvisoPending.catch(
+      /*
+       * Attesa breve: la notifica parte prima dell'avviso a schermo,
+       * cosi' non si perde se la pagina viene chiusa subito dopo.
+       */
+      await avvisoPending.catch(
         (erroreNotifica) => {
           console.warn(
             "Spotted in moderazione, notifica non inviata:",
@@ -2383,7 +2455,7 @@ const inviaSpotted = async () => {
          * viene notificato dall'endpoint pubblico, che rilegge il
          * documento con il service account.
          */
-        notificaSpottedAnonimo({
+        await notificaSpottedAnonimo({
           postId: postRef.id
         }).catch((erroreNotifica) => {
           console.warn(

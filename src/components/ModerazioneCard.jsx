@@ -1,0 +1,420 @@
+import { useEffect, useState } from "react";
+
+import {
+  leggiConfigurazioneModerazione,
+  salvaConfigurazioneModerazione
+} from "../services/moderazioneAI";
+
+/*
+ * Una sola card per tutta la moderazione: IA di Gemini, istruzioni
+ * personalizzate e parole vietate. La chiave API si scrive qui e resta
+ * sul Worker: il browser non la rilegge mai.
+ */
+function ModerazioneCard({
+  paroleVietate = [],
+  nuovaParola = "",
+  setNuovaParola = () => {},
+  aggiungiParolaVietata = () => {},
+  eliminaParolaVietata = () => {}
+}) {
+  const [attiva, setAttiva] = useState(false);
+  const [modello, setModello] = useState("gemini-2.5-flash");
+  const [apiKey, setApiKey] = useState("");
+  const [chiaveConfigurata, setChiaveConfigurata] =
+    useState(false);
+  const [chiaveSuggerimento, setChiaveSuggerimento] =
+    useState("");
+  const [istruzioni, setIstruzioni] = useState([]);
+  const [nuovaIstruzione, setNuovaIstruzione] = useState("");
+  const [caricamento, setCaricamento] = useState(true);
+  const [salvataggio, setSalvataggio] = useState(false);
+  const [errore, setErrore] = useState("");
+  const [messaggio, setMessaggio] = useState("");
+
+  const applicaConfigurazione = (risultato) => {
+    setAttiva(risultato.attiva === true);
+    setModello(
+      risultato.modello || "gemini-2.5-flash"
+    );
+    setChiaveConfigurata(risultato.chiaveConfigurata === true);
+    setChiaveSuggerimento(risultato.chiaveSuggerimento || "");
+    setIstruzioni(
+      Array.isArray(risultato.istruzioni)
+        ? risultato.istruzioni
+        : []
+    );
+  };
+
+  useEffect(() => {
+    let attivo = true;
+
+    const carica = async () => {
+      try {
+        const risultato =
+          await leggiConfigurazioneModerazione();
+
+        if (!attivo) return;
+
+        applicaConfigurazione(risultato);
+      } catch (erroreCaricamento) {
+        if (!attivo) return;
+
+        setErrore(
+          erroreCaricamento.message ||
+            "Impossibile leggere la configurazione della moderazione."
+        );
+      } finally {
+        if (attivo) setCaricamento(false);
+      }
+    };
+
+    carica();
+
+    return () => {
+      attivo = false;
+    };
+  }, []);
+
+  const salva = async (cambiamenti = {}) => {
+    setErrore("");
+    setMessaggio("");
+    setSalvataggio(true);
+
+    try {
+      const risultato =
+        await salvaConfigurazioneModerazione({
+          attivo:
+            cambiamenti.attivo !== undefined
+              ? cambiamenti.attivo
+              : attiva,
+          modello:
+            cambiamenti.modello !== undefined
+              ? cambiamenti.modello
+              : modello,
+          apiKey:
+            cambiamenti.apiKey !== undefined
+              ? cambiamenti.apiKey
+              : apiKey,
+          istruzioni:
+            cambiamenti.istruzioni !== undefined
+              ? cambiamenti.istruzioni
+              : istruzioni
+        });
+
+      applicaConfigurazione(risultato);
+      setApiKey("");
+      setMessaggio("✅ Moderazione aggiornata.");
+    } catch (erroreSalvataggio) {
+      setErrore(
+        erroreSalvataggio.message ||
+          "Salvataggio non riuscito."
+      );
+
+      /* Interruttore non salvato: torna allo stato del server. */
+      if (cambiamenti.attivo !== undefined) {
+        setAttiva(!cambiamenti.attivo);
+      }
+    } finally {
+      setSalvataggio(false);
+    }
+  };
+
+  const cambiaInterruttore = () => {
+    const nuovo = !attiva;
+
+    setAttiva(nuovo);
+    salva({ attivo: nuovo });
+  };
+
+  const aggiungiIstruzione = () => {
+    const pulita = nuovaIstruzione
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 240);
+
+    if (!pulita) return;
+
+    if (
+      istruzioni.some(
+        (voce) =>
+          voce.toLowerCase() === pulita.toLowerCase()
+      )
+    ) {
+      setErrore("Questa istruzione è già presente.");
+      return;
+    }
+
+    const aggiornate = [...istruzioni, pulita].slice(0, 30);
+
+    setIstruzioni(aggiornate);
+    setNuovaIstruzione("");
+    salva({ istruzioni: aggiornate });
+  };
+
+  const eliminaIstruzione = (istruzione) => {
+    const aggiornate = istruzioni.filter(
+      (voce) => voce !== istruzione
+    );
+
+    setIstruzioni(aggiornate);
+    salva({ istruzioni: aggiornate });
+  };
+
+  return (
+    <section className="community-card community-rules-wide moderazione-card">
+      <div className="community-card-head">
+        <div>
+          <h3>🧠 Moderazione</h3>
+          <span>
+            IA, istruzioni e parole vietate in un unico posto
+          </span>
+        </div>
+
+        <span className="community-card-badge">
+          {attiva ? "IA attiva" : "IA spenta"}
+        </span>
+      </div>
+
+      <p className="community-rules-text">
+        L'IA legge ogni spotted e lo manda in approvazione se
+        trova insulti, allusioni sessuali, pubblicità o un
+        contatto personale (Instagram, altri social, email,
+        telefono, inviti a scrivere in privato). Le parole
+        vietate e il controllo di pubblicità e link restano
+        attivi anche con l'IA spenta.
+      </p>
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={attiva}
+        className={`community-switch-row ${
+          attiva ? "is-on" : ""
+        }`}
+        onClick={cambiaInterruttore}
+        disabled={caricamento || salvataggio}
+      >
+        <span className="community-switch-copy">
+          <strong>🤖 Controllo con Gemini</strong>
+          <small>
+            {caricamento
+              ? "Leggo la configurazione…"
+              : attiva
+              ? "Ogni nuovo testo passa dall'IA prima di essere pubblicato"
+              : "Spento: restano solo parole vietate e regole automatiche"}
+          </small>
+        </span>
+
+        <span className="community-switch" aria-hidden="true">
+          <span />
+        </span>
+      </button>
+
+      <div className="moderazione-campi">
+        <label className="moderazione-campo">
+          <span>Modello Gemini</span>
+
+          <input
+            type="text"
+            value={modello}
+            onChange={(evento) =>
+              setModello(evento.target.value)
+            }
+            placeholder="gemini-2.5-flash"
+            aria-label="Modello Gemini"
+          />
+        </label>
+
+        <label className="moderazione-campo">
+          <span>Chiave API Google</span>
+
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(evento) =>
+              setApiKey(evento.target.value)
+            }
+            placeholder={
+              chiaveConfigurata
+                ? `Già salvata ${chiaveSuggerimento}`
+                : "Incolla la chiave API di Gemini"
+            }
+            aria-label="Chiave API Gemini"
+            autoComplete="off"
+          />
+        </label>
+      </div>
+
+      <p className="community-chart-note">
+        La chiave si crea su Google AI Studio
+        (aistudio.google.com/apikey) e resta sul Worker: non
+        viene salvata nel browser.
+        {chiaveConfigurata
+          ? " Una chiave è già collegata: lascia il campo vuoto per tenerla."
+          : ""}
+      </p>
+
+      <button
+        type="button"
+        className="community-primary-btn"
+        onClick={() => salva()}
+        disabled={salvataggio}
+      >
+        {salvataggio ? "Salvo…" : "Salva impostazioni IA"}
+      </button>
+
+      {errore && (
+        <p className="moderazione-avviso is-errore">{errore}</p>
+      )}
+
+      {messaggio && (
+        <p className="moderazione-avviso">{messaggio}</p>
+      )}
+
+      <div className="moderazione-sezione">
+        <div className="community-card-head">
+          <div>
+            <h3>📝 Comandi per l'IA</h3>
+            <span>
+              {istruzioni.length === 0
+                ? "Nessuna istruzione aggiunta"
+                : `${istruzioni.length} ${
+                    istruzioni.length === 1
+                      ? "istruzione"
+                      : "istruzioni"
+                  }`}
+            </span>
+          </div>
+        </div>
+
+        <form
+          className="community-word-form"
+          onSubmit={(evento) => {
+            evento.preventDefault();
+            aggiungiIstruzione();
+          }}
+        >
+          <input
+            type="text"
+            placeholder="Es. Blocca i riferimenti a scommesse e casino"
+            value={nuovaIstruzione}
+            onChange={(evento) =>
+              setNuovaIstruzione(evento.target.value)
+            }
+            aria-label="Nuova istruzione per l'IA"
+          />
+
+          <button
+            type="submit"
+            className="community-primary-btn"
+            disabled={salvataggio}
+          >
+            Aggiungi
+          </button>
+        </form>
+
+        <div className="community-word-list">
+          {istruzioni.length === 0 && (
+            <div className="community-empty">
+              Nessuna istruzione: l'IA usa le regole standard.
+            </div>
+          )}
+
+          {istruzioni.map((istruzione) => (
+            <div
+              className="community-word-row"
+              key={istruzione}
+            >
+              <span>{istruzione}</span>
+
+              <button
+                type="button"
+                className="community-word-delete"
+                onClick={() =>
+                  eliminaIstruzione(istruzione)
+                }
+                disabled={salvataggio}
+              >
+                Elimina
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="moderazione-sezione">
+        <div className="community-card-head">
+          <div>
+            <h3>🚫 Parole vietate</h3>
+            <span>
+              {paroleVietate.length}{" "}
+              {paroleVietate.length === 1
+                ? "parola bloccata"
+                : "parole bloccate"}
+            </span>
+          </div>
+        </div>
+
+        <form
+          className="community-word-form"
+          onSubmit={(evento) => {
+            evento.preventDefault();
+            aggiungiParolaVietata();
+          }}
+        >
+          <input
+            type="text"
+            placeholder="Nuova parola vietata"
+            value={nuovaParola}
+            onChange={(evento) =>
+              setNuovaParola(evento.target.value)
+            }
+            aria-label="Nuova parola vietata"
+          />
+
+          <button
+            type="submit"
+            className="community-primary-btn"
+          >
+            Aggiungi
+          </button>
+        </form>
+
+        <div className="community-word-list">
+          {paroleVietate.length === 0 && (
+            <div className="community-empty">
+              Nessuna parola vietata.
+            </div>
+          )}
+
+          {paroleVietate.map((parola) => (
+            <div
+              className="community-word-row"
+              key={parola.id}
+            >
+              <span>{parola.word}</span>
+
+              <button
+                type="button"
+                className="community-word-delete"
+                onClick={() =>
+                  eliminaParolaVietata(parola.id)
+                }
+              >
+                Elimina
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <p className="community-chart-note">
+        Link a social, marketplace, email, numeri di telefono,
+        linguaggio promozionale e profili citati vanno sempre in
+        approvazione, anche quando l'IA è spenta.
+      </p>
+    </section>
+  );
+}
+
+export default ModerazioneCard;

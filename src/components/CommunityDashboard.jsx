@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
+import ModerazioneCard from "./ModerazioneCard";
+
 import InstagramSettings from "./InstagramSettings";
 import InstagramAiPanel from "./InstagramAiPanel";
 import InstagramAnalytics from "./InstagramAnalytics";
@@ -690,108 +692,6 @@ function ModaleUtente({
   );
 }
 
-function ModaleParoleVietate({
-  parole,
-  nuovaParola,
-  setNuovaParola,
-  aggiungiParolaVietata,
-  eliminaParolaVietata,
-  onClose
-}) {
-  useEffect(() => {
-    const gestisciTasto = (evento) => {
-      if (evento.key === "Escape") onClose();
-    };
-
-    document.addEventListener("keydown", gestisciTasto);
-
-    return () =>
-      document.removeEventListener("keydown", gestisciTasto);
-  }, [onClose]);
-
-  return (
-    <div
-      className="pannello-sfondo"
-      role="presentation"
-      onClick={onClose}
-    >
-      <div
-        className="pannello community-words-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="community-words-modal-title"
-        onClick={(evento) => evento.stopPropagation()}
-      >
-        <div className="pannello-testa">
-          <h2 id="community-words-modal-title">
-            🚫 Parole vietate
-          </h2>
-
-          <button
-            type="button"
-            className="pannello-chiudi"
-            onClick={onClose}
-            aria-label="Chiudi parole vietate"
-          >
-            ×
-          </button>
-        </div>
-
-        <div className="pannello-corpo">
-          <p className="community-modal-note">
-            Gli spotted che contengono queste parole vanno
-            automaticamente in moderazione.
-          </p>
-
-          <form
-            className="community-word-form"
-            onSubmit={(evento) => {
-              evento.preventDefault();
-              aggiungiParolaVietata();
-            }}
-          >
-            <input
-              type="text"
-              placeholder="Nuova parola vietata"
-              value={nuovaParola}
-              onChange={(evento) =>
-                setNuovaParola(evento.target.value)
-              }
-              aria-label="Nuova parola vietata"
-            />
-
-            <button type="submit" className="community-primary-btn">
-              Aggiungi
-            </button>
-          </form>
-
-          <div className="community-word-list">
-            {parole.length === 0 && (
-              <div className="community-empty">
-                Nessuna parola vietata.
-              </div>
-            )}
-
-            {parole.map((parola) => (
-              <div className="community-word-row" key={parola.id}>
-                <span>{parola.word}</span>
-
-                <button
-                  type="button"
-                  className="community-word-delete"
-                  onClick={() => eliminaParolaVietata(parola.id)}
-                >
-                  Elimina
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function CommunityDashboard({
   utenti = [],
   posts = [],
@@ -842,7 +742,6 @@ function CommunityDashboard({
   const [ordinamento, setOrdinamento] = useState("recenti");
   const [pagina, setPagina] = useState(1);
   const [utenteApertoId, setUtenteApertoId] = useState(null);
-  const [paroleAperte, setParoleAperte] = useState(false);
 
   useEffect(() => {
     setPagina(1);
@@ -1983,94 +1882,13 @@ function CommunityDashboard({
             </p>
           </section>
 
-          <section className="community-card">
-            <div className="community-card-head">
-              <div>
-                <h3>Parole vietate</h3>
-                <span>
-                  {paroleVietate.length}{" "}
-                  {paroleVietate.length === 1
-                    ? "parola bloccata"
-                    : "parole bloccate"}
-                </span>
-              </div>
-
-              <span className="community-card-badge">🛡️</span>
-            </div>
-
-            <p className="community-rules-text">
-              Gli spotted che contengono queste parole vanno
-              automaticamente in moderazione.
-            </p>
-
-            <div className="community-word-chips">
-              {paroleVietate.length === 0 && (
-                <span className="community-muted">
-                  Nessuna parola vietata.
-                </span>
-              )}
-
-              {paroleVietate.slice(0, 6).map((parola) => (
-                <span
-                  className="community-word-chip"
-                  key={parola.id}
-                >
-                  {parola.word}
-                </span>
-              ))}
-
-              {paroleVietate.length > 6 && (
-                <span className="community-word-chip">
-                  +{paroleVietate.length - 6}
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className="community-primary-btn"
-              onClick={() => setParoleAperte(true)}
-            >
-              Gestisci parole vietate
-            </button>
-          </section>
-
-          <section className="community-card community-rules-wide">
-            <div className="community-card-head">
-              <div>
-                <h3>Pubblicità e contatti</h3>
-                <span>Controllo automatico sempre attivo</span>
-              </div>
-
-              <span className="community-card-badge">🛡️</span>
-            </div>
-
-            <p className="community-rules-text">
-              Gli spotted con link a social, marketplace o siti
-              esterni, profili citati, email, numeri di telefono,
-              inviti a scrivere in privato o linguaggio promozionale
-              vanno sempre in moderazione. Anche con la pubblicazione
-              automatica attiva.
-            </p>
-
-            <div className="community-word-chips">
-              <span className="community-word-chip">
-                Instagram / Facebook
-              </span>
-              <span className="community-word-chip">
-                Telegram / WhatsApp
-              </span>
-              <span className="community-word-chip">
-                Link e profili
-              </span>
-              <span className="community-word-chip">
-                Sconti e vendite
-              </span>
-              <span className="community-word-chip">
-                Contatti privati
-              </span>
-            </div>
-          </section>
+          <ModerazioneCard
+            paroleVietate={paroleVietate}
+            nuovaParola={nuovaParola}
+            setNuovaParola={setNuovaParola}
+            aggiungiParolaVietata={aggiungiParolaVietata}
+            eliminaParolaVietata={eliminaParolaVietata}
+          />
         </div>
       )}
 
@@ -2222,16 +2040,6 @@ function CommunityDashboard({
         />
       )}
 
-      {paroleAperte && (
-        <ModaleParoleVietate
-          parole={paroleVietate}
-          nuovaParola={nuovaParola}
-          setNuovaParola={setNuovaParola}
-          aggiungiParolaVietata={aggiungiParolaVietata}
-          eliminaParolaVietata={eliminaParolaVietata}
-          onClose={() => setParoleAperte(false)}
-        />
-      )}
     </div>
   );
 }

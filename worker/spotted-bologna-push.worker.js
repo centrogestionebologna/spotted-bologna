@@ -3525,6 +3525,14 @@ function idNotificaAdmin({
     return `${type}_${postId}_${adminUid}`;
   }
 
+  /*
+   * Il nuovo iscritto usa lo stesso ID del percorso /notify-new-user:
+   * il recupero dal cron non crea un doppione.
+   */
+  if (type === "new-user") {
+    return `newUser_${attore.uid}_${adminUid}`;
+  }
+
   return `${type}_${attore.uid}_${adminUid}`;
 }
 
@@ -5017,6 +5025,628 @@ async function registraUtilizzo({
   return giorno;
 }
 
+/* ------------------------------------------------------------------ *
+ * Moderazione con Gemini
+ * ------------------------------------------------------------------ */
+
+const MODELLO_GEMINI_PREDEFINITO = "gemini-2.5-flash";
+const MODERAZIONE_MAX_CARATTERI = 1000;
+
+function istruzioniModerazione(valore) {
+  if (!Array.isArray(valore)) return [];
+
+  return valore
+    .map((voce) =>
+      String(voce || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 240)
+    )
+    .filter(Boolean)
+    .slice(0, 30);
+}
+
+async function leggiConfigurazioneModerazione({
+  env,
+  accessToken
+}) {
+  const documento =
+    await leggiDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso: "config/moderazione"
+    });
+
+  const fields = documento?.fields || {};
+
+  const chiave = String(
+    valoreFirestore(fields.chiave) ||
+      env.GEMINI_API_KEY ||
+      ""
+  ).trim();
+
+  return {
+    attivo:
+      valoreFirestore(fields.attivo) === true,
+    chiave,
+    modello:
+      String(
+        valoreFirestore(fields.modello) ||
+          MODELLO_GEMINI_PREDEFINITO
+      ).trim() || MODELLO_GEMINI_PREDEFINITO,
+    istruzioni: istruzioniModerazione(
+      listaFirestore(fields.istruzioni)
+    )
+  };
+}
+
+async function salvaConfigurazioneModerazione({
+  env,
+  accessToken,
+  attivo,
+  modello,
+  chiave,
+  istruzioni
+}) {
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/config/moderazione` +
+    `?updateMask.fieldPaths=attivo` +
+    `&updateMask.fieldPaths=modello` +
+    `&updateMask.fieldPaths=chiave` +
+    `&updateMask.fieldPaths=istruzioni` +
+    `&updateMask.fieldPaths=aggiornatoIl`;
+
+  const risposta = await fetch(endpoint, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      fields: {
+        attivo: {
+          booleanValue: attivo === true
+        },
+        modello: {
+          stringValue: modello
+        },
+        chiave: {
+          stringValue: chiave
+        },
+        istruzioni: {
+          arrayValue: {
+            values: istruzioni.map((voce) => ({
+              stringValue: voce
+            }))
+          }
+        },
+        aggiornatoIl: {
+          stringValue: new Date().toISOString()
+        }
+      }
+    })
+  });
+
+  if (!risposta.ok) {
+    console.error(
+      "Errore salvataggio moderazione:",
+      await risposta.text()
+    );
+
+    throw new Error(
+      "Impossibile salvare la configurazione della moderazione."
+    );
+  }
+}
+
+function promptModerazione(istruzioni) {
+  const regole = [
+    "Sei il moderatore automatico di Spotted Bologna, una bacheca di messaggi anonimi.",
+    "Leggi il testo e decidi se deve andare in approvazione manuale.",
+    "Manda in approvazione il testo se contiene:",
+    "1) insulti, offese, minacce, odio o discriminazione verso persone o gruppi;",
+    "2) allusioni sessuali, contenuti sessuali espliciti o riferimenti volgari al sesso;",
+    "3) pubblicità, vendita o promozione di prodotti, servizi, locali o attività commerciali;",
+    "4) un contatto personale o un profilo social: Instagram, altri social, @utente, email, numero di telefono, inviti a scrivere in privato.",
+    "Un normale racconto personale, anche con parole colloquiali o volgari leggere, non va bloccato.",
+    "In caso di dubbio non bloccare."
+  ];
+
+  if (istruzioni.length > 0) {
+    regole.push("Istruzioni aggiuntive dell'amministratore:");
+    regole.push(...istruzioni.map((voce) => `- ${voce}`));
+  }
+
+  regole.push(
+    'Rispondi solo con JSON valido: {"bandisci": true o false, "motivo": "massimo 12 parole in italiano"}.'
+  );
+
+  return regole.join("\n");
+}
+
+/*
+ * Cache breve dei verdetti: lo stesso testo inviato piu' volte (doppio
+ * clic, retry) non consuma due chiamate a Gemini.
+ */
+const cacheModerazione = new Map();
+
+async function analizzaTestoConGemini({
+  env,
+  accessToken,
+  testo
+}) {
+  const salvato = cacheModerazione.get(testo);
+
+  if (salvato && salvato.scade > Date.now()) {
+    return salvato.verdetto;
+  }
+
+  const configurazione =
+    await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
+
+  if (configurazione.attivo !== true) {
+    return {
+      attiva: false,
+      flagged: false,
+      motivo: ""
+    };
+  }
+
+  if (!configurazione.chiave) {
+    throw new Error(
+      "Manca la chiave API di Gemini: aggiungila dalla Dashboard Community."
+    );
+  }
+
+  const modello = encodeURIComponent(
+    configurazione.modello
+  );
+
+  const risposta = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/` +
+      `${modello}:generateContent?key=${encodeURIComponent(
+        configurazione.chiave
+      )}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            {
+              text: promptModerazione(
+                configurazione.istruzioni
+              )
+            }
+          ]
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: testo }]
+          }
+        ],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: "application/json"
+        }
+      })
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `Gemini ha risposto ${risposta.status}.`
+    );
+  }
+
+  const parti =
+    risultato?.candidates?.[0]?.content?.parts || [];
+
+  const grezzo = parti
+    .map((parte) => parte.text || "")
+    .join("")
+    .trim();
+
+  const pulito = grezzo
+    .replace(/^```(?:json)?/i, "")
+    .replace(/```$/, "")
+    .trim();
+
+  let verdetto = {};
+
+  try {
+    verdetto = JSON.parse(pulito);
+  } catch (errore) {
+    verdetto = {};
+  }
+
+  const bandisci =
+    verdetto?.bandisci === true ||
+    verdetto?.flagged === true;
+
+  const risultatoVerdetto = {
+    attiva: true,
+    flagged: bandisci,
+    motivo: String(verdetto?.motivo || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120)
+  };
+
+  if (cacheModerazione.size > 200) {
+    cacheModerazione.clear();
+  }
+
+  cacheModerazione.set(testo, {
+    verdetto: risultatoVerdetto,
+    scade: Date.now() + 10 * 60 * 1000
+  });
+
+  return risultatoVerdetto;
+}
+
+/*
+ * Verifica che la richiesta arrivi da un amministratore. Restituisce
+ * uid oppure un errore pronto da mandare al client.
+ */
+async function verificaAdminRichiesta(
+  request,
+  env
+) {
+  const idToken = leggiBearerToken(request);
+
+  if (!idToken) {
+    return {
+      errore: {
+        messaggio:
+          "Token Firebase Authentication mancante.",
+        stato: 401
+      }
+    };
+  }
+
+  const identita = await verificaFirebaseIdToken(
+    idToken,
+    env
+  );
+
+  const profilo = await recuperaUtenteFirestore(
+    identita.uid,
+    idToken,
+    env
+  );
+
+  if (!utenteAmministratore(profilo)) {
+    return {
+      errore: {
+        messaggio:
+          "Solo gli amministratori possono gestire la moderazione.",
+        stato: 403
+      }
+    };
+  }
+
+  return { uid: identita.uid };
+}
+
+/* ------------------------------------------------------------------ *
+ * Recupero delle notifiche non partite
+ * ------------------------------------------------------------------ */
+
+/*
+ * Le notifiche degli spotted anonimi e dei nuovi iscritti partono dal
+ * browser di chi compie l'azione. Se quel browser si chiude, perde la
+ * rete o il Worker viene interrotto, l'evento resta senza avviso.
+ * Questo controllo orario rilegge gli eventi recenti non ancora
+ * notificati e li segnala agli admin. Gli ID stabili delle notifiche
+ * evitano i doppioni: chi l'ha gia' ricevuta non la riceve due volte.
+ */
+
+const RECUPERO_NOTIFICHE = {
+  utenti: "users",
+  pubblicati: "posts",
+  pending: "pendingPosts"
+};
+
+const LIMITI_RECUPERO = {
+  utenti: 2,
+  pubblicati: 3,
+  pending: 3
+};
+
+async function leggiDopoData({
+  env,
+  accessToken,
+  collezione,
+  dopoIso,
+  limite
+}) {
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents:runQuery`;
+
+  const risposta = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: collezione }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "createdAt" },
+            op: "GREATER_THAN",
+            value: { stringValue: dopoIso }
+          }
+        },
+        orderBy: [
+          {
+            field: { fieldPath: "createdAt" },
+            direction: "ASCENDING"
+          }
+        ],
+        limit: limite
+      }
+    })
+  });
+
+  const risultato = await risposta
+    .json()
+    .catch(() => []);
+
+  if (!risposta.ok || !Array.isArray(risultato)) {
+    console.error(
+      "Errore lettura per il recupero notifiche:",
+      risultato
+    );
+
+    return [];
+  }
+
+  return risultato
+    .filter((elemento) => elemento.document)
+    .map((elemento) => ({
+      id: elemento.document.name.split("/").pop(),
+      fields: elemento.document.fields || {}
+    }));
+}
+
+async function recuperaNotificheMancanti(env) {
+  const serviceAccount = JSON.parse(
+    env.FIREBASE_SERVICE_ACCOUNT
+  );
+
+  const accessToken =
+    await ottieniAccessToken(serviceAccount);
+
+  const documento = await leggiDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso: "config/notificheRecupero"
+  });
+
+  const fields = documento?.fields || {};
+  const adesso = new Date();
+
+  const inizio =
+    valoreFirestore(fields.inizioRecupero) ||
+    new Date(
+      adesso.getTime() - 72 * 60 * 60 * 1000
+    ).toISOString();
+
+  const cursori = {
+    utenti:
+      valoreFirestore(fields.utenti) || inizio,
+    pubblicati:
+      valoreFirestore(fields.pubblicati) || inizio,
+    pending:
+      valoreFirestore(fields.pending) || inizio
+  };
+
+  const nuoviCursori = { ...cursori };
+
+  const aggiornaCursore = (
+    chiave,
+    elenco
+  ) => {
+    if (elenco.length === 0) {
+      nuoviCursori[chiave] = adesso.toISOString();
+      return;
+    }
+
+    const ultimo = elenco[elenco.length - 1];
+
+    nuoviCursori[chiave] =
+      valoreFirestore(ultimo.fields.createdAt) ||
+      adesso.toISOString();
+  };
+
+  const utenti = await leggiDopoData({
+    env,
+    accessToken,
+    collezione: RECUPERO_NOTIFICHE.utenti,
+    dopoIso: cursori.utenti,
+    limite: LIMITI_RECUPERO.utenti
+  });
+
+  for (const utente of utenti) {
+    const banned =
+      valoreFirestore(utente.fields.banned) === true;
+
+    if (banned) continue;
+
+    const nome =
+      valoreFirestore(utente.fields.nickname) ||
+      valoreFirestore(utente.fields.name) ||
+      "Un nuovo utente";
+
+    try {
+      await notificaAmministratoriServer({
+        env,
+        accessToken,
+        attore: { uid: utente.id },
+        type: "new-user",
+        title: "👤 Nuovo iscritto",
+        testo: `${String(nome).slice(0, 60)} si è registrato.`,
+        inviaPush: true
+      });
+    } catch (errore) {
+      console.error(
+        "Recupero notifica nuovo iscritto non riuscito:",
+        errore
+      );
+    }
+  }
+
+  aggiornaCursore("utenti", utenti);
+
+  const pubblicati = await leggiDopoData({
+    env,
+    accessToken,
+    collezione: RECUPERO_NOTIFICHE.pubblicati,
+    dopoIso: cursori.pubblicati,
+    limite: LIMITI_RECUPERO.pubblicati
+  });
+
+  for (const post of pubblicati) {
+    /* Le proposte gruppo hanno un avviso dedicato. */
+    if (
+      valoreFirestore(post.fields.type) ===
+      "groupProposal"
+    ) {
+      continue;
+    }
+
+    const testo = String(
+      valoreFirestore(post.fields.text) || ""
+    ).trim();
+
+    const haFoto = Boolean(
+      valoreFirestore(post.fields.photo)
+    );
+
+    try {
+      await notificaAmministratoriServer({
+        env,
+        accessToken,
+        attore: { uid: "anonimo" },
+        type: "new-post",
+        title: "📝 Nuovo spotted pubblicato",
+        testo:
+          testo ||
+          (haFoto
+            ? "📷 Spotted con foto."
+            : "È stato pubblicato un nuovo spotted."),
+        postId: post.id,
+        inviaPush: true
+      });
+    } catch (errore) {
+      console.error(
+        "Recupero notifica spotted non riuscito:",
+        errore
+      );
+    }
+  }
+
+  aggiornaCursore("pubblicati", pubblicati);
+
+  const pending = await leggiDopoData({
+    env,
+    accessToken,
+    collezione: RECUPERO_NOTIFICHE.pending,
+    dopoIso: cursori.pending,
+    limite: LIMITI_RECUPERO.pending
+  });
+
+  for (const post of pending) {
+    if (
+      valoreFirestore(post.fields.type) ===
+      "groupProposal"
+    ) {
+      continue;
+    }
+
+    try {
+      await notificaAmministratoriServer({
+        env,
+        accessToken,
+        attore: { uid: "anonimo" },
+        type: "pending",
+        title: "📩 Nuovo spotted pending",
+        testo: "Richiede approvazione",
+        postId: post.id,
+        inviaPush: true
+      });
+    } catch (errore) {
+      console.error(
+        "Recupero notifica pending non riuscito:",
+        errore
+      );
+    }
+  }
+
+  aggiornaCursore("pending", pending);
+
+  const endpointCursore =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/config/notificheRecupero` +
+    `?updateMask.fieldPaths=utenti` +
+    `&updateMask.fieldPaths=pubblicati` +
+    `&updateMask.fieldPaths=pending` +
+    `&updateMask.fieldPaths=inizioRecupero` +
+    `&updateMask.fieldPaths=aggiornatoIl`;
+
+  await fetch(endpointCursore, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      fields: {
+        utenti: {
+          stringValue: nuoviCursori.utenti
+        },
+        pubblicati: {
+          stringValue: nuoviCursori.pubblicati
+        },
+        pending: {
+          stringValue: nuoviCursori.pending
+        },
+        inizioRecupero: {
+          stringValue: inizio
+        },
+        aggiornatoIl: {
+          stringValue: new Date().toISOString()
+        }
+      }
+    })
+  });
+
+  return {
+    utenti: utenti.length,
+    pubblicati: pubblicati.length,
+    pending: pending.length
+  };
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -5060,14 +5690,31 @@ export default {
         }
       );
 
+    /*
+     * Rete di sicurezza: se un avviso non e' partito dal browser di
+     * chi ha scritto (rete caduta, pagina chiusa di notte), lo
+     * recupera qui e lo manda agli admin.
+     */
+    const recuperoNotifiche =
+      recuperaNotificheMancanti(env).catch(
+        (errore) => {
+          console.error(
+            "Errore recupero notifiche:",
+            errore
+          );
+        }
+      );
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
       ctx.waitUntil(analisiInstagram);
+      ctx.waitUntil(recuperoNotifiche);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
       await analisiInstagram;
+      await recuperoNotifiche;
     }
   },
 
@@ -5107,6 +5754,215 @@ export default {
         origin,
         env
       );
+    }
+
+    /*
+     * Moderazione automatica con Gemini.
+     *
+     * Endpoint pubblico: lo usa anche chi scrive senza account. Il
+     * Worker tiene la chiave API, quindi non finisce nel browser.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/moderate"
+    ) {
+      try {
+        if (origin && !origineInElenco(origin, env)) {
+          console.warn(
+            "Origine fuori da ALLOWED_ORIGIN:",
+            origin
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const testo = String(corpo.testo || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, MODERAZIONE_MAX_CARATTERI);
+
+        if (!testo) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Testo mancante."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const verdetto = await analizzaTestoConGemini({
+          env,
+          accessToken,
+          testo
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            attiva: verdetto.attiva,
+            flagged: verdetto.flagged,
+            motivo: verdetto.motivo
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /moderate:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore della moderazione automatica."
+          },
+          502,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Configurazione della moderazione (solo admin): modello, stato e
+     * istruzioni. La chiave si puo' scrivere ma non si rilegge.
+     */
+    if (
+      urlRichiesta.pathname === "/moderation/config" &&
+      (request.method === "GET" ||
+        request.method === "POST")
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        if (request.method === "POST") {
+          const corpo = await request
+            .json()
+            .catch(() => ({}));
+
+          const chiave =
+            typeof corpo.apiKey === "string"
+              ? corpo.apiKey.trim().slice(0, 200)
+              : "";
+
+          const modello =
+            typeof corpo.modello === "string"
+              ? corpo.modello.trim().slice(0, 60)
+              : "";
+
+          if (
+            modello &&
+            !/^[a-z0-9._-]+$/i.test(modello)
+          ) {
+            return rispostaJson(
+              {
+                success: false,
+                error: "Nome del modello non valido."
+              },
+              400,
+              origin,
+              env
+            );
+          }
+
+          const attuale =
+            await leggiConfigurazioneModerazione({
+              env,
+              accessToken
+            });
+
+          await salvaConfigurazioneModerazione({
+            env,
+            accessToken,
+            attivo: corpo.attivo === true,
+            modello:
+              modello || MODELLO_GEMINI_PREDEFINITO,
+            chiave: chiave || attuale.chiave,
+            istruzioni: istruzioniModerazione(
+              corpo.istruzioni
+            )
+          });
+        }
+
+        const configurazione =
+          await leggiConfigurazioneModerazione({
+            env,
+            accessToken
+          });
+
+        return rispostaJson(
+          {
+            success: true,
+            attiva: configurazione.attivo,
+            modello: configurazione.modello,
+            istruzioni: configurazione.istruzioni,
+            chiaveConfigurata:
+              Boolean(configurazione.chiave),
+            chiaveSuggerimento:
+              configurazione.chiave.length > 4
+                ? `…${configurazione.chiave.slice(-4)}`
+                : ""
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /moderation/config:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore della configurazione moderazione."
+          },
+          500,
+          origin,
+          env
+        );
+      }
     }
 
     /*
