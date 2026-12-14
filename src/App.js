@@ -48,6 +48,7 @@ import {
   onSnapshot,
   orderBy,
   limit,
+  startAfter,
   runTransaction
 } from "firebase/firestore";
 
@@ -400,6 +401,19 @@ const [followRequestInProgress, setFollowRequestInProgress] = useState({});
   const [numeroIscritti, setNumeroIscritti] =
   useState(0);  const [postVisibili, setPostVisibili] =
   useState(10);
+  const [
+  altriPostDisponibili,
+  setAltriPostDisponibili
+  ] = useState(false);
+  const [
+  caricandoAltriPost,
+  setCaricandoAltriPost
+  ] = useState(false);
+
+  /* Ultimo documento letto e post caricati: servono a leggere una
+     pagina alla volta invece di tutta la collezione. */
+  const ultimoPostLettoRef = useRef(null);
+  const postIdsCaricatiRef = useRef([]);
   const [
   spottedVisitatoriVisibili,
   setSpottedVisitatoriVisibili
@@ -1258,22 +1272,71 @@ if (datiUtente.newsletter) {
 // eslint-disable-next-line react-hooks/exhaustive-deps
 }, []);
 
-  const caricaLike = async () => {
-    const snapshot = await getDocs(
-      collection(db, "likes")
-    );
+  /*
+   * Commenti e like si leggono solo per i post caricati. Il filtro
+   * "in" accetta al massimo 10 valori, quindi si fanno blocchi.
+   */
+  const PASSO_FILTRO_POST = 10;
 
-    const lista = [];
+  const caricaCommentiLike = async () => {
+    const ids = postIdsCaricatiRef.current;
 
-    snapshot.forEach((docu) => {
-      lista.push({
-        id: docu.id,
-        ...docu.data()
+    if (ids.length === 0) {
+      setComments([]);
+      setLikes([]);
+      return;
+    }
+
+    const blocchi = [];
+
+    for (
+      let inizio = 0;
+      inizio < ids.length;
+      inizio += PASSO_FILTRO_POST
+    ) {
+      blocchi.push(
+        ids.slice(inizio, inizio + PASSO_FILTRO_POST)
+      );
+    }
+
+    const leggi = (nomeCollezione) =>
+      Promise.all(
+        blocchi.map((blocco) =>
+          getDocs(
+            query(
+              collection(db, nomeCollezione),
+              where("postId", "in", blocco)
+            )
+          )
+        )
+      );
+
+    const [commenti, like] = await Promise.all([
+      leggi("comments"),
+      leggi("likes")
+    ]);
+
+    const raccogli = (risultati) => {
+      const lista = [];
+
+      risultati.forEach((snapshot) => {
+        snapshot.forEach((docu) => {
+          lista.push({
+            id: docu.id,
+            ...docu.data()
+          });
+        });
       });
-    });
 
-    setLikes(lista);
+      return lista;
+    };
+
+    setComments(raccogli(commenti));
+    setLikes(raccogli(like));
   };
+
+  const caricaCommenti = () => caricaCommentiLike();
+  const caricaLike = () => caricaCommentiLike();
 
 /*
  * I follow servono al singolo utente per sapere se segue un post. Il
@@ -1413,6 +1476,54 @@ useEffect(() => {
  * La dashboard conta i follow di tutti gli utenti: la collezione
  * intera si legge solo quando serve, cioe' per un admin.
  */
+/*
+ * La dashboard conta tutti i post: la collezione intera si legge solo
+ * quando l'admin apre la sezione community, non a ogni apertura.
+ */
+useEffect(() => {
+  if (!isAdmin || adminHubSezione !== "community") {
+    return undefined;
+  }
+
+  let attivo = true;
+
+  getDocs(collection(db, "posts"))
+    .then((snapshot) => {
+      if (!attivo) return undefined;
+
+      const lista = snapshot.docs.map((docu) => ({
+        id: docu.id,
+        ...docu.data()
+      }));
+
+      lista.sort(
+        (a, b) =>
+          new Date(b.createdAt || 0) -
+          new Date(a.createdAt || 0)
+      );
+
+      postIdsCaricatiRef.current = lista.map(
+        (post) => post.id
+      );
+
+      setAltriPostDisponibili(false);
+      setPosts(lista);
+
+      return caricaCommentiLike();
+    })
+    .catch((errore) => {
+      console.error(
+        "Post della dashboard non caricati:",
+        errore
+      );
+    });
+
+  return () => {
+    attivo = false;
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [isAdmin, adminHubSezione]);
+
 useEffect(() => {
   if (!isAdmin) return;
 
@@ -1521,25 +1632,111 @@ const caricaImpostazioni = async () => {
 
 };
 
+/*
+ * Il feed legge i 30 post più recenti. Leggere tutta la collezione a
+ * ogni apertura consumava la quota gratuita di Firestore.
+ */
+const LIMITE_POST = 30;
+
 const caricaPost = async () => {
-    const snapshot = await getDocs(collection(db, "posts"));
+    const snapshot = await getDocs(
+      query(
+        collection(db, "posts"),
+        orderBy("createdAt", "desc"),
+        limit(LIMITE_POST)
+      )
+    );
 
-    const lista = [];
+    const lista = snapshot.docs.map((docu) => ({
+      id: docu.id,
+      ...docu.data()
+    }));
 
-    snapshot.forEach((docu) => {
-      lista.push({
+    ultimoPostLettoRef.current =
+      snapshot.docs[snapshot.docs.length - 1] || null;
+
+    postIdsCaricatiRef.current = lista.map(
+      (post) => post.id
+    );
+
+    setAltriPostDisponibili(
+      snapshot.docs.length === LIMITE_POST
+    );
+
+    setPosts(lista);
+
+    await caricaCommentiLike();
+  };
+
+  /*
+   * "Mostra altri spotted": prima allarga la lista già in memoria, poi
+   * chiede al server i 30 post successivi.
+   */
+  const caricaAltriPost = async () => {
+    if (postVisibili < posts.length) {
+      setPostVisibili(postVisibili + 10);
+      return;
+    }
+
+    if (
+      !altriPostDisponibili ||
+      caricandoAltriPost ||
+      !ultimoPostLettoRef.current
+    ) {
+      return;
+    }
+
+    setCaricandoAltriPost(true);
+
+    try {
+      const snapshot = await getDocs(
+        query(
+          collection(db, "posts"),
+          orderBy("createdAt", "desc"),
+          startAfter(ultimoPostLettoRef.current),
+          limit(LIMITE_POST)
+        )
+      );
+
+      const nuovi = snapshot.docs.map((docu) => ({
         id: docu.id,
         ...docu.data()
-      });
-    });
+      }));
 
-    lista.sort(
-  (a, b) =>
-    new Date(b.createdAt || 0) -
-    new Date(a.createdAt || 0)
-);
+      if (nuovi.length === 0) {
+        setAltriPostDisponibili(false);
+        return;
+      }
 
-setPosts(lista);
+      ultimoPostLettoRef.current =
+        snapshot.docs[snapshot.docs.length - 1] ||
+        ultimoPostLettoRef.current;
+
+      postIdsCaricatiRef.current = [
+        ...postIdsCaricatiRef.current,
+        ...nuovi.map((post) => post.id)
+      ];
+
+      setAltriPostDisponibili(
+        snapshot.docs.length === LIMITE_POST
+      );
+
+      setPosts((correnti) => [
+        ...correnti,
+        ...nuovi
+      ]);
+
+      setPostVisibili(postVisibili + 10);
+
+      await caricaCommentiLike();
+    } catch (errore) {
+      console.error(
+        "Post successivi non caricati:",
+        errore
+      );
+    } finally {
+      setCaricandoAltriPost(false);
+    }
   };
 
   const caricaPendingPosts = async () => {
@@ -1733,22 +1930,6 @@ setPosts(lista);
     );
   }, [isAdmin, user]);
 
-  const caricaCommenti = async () => {
-    const snapshot = await getDocs(
-      collection(db, "comments")
-    );
-
-    const lista = [];
-
-    snapshot.forEach((docu) => {
-      lista.push({
-        id: docu.id,
-        ...docu.data()
-      });
-    });
-
-    setComments(lista);
-  };
 
   const messaggioErroreAccesso = (errore) => {
     const codice = errore?.code || "";
@@ -7675,15 +7856,16 @@ setRicercaSpotted(e.target.value)
   )
 )}
 
-{user && feed.length > postVisibili && (
+{user &&
+  (feed.length > postVisibili ||
+    altriPostDisponibili) && (
   <button
-    onClick={() =>
-      setPostVisibili(
-        postVisibili + 10
-      )
-    }
+    onClick={caricaAltriPost}
+    disabled={caricandoAltriPost}
   >
-    Mostra altri spotted
+    {caricandoAltriPost
+      ? "Carico…"
+      : "Mostra altri spotted"}
   </button>
 )}
 
