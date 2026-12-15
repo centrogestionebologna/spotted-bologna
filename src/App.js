@@ -81,7 +81,10 @@ import {
   apriNelBrowserEsterno
 } from "./services/pushNotifications";
 
-import { avviaTracciamentoUtilizzo } from "./services/usageTracker";
+import {
+  avviaTracciamentoUtilizzo,
+  impostaSezioneUtilizzo
+} from "./services/usageTracker";
 
 /*
  * Etichette leggibili per le preferenze salvate sul profilo: nella
@@ -1097,6 +1100,91 @@ useEffect(() => {
 
   return avviaTracciamentoUtilizzo();
 }, [user]);
+
+/*
+ * Misura in quale parte dell'app passa il tempo chi è connesso:
+ * Direct, admin e profilo sono pagine intere; nel feed si guarda quale
+ * blocco è più visibile (spotted, domande, chat temporanea, gruppi).
+ */
+useEffect(() => {
+  if (!user) return undefined;
+
+  if (adminHubAperto && isAdmin) {
+    impostaSezioneUtilizzo("admin");
+    return undefined;
+  }
+
+  if (schermataDirect) {
+    impostaSezioneUtilizzo("direct");
+    return undefined;
+  }
+
+  if (pannelloProfilo) {
+    impostaSezioneUtilizzo("profilo");
+    return undefined;
+  }
+
+  if (typeof IntersectionObserver === "undefined") {
+    impostaSezioneUtilizzo("spotted");
+    return undefined;
+  }
+
+  const visibilita = new Map();
+  let ultima = "spotted";
+
+  const observer = new IntersectionObserver(
+    (voci) => {
+      voci.forEach((voce) => {
+        visibilita.set(
+          voce.target,
+          voce.isIntersecting ? voce.intersectionRatio : 0
+        );
+      });
+
+      let migliore = "spotted";
+      let massimo = 0;
+
+      visibilita.forEach((rapporto, elemento) => {
+        const chiave = elemento.getAttribute(
+          "data-usage-sezione"
+        );
+
+        if (chiave && rapporto > massimo) {
+          massimo = rapporto;
+          migliore = chiave;
+        }
+      });
+
+      if (migliore !== ultima) {
+        ultima = migliore;
+        impostaSezioneUtilizzo(migliore);
+      }
+    },
+    { threshold: [0, 0.15, 0.35, 0.6, 0.85] }
+  );
+
+  const osserva = () => {
+    document
+      .querySelectorAll("[data-usage-sezione]")
+      .forEach((elemento) => observer.observe(elemento));
+  };
+
+  osserva();
+
+  const controllo = window.setInterval(osserva, 4000);
+
+  return () => {
+    window.clearInterval(controllo);
+    observer.disconnect();
+  };
+}, [
+  user,
+  adminHubAperto,
+  isAdmin,
+  schermataDirect,
+  pannelloProfilo,
+  onboardingInCorso
+]);
 
 // eslint-disable-next-line react-hooks/exhaustive-deps
 useEffect(() => {
@@ -6554,7 +6642,10 @@ return (
 {onboardingInCorso || schermataDirect ? null : (
 <>
 
-<div className="section-card spotted-composer">
+<div
+  className="section-card spotted-composer"
+  data-usage-sezione="spotted"
+>
 
   <div className="composer-head">
     <div>
@@ -6734,20 +6825,24 @@ return (
 
 </div>
 
-<QuestionBox
-  user={user}
-  isAdmin={isAdmin}
-  nickname={savedNickname}
-  pubblicaRisposta={pubblicaRispostaDomanda}
-  comprimiImmagine={comprimiImmagine}
-/>
+<div data-usage-sezione="domande">
+  <QuestionBox
+    user={user}
+    isAdmin={isAdmin}
+    nickname={savedNickname}
+    pubblicaRisposta={pubblicaRispostaDomanda}
+    comprimiImmagine={comprimiImmagine}
+  />
+</div>
 
 {/*
  * Senza account non c'e' il Direct: la chat temporanea resta qui,
  * compressa, sotto le domande e risposte.
  */}
 {!user && (
-  <RiverChat user={user} isAdmin={isAdmin} />
+  <div data-usage-sezione="chat">
+    <RiverChat user={user} isAdmin={isAdmin} />
+  </div>
 )}
 
 {user && mostraPropostaGruppo && (
@@ -7490,7 +7585,7 @@ return (
 
 
 {!onboardingInCorso && (
-<>
+<div data-usage-sezione="spotted">
 
 <h2>Spotted pubblicati</h2>
 {isAdmin && (
@@ -7923,7 +8018,7 @@ setRicercaSpotted(e.target.value)
     </p>
   )}
 
-</>
+</div>
 )}
 
 {/*
@@ -7975,7 +8070,10 @@ setRicercaSpotted(e.target.value)
     />
 
     {user && !onboardingInCorso && (
-  <details className="admin-dashboard">
+  <details
+    className="admin-dashboard"
+    data-usage-sezione="gruppi"
+  >
 
 <summary className="admin-dashboard-head">
   <span className="admin-dashboard-titolo">

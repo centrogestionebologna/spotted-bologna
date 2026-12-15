@@ -12,7 +12,6 @@ const PAGINA_UTENTI = 10;
 
 const SEZIONI = [
   { key: "panoramica", etichetta: "Panoramica", icona: "📊" },
-  { key: "utilizzo", etichetta: "Utilizzo", icona: "📈" },
   { key: "utenti", etichetta: "Utenti", icona: "👥" },
   { key: "regole", etichetta: "Regole", icona: "⚙️" },
   {
@@ -1164,220 +1163,16 @@ function CommunityDashboard({
       </div>
 
       {sezione === "panoramica" && (
-        <>
-          <div className="community-kpis">
-            <KpiCard
-              icona="👥"
-              etichetta="Iscritti"
-              valore={utenti.length}
-              dettaglio={`+${nuoviUltimi7} negli ultimi 7 giorni`}
-            />
-
-            <KpiCard
-              icona="📝"
-              etichetta="Spotted"
-              valore={totaleSpotted}
-              dettaglio={`${totaleGruppi} gruppi pubblicati`}
-            />
-
-            <KpiCard
-              icona="⏳"
-              etichetta="In moderazione"
-              valore={inModerazione}
-              dettaglio={`${pendingPosts.length} spotted · ${richiesteNickname.length} nickname`}
-              tono={inModerazione > 0 ? "warning" : ""}
-            />
-
-            <KpiCard
-              icona="💬"
-              etichetta="Interazioni"
-              valore={comments.length + likes.length}
-              dettaglio={`${comments.length} commenti · ${likes.length} like`}
-            />
-
-            <KpiCard
-              icona="⚡"
-              etichetta="Attivi 7 giorni"
-              valore={utentiAttivi7}
-              dettaglio={`su ${utenti.length} iscritti`}
-            />
-          </div>
-
-          <div className="community-charts">
-            <section className="community-card community-chart-card">
-              <div className="community-card-head">
-                <div>
-                  <h3>Riepiloghi</h3>
-                  <span>Come gli iscritti vogliono essere aggiornati</span>
-                </div>
-
-                <span className="community-card-badge">
-                  {utenti.length} utenti
-                </span>
-              </div>
-
-              <div className="community-donut-layout">
-                <DonutChart
-                  segmenti={segmentiNewsletter}
-                  totale={utenti.length}
-                  centro="iscritti"
-                />
-
-                <div className="community-legend">
-                  {segmentiNewsletter.map((segmento) => (
-                    <div
-                      className="community-legend-row"
-                      key={segmento.key}
-                    >
-                      <span
-                        className="community-dot"
-                        style={{
-                          background: segmento.colore
-                        }}
-                      />
-                      <span className="community-legend-label">
-                        {segmento.etichetta}
-                      </span>
-                      <strong>{segmento.valore}</strong>
-                      <span className="community-legend-percent">
-                        {segmento.percentuale}%
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <p className="community-chart-note">
-                “Immediata” riceve una push a ogni nuovo spotted;
-                le altre frequenze ricevono il riepilogo scelto.
-              </p>
-            </section>
-
-            <section className="community-card community-chart-card">
-              <div className="community-card-head">
-                <div>
-                  <h3>Nuovi iscritti</h3>
-                  <span>Andamento degli ultimi 7 giorni</span>
-                </div>
-
-                <span className="community-card-badge">
-                  {nuoviUltimi7} nuovi
-                </span>
-              </div>
-
-              <TrendChart
-                giorni={giorniNuovi}
-                totale={nuoviUltimi7}
-                precedente={nuoviPrecedenti7}
-              />
-            </section>
-
-            <section className="community-card community-chart-card">
-              <div className="community-card-head">
-                <div>
-                  <h3>Preferenze admin</h3>
-                  <span>Cosa vogliono ricevere gli amministratori</span>
-                </div>
-
-                <span className="community-card-badge">
-                  {amministratori.length} admin
-                </span>
-              </div>
-
-              {amministratori.length === 0 ? (
-                <div className="community-empty">
-                  Nessun account admin configurato.
-                </div>
-              ) : (
-                <PreferenzeBarre
-                  amministratori={amministratori}
-                  conteggi={conteggiPreferenzeAdmin}
-                />
-              )}
-            </section>
-
-            <section className="community-card community-chart-card">
-              <div className="community-card-head">
-                <div>
-                  <h3>Top contributor</h3>
-                  <span>Chi anima di più la community</span>
-                </div>
-
-                <span className="community-card-badge">
-                  attività totale
-                </span>
-              </div>
-
-              {topUtenti.length === 0 ? (
-                <div className="community-empty">
-                  Ancora nessuna attività registrata.
-                </div>
-              ) : (
-                <div className="community-top-list">
-                  {topUtenti.map(
-                    ({ utente, attivita, totale }) => (
-                      <button
-                        type="button"
-                        className="community-top-row"
-                        key={chiaveUtente(utente)}
-                        onClick={() => apriUtente(utente)}
-                      >
-                        <span
-                          className="community-avatar community-avatar-sm"
-                          style={stileAvatar(utente)}
-                        >
-                          {iniziali(utente)}
-                        </span>
-
-                        <span className="community-top-main">
-                          <span className="community-top-name">
-                            {utente.nickname ||
-                              utente.name ||
-                              "Utente"}
-                          </span>
-
-                          <span className="community-top-track">
-                            <span
-                              className="community-top-fill"
-                              style={{
-                                width: `${Math.max(
-                                  6,
-                                  (totale /
-                                    (topUtenti[0]?.totale || 1)) *
-                                    100
-                                )}%`
-                              }}
-                            />
-                          </span>
-
-                          <span className="community-top-detail">
-                            {attivita.posts} post ·{" "}
-                            {attivita.comments} commenti ·{" "}
-                            {attivita.likes} like
-                          </span>
-                        </span>
-
-                        <span className="community-top-score">
-                          {FORMATO_NUMERO.format(totale)}
-                        </span>
-                      </button>
-                    )
-                  )}
-                </div>
-              )}
-            </section>
-          </div>
-        </>
-      )}
-
-      {sezione === "utilizzo" && (
         <UsageDashboard
           utenti={utenti}
           posts={posts}
           comments={comments}
           likes={likes}
+          postFollowers={postFollowers}
           registro={registro}
           pendingPosts={pendingPosts}
+          richiesteNickname={richiesteNickname}
+          onApriUtente={apriUtente}
         />
       )}
 

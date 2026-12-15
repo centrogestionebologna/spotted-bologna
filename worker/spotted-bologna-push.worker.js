@@ -4979,6 +4979,26 @@ async function eseguiRiepiloghiAutomatici(env) {
 
 const GIORNO_MS = 24 * 60 * 60 * 1000;
 
+/* Parti dell'app di cui si misura il tempo passato. */
+const SEZIONI_UTILIZZO = [
+  "spotted",
+  "domande",
+  "chat",
+  "direct",
+  "gruppi",
+  "profilo",
+  "admin"
+];
+
+/* Giorno della settimana italiano -> indice (0 = lunedi). */
+function indiceGiornoSettimana(giorno) {
+  const elenco = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"];
+  const inizio = String(giorno || "")
+    .toLowerCase()
+    .slice(0, 3);
+  return Math.max(0, elenco.indexOf(inizio));
+}
+
 function numeroLimite(valore, minimo, massimo) {
   const numero = Number(valore);
 
@@ -5000,7 +5020,8 @@ async function registraUtilizzo({
   accessToken,
   uid,
   secondi,
-  nuovaSessione
+  nuovaSessione,
+  sezioni
 }) {
   const adesso = new Date();
   const giorno = dataChiaveItalia(adesso);
@@ -5041,6 +5062,74 @@ async function registraUtilizzo({
     );
   }
 
+  const trasformazioni = [
+    {
+      fieldPath: "seconds",
+      increment: {
+        integerValue: String(secondi)
+      }
+    },
+    {
+      fieldPath: "views",
+      increment: { integerValue: "1" }
+    },
+    {
+      fieldPath: "sessions",
+      increment: {
+        integerValue: nuovaSessione ? "1" : "0"
+      }
+    },
+    {
+      fieldPath: "userIds",
+      appendMissingElements: {
+        values: [{ stringValue: uid }]
+      }
+    }
+  ];
+
+  /* Secondi e persone per ogni parte dell'app. */
+  const sezioniValide =
+    sezioni && typeof sezioni === "object" ? sezioni : {};
+
+  SEZIONI_UTILIZZO.forEach((chiave) => {
+    const secondiSezione = numeroLimite(
+      sezioniValide[chiave],
+      0,
+      3600
+    );
+
+    if (secondiSezione <= 0) return;
+
+    trasformazioni.push({
+      fieldPath: `sec_${chiave}`,
+      increment: { integerValue: String(secondiSezione) }
+    });
+
+    trasformazioni.push({
+      fieldPath: `secu_${chiave}`,
+      appendMissingElements: {
+        values: [{ stringValue: uid }]
+      }
+    });
+  });
+
+  /*
+   * Presenza per giorno della settimana e ora (Italia): uno slot per
+   * ogni ping con tempo trascorso, per la mappa dei momenti di punta.
+   */
+  if (secondi > 0) {
+    const infoOra = partiDataItalia(adesso);
+    const indiceGiorno = indiceGiornoSettimana(infoOra.giorno);
+    const ora = Number.isFinite(infoOra.ora)
+      ? Math.min(23, Math.max(0, infoOra.ora))
+      : adesso.getHours();
+
+    trasformazioni.push({
+      fieldPath: `slot_${indiceGiorno}_${ora}`,
+      increment: { integerValue: "1" }
+    });
+  }
+
   const writes = [
     {
       update: {
@@ -5050,30 +5139,7 @@ async function registraUtilizzo({
         }
       },
       updateMask: { fieldPaths: ["day"] },
-      updateTransforms: [
-        {
-          fieldPath: "seconds",
-          increment: {
-            integerValue: String(secondi)
-          }
-        },
-        {
-          fieldPath: "views",
-          increment: { integerValue: "1" }
-        },
-        {
-          fieldPath: "sessions",
-          increment: {
-            integerValue: nuovaSessione ? "1" : "0"
-          }
-        },
-        {
-          fieldPath: "userIds",
-          appendMissingElements: {
-            values: [{ stringValue: uid }]
-          }
-        }
-      ]
+      updateTransforms: trasformazioni
     }
   ];
 
@@ -11843,7 +11909,8 @@ if (
           accessToken,
           uid: identita.uid,
           secondi,
-          nuovaSessione
+          nuovaSessione,
+          sezioni: corpo.sections
         });
 
         return rispostaJson(
@@ -11959,6 +12026,32 @@ if (
 
           if (!giorno) return;
 
+          const sezioniGiorno = {};
+          const utentiSezione = {};
+
+          SEZIONI_UTILIZZO.forEach((chiave) => {
+            sezioniGiorno[chiave] =
+              Number(
+                valoreFirestore(fields[`sec_${chiave}`])
+              ) || 0;
+            utentiSezione[chiave] =
+              listaFirestore(fields[`secu_${chiave}`]) || [];
+          });
+
+          const fasceGiorno = Array.from(
+            { length: 7 },
+            () => Array(24).fill(0)
+          );
+
+          for (let g = 0; g < 7; g += 1) {
+            for (let h = 0; h < 24; h += 1) {
+              fasceGiorno[g][h] =
+                Number(
+                  valoreFirestore(fields[`slot_${g}_${h}`])
+                ) || 0;
+            }
+          }
+
           perGiorno.set(giorno, {
             day: giorno,
             seconds:
@@ -11974,7 +12067,10 @@ if (
                 valoreFirestore(fields.sessions)
               ) || 0,
             userIds:
-              listaFirestore(fields.userIds) || []
+              listaFirestore(fields.userIds) || [],
+            sezioni: sezioniGiorno,
+            utentiSezione,
+            fasce: fasceGiorno
           });
         });
 
@@ -12001,9 +12097,32 @@ if (
               : 0,
             seconds: giorno ? giorno.seconds : 0,
             views: giorno ? giorno.views : 0,
-            sessions: giorno ? giorno.sessions : 0
+            sessions: giorno ? giorno.sessions : 0,
+            newActive: 0,
+            returningUsers: 0,
+            newUsers: 0
           });
         }
+
+        /*
+         * Primi accessi e ritorni: chi compare per la prima volta nel
+         * periodo e chi era gia' stato visto nei giorni precedenti.
+         */
+        const vistiPrima = new Set();
+
+        elenco.forEach((voce) => {
+          const ids = perGiorno.get(voce.day)?.userIds || [];
+          let nuoviAttivi = 0;
+
+          ids.forEach((uid) => {
+            if (!vistiPrima.has(uid)) nuoviAttivi += 1;
+          });
+
+          voce.newActive = nuoviAttivi;
+          voce.returningUsers = ids.length - nuoviAttivi;
+
+          ids.forEach((uid) => vistiPrima.add(uid));
+        });
 
         const somma = (lista) =>
           lista.reduce(
@@ -12052,6 +12171,98 @@ if (
             accessToken
           });
 
+        /* Nuovi iscritti per giorno, dalla data di registrazione. */
+        const nuoviPerGiorno = new Map();
+
+        profili.forEach((utente) => {
+          if (!utente.createdAt) return;
+
+          const data = new Date(utente.createdAt);
+
+          if (Number.isNaN(data.getTime())) return;
+
+          const chiave = dataChiaveItalia(data);
+
+          nuoviPerGiorno.set(
+            chiave,
+            (nuoviPerGiorno.get(chiave) || 0) + 1
+          );
+        });
+
+        elenco.forEach((voce) => {
+          voce.newUsers = nuoviPerGiorno.get(voce.day) || 0;
+        });
+
+        /* Tempo e persone per ogni parte dell'app nel periodo. */
+        const secondiSezione = {};
+        const utentiSezioneSet = {};
+
+        SEZIONI_UTILIZZO.forEach((chiave) => {
+          secondiSezione[chiave] = 0;
+          utentiSezioneSet[chiave] = new Set();
+        });
+
+        const fasce = Array.from(
+          { length: 7 },
+          () => Array(24).fill(0)
+        );
+
+        elenco.forEach((voce) => {
+          const documento = perGiorno.get(voce.day);
+
+          if (!documento) return;
+
+          SEZIONI_UTILIZZO.forEach((chiave) => {
+            secondiSezione[chiave] += documento.sezioni[chiave];
+
+            documento.utentiSezione[chiave].forEach((uid) =>
+              utentiSezioneSet[chiave].add(uid)
+            );
+          });
+
+          for (let g = 0; g < 7; g += 1) {
+            for (let h = 0; h < 24; h += 1) {
+              fasce[g][h] += documento.fasce[g][h];
+            }
+          }
+        });
+
+        const sezioni = SEZIONI_UTILIZZO.map((chiave) => ({
+          key: chiave,
+          seconds: secondiSezione[chiave],
+          users: utentiSezioneSet[chiave].size
+        })).sort((a, b) => b.seconds - a.seconds);
+
+        const ritornoUltimi7 = (() => {
+          const inizio = Math.max(0, elenco.length - 7);
+          const prima = new Set();
+          const attivi = new Set();
+
+          for (let i = 0; i < inizio; i += 1) {
+            (perGiorno.get(elenco[i].day)?.userIds || []).forEach(
+              (uid) => prima.add(uid)
+            );
+          }
+
+          for (let i = inizio; i < elenco.length; i += 1) {
+            (perGiorno.get(elenco[i].day)?.userIds || []).forEach(
+              (uid) => attivi.add(uid)
+            );
+          }
+
+          let ritorno = 0;
+
+          attivi.forEach((uid) => {
+            if (prima.has(uid)) ritorno += 1;
+          });
+
+          return {
+            activeUsers: attivi.size,
+            returningUsers: ritorno,
+            nuoviAttivi: attivi.size - ritorno
+          };
+        })();
+
         const topUsers = profili
           .map((utente) => ({
             uid: utente.uid,
@@ -12081,12 +12292,19 @@ if (
             today: elenco[elenco.length - 1],
             week: {
               ...somma(elenco.slice(-7)),
-              uniqueUsers: unici(elenco.slice(-7))
+              uniqueUsers: unici(elenco.slice(-7)),
+              ...ritornoUltimi7
             },
             month: {
               ...somma(elenco),
-              uniqueUsers: unici(elenco)
+              uniqueUsers: unici(elenco),
+              newSignups: elenco.reduce(
+                (totale, giorno) => totale + giorno.newUsers,
+                0
+              )
             },
+            sezioni,
+            fasce,
             topUsers,
             generatedAt: new Date().toISOString()
           },

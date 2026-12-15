@@ -12,15 +12,39 @@ const INTERVALLO_MS = 300000;
 const MASSIMO_SECONDI = 600;
 const SECONDI_MINIMI = 30;
 
+/* Parti dell'app misurate. Le stesse chiavi sono nel Worker. */
+export const SEZIONI_UTILIZZO = [
+  "spotted",
+  "domande",
+  "chat",
+  "direct",
+  "gruppi",
+  "profilo",
+  "admin"
+];
+
+let sezioneCorrente = "spotted";
+
+/*
+ * Cambia la parte dell'app da misurare. Si chiama quando cambia la
+ * schermata o la parte visibile del feed.
+ */
+export const impostaSezioneUtilizzo = (chiave) => {
+  sezioneCorrente = SEZIONI_UTILIZZO.includes(chiave)
+    ? chiave
+    : "spotted";
+};
+
 /*
  * Registra l'utilizzo dell'app per la Dashboard Community.
  *
  * Ogni cinque minuti manda al Worker i secondi passati con la pagina
- * visibile. Il primo invio di ogni apertura segna una nuova sessione.
- * Il tempo in cui la scheda resta in background non viene contato.
+ * visibile, divisi per parte dell'app. Il primo invio di ogni apertura
+ * segna una nuova sessione. Il tempo in cui la scheda resta in
+ * background non viene contato.
  */
 export const avviaTracciamentoUtilizzo = () => {
-  let secondiDaInviare = 0;
+  let secondiPerSezione = {};
   let ultimoIstante = Date.now();
   let primaSessione = true;
   let fermato = false;
@@ -41,24 +65,38 @@ export const avviaTracciamentoUtilizzo = () => {
       delta > 0 &&
       delta <= MASSIMO_SECONDI
     ) {
-      secondiDaInviare += delta;
+      secondiPerSezione[sezioneCorrente] =
+        (secondiPerSezione[sezioneCorrente] || 0) + delta;
     }
+  };
+
+  const leggiSezioni = () => {
+    const sezioni = {};
+    let totale = 0;
+
+    SEZIONI_UTILIZZO.forEach((chiave) => {
+      const secondi = Math.min(
+        MASSIMO_SECONDI,
+        Math.round(secondiPerSezione[chiave] || 0)
+      );
+
+      if (secondi > 0) {
+        sezioni[chiave] = secondi;
+        totale += secondi;
+      }
+    });
+
+    return { sezioni, totale };
   };
 
   const invia = async (nuovaSessione) => {
     const utente = auth.currentUser;
 
+    const { sezioni, totale } = leggiSezioni();
+
+    secondiPerSezione = {};
+
     if (!utente) return;
-
-    const secondi = Math.min(
-      secondiDaInviare,
-      MASSIMO_SECONDI
-    );
-
-    secondiDaInviare = Math.max(
-      0,
-      secondiDaInviare - secondi
-    );
 
     try {
       const token = await utente.getIdToken();
@@ -72,7 +110,8 @@ export const avviaTracciamentoUtilizzo = () => {
             Authorization: `Bearer ${token}`
           },
           body: JSON.stringify({
-            seconds: secondi,
+            seconds: totale,
+            sections: sezioni,
             newSession: nuovaSessione
           }),
           keepalive: true
@@ -109,7 +148,7 @@ export const avviaTracciamentoUtilizzo = () => {
     accumula();
 
     const nuovaSessione = primaSessione;
-    primaSessione = false;
+    const { totale } = leggiSezioni();
 
     /*
      * Un cambio scheda non deve produrre un ping se sono passati
@@ -118,12 +157,12 @@ export const avviaTracciamentoUtilizzo = () => {
      */
     if (
       !nuovaSessione &&
-      secondiDaInviare <
-        (forzato ? 1 : SECONDI_MINIMI)
+      totale < (forzato ? 1 : SECONDI_MINIMI)
     ) {
       return;
     }
 
+    primaSessione = false;
     invia(nuovaSessione);
   };
 
@@ -157,7 +196,9 @@ export const avviaTracciamentoUtilizzo = () => {
   return () => {
     accumula();
 
-    if (secondiDaInviare > 0) {
+    const { totale } = leggiSezioni();
+
+    if (totale > 0) {
       invia(false);
     }
 
