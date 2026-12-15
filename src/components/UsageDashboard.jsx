@@ -52,6 +52,20 @@ const formattaGiorno = (chiave) => {
   });
 };
 
+const formattaGiornoEsteso = (chiave) => {
+  if (!chiave) return "-";
+
+  const data = new Date(`${chiave}T12:00:00`);
+
+  if (Number.isNaN(data.getTime())) return chiave;
+
+  return data.toLocaleDateString("it-IT", {
+    weekday: "long",
+    day: "2-digit",
+    month: "long"
+  });
+};
+
 const formattaAccesso = (valore) => {
   if (!valore) return "mai";
 
@@ -91,6 +105,142 @@ const dataDaValore = (valore) => {
 const percentuale = (parte, totale) =>
   totale > 0 ? Math.round((parte / totale) * 100) : 0;
 
+/* Grafico cartesiano a linea, con assi e griglia. */
+function CartesianChart({ dati, colore = "#22d3ee", altezza = 180 }) {
+  const larghezza = 520;
+  const margineSinistra = 34;
+  const margineBasso = 26;
+  const margineAlto = 12;
+  const margineDestra = 10;
+
+  const valori = dati.map((voce) => Number(voce.valore) || 0);
+  const massimo = Math.max(1, ...valori);
+  const passoY = Math.ceil(massimo / 4) || 1;
+  const massimoArrotondato = passoY * 4;
+
+  const areaUtileX = larghezza - margineSinistra - margineDestra;
+  const areaUtileY = altezza - margineBasso - margineAlto;
+
+  const punti = dati.map((voce, indice) => {
+    const x =
+      margineSinistra +
+      (dati.length <= 1
+        ? areaUtileX / 2
+        : (indice / (dati.length - 1)) * areaUtileX);
+    const y =
+      margineAlto +
+      areaUtileY -
+      ((Number(voce.valore) || 0) / massimoArrotondato) *
+        areaUtileY;
+
+    return { x, y, voce };
+  });
+
+  const linea = punti
+    .map((punto, indice) =>
+      `${indice === 0 ? "M" : "L"} ${punto.x.toFixed(1)} ${punto.y.toFixed(1)}`
+    )
+    .join(" ");
+
+  const taccheY = [0, 1, 2, 3, 4].map(
+    (indice) => margineAlto + (indice / 4) * areaUtileY
+  );
+
+  const etichetteY = [0, 1, 2, 3, 4].map(
+    (indice) => Math.round((4 - indice) * passoY)
+  );
+
+  return (
+    <svg
+      className="usage-cartesian"
+      viewBox={`0 0 ${larghezza} ${altezza}`}
+      role="img"
+      aria-label="Grafico cartesiano"
+    >
+      {taccheY.map((y, indice) => (
+        <g key={indice}>
+          <line
+            x1={margineSinistra}
+            x2={larghezza - margineDestra}
+            y1={y}
+            y2={y}
+            className="usage-cartesian-grid"
+          />
+          <text
+            x={margineSinistra - 6}
+            y={y + 3}
+            textAnchor="end"
+            className="usage-cartesian-tick"
+          >
+            {etichetteY[indice]}
+          </text>
+        </g>
+      ))}
+
+      <line
+        x1={margineSinistra}
+        x2={larghezza - margineDestra}
+        y1={altezza - margineBasso}
+        y2={altezza - margineBasso}
+        className="usage-cartesian-axis"
+      />
+      <line
+        x1={margineSinistra}
+        x2={margineSinistra}
+        y1={margineAlto}
+        y2={altezza - margineBasso}
+        className="usage-cartesian-axis"
+      />
+
+      {punti.length > 1 && (
+        <path
+          d={linea}
+          fill="none"
+          stroke={colore}
+          strokeWidth="2.5"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          className="usage-cartesian-line"
+        />
+      )}
+
+      {punti.map((punto, indice) => (
+        <circle
+          key={indice}
+          cx={punto.x}
+          cy={punto.y}
+          r="3.5"
+          fill={colore}
+          className="usage-cartesian-point"
+        >
+          <title>
+            {punto.voce.etichettaCompleta || punto.voce.etichetta}:{" "}
+            {punto.voce.valore}
+          </title>
+        </circle>
+      ))}
+
+      {punti.map((punto, indice) => {
+        if (indice % Math.max(1, Math.floor(dati.length / 7)) !== 0) {
+          return null;
+        }
+
+        return (
+          <text
+            key={`x-${indice}`}
+            x={punto.x}
+            y={altezza - 6}
+            textAnchor="middle"
+            className="usage-cartesian-label"
+          >
+            {punto.voce.etichetta}
+          </text>
+        );
+      })}
+    </svg>
+  );
+}
+
 function UsageDashboard({
   utenti = [],
   posts = [],
@@ -104,13 +254,15 @@ function UsageDashboard({
   const [dati, setDati] = useState(null);
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState("");
+  const [escludiAdmin, setEscludiAdmin] = useState(false);
+  const [giornoAperto, setGiornoAperto] = useState(null);
 
   const carica = useCallback(async () => {
     setCaricamento(true);
     setErrore("");
 
     try {
-      const risultato = await statisticheUtilizzo(30);
+      const risultato = await statisticheUtilizzo(30, escludiAdmin);
       setDati(risultato);
     } catch (erroreCaricamento) {
       console.error(
@@ -124,7 +276,7 @@ function UsageDashboard({
     } finally {
       setCaricamento(false);
     }
-  }, []);
+  }, [escludiAdmin]);
 
   useEffect(() => {
     carica();
@@ -135,15 +287,6 @@ function UsageDashboard({
   const ultimi14 = useMemo(
     () => giorni.slice(-14),
     [giorni]
-  );
-
-  const massimoAttivi = useMemo(
-    () =>
-      Math.max(
-        1,
-        ...ultimi14.map((giorno) => giorno.activeUsers)
-      ),
-    [ultimi14]
   );
 
   /* Nuovi iscritti per giorno, dagli account registrati. */
@@ -178,9 +321,6 @@ function UsageDashboard({
     for (let indietro = 13; indietro >= 0; indietro -= 1) {
       const inizio = new Date(inizioOggi);
       inizio.setDate(inizioOggi.getDate() - indietro);
-
-      const fine = new Date(inizio);
-      fine.setDate(inizio.getDate() + 1);
 
       const chiave = `${inizio.getFullYear()}-${String(
         inizio.getMonth() + 1
@@ -224,15 +364,6 @@ function UsageDashboard({
       totale: utenti.length
     };
   }, [utenti]);
-
-  const massimoIscritti = useMemo(
-    () =>
-      Math.max(
-        1,
-        ...iscritti.elenco.map((giorno) => giorno.valore)
-      ),
-    [iscritti]
-  );
 
   /* Interazioni degli ultimi 30 giorni. */
   const interazioni30 = useMemo(() => {
@@ -483,7 +614,31 @@ function UsageDashboard({
   const inModerazione =
     pendingPosts.length + richiesteNickname.length;
 
-  const esperienza = { mediaAttiviGiorno, adesione };
+  /* Dati per i grafici cartesiani. */
+  const datiPresenza = useMemo(
+    () =>
+      ultimi14.map((giorno) => ({
+        etichetta: formattaGiorno(giorno.day),
+        etichettaCompleta: formattaGiornoEsteso(giorno.day),
+        valore: giorno.activeUsers
+      })),
+    [ultimi14]
+  );
+
+  const datiCrescita = useMemo(
+    () =>
+      iscritti.elenco.map((giorno) => ({
+        etichetta: giorno.etichetta,
+        etichettaCompleta: giorno.etichettaCompleta,
+        valore: giorno.valore
+      })),
+    [iscritti]
+  );
+
+  const giorniDettaglio = useMemo(
+    () => giorni.slice(-7).reverse(),
+    [giorni]
+  );
 
   return (
     <div className="usage-panel">
@@ -496,14 +651,27 @@ function UsageDashboard({
           </p>
         </div>
 
-        <button
-          type="button"
-          className="usage-refresh"
-          onClick={carica}
-          disabled={caricamento}
-        >
-          {caricamento ? "Aggiorno..." : "🔄 Aggiorna"}
-        </button>
+        <div className="usage-head-actions">
+          <button
+            type="button"
+            className={`usage-toggle ${escludiAdmin ? "is-on" : ""}`}
+            onClick={() => setEscludiAdmin((valore) => !valore)}
+            title="Esclude gli admin dalle statistiche"
+          >
+            {escludiAdmin
+              ? "Admin esclusi"
+              : "Rimuovi admin dalle statistiche"}
+          </button>
+
+          <button
+            type="button"
+            className="usage-refresh"
+            onClick={carica}
+            disabled={caricamento}
+          >
+            {caricamento ? "Aggiorno..." : "🔄 Aggiorna"}
+          </button>
+        </div>
       </div>
 
       {errore && (
@@ -534,7 +702,7 @@ function UsageDashboard({
               <span>📅 Attivi 7 giorni</span>
               <strong>{settimana.uniqueUsers}</strong>
               <small>
-                media {esperienza.mediaAttiviGiorno} al giorno
+                media {mediaAttiviGiorno} al giorno
               </small>
             </div>
 
@@ -542,7 +710,7 @@ function UsageDashboard({
               <span>📆 Attivi 30 giorni</span>
               <strong>{mese.uniqueUsers}</strong>
               <small>
-                {esperienza.adesione}% degli iscritti
+                {adesione}% degli iscritti
               </small>
             </div>
 
@@ -603,456 +771,469 @@ function UsageDashboard({
             </div>
           </div>
 
-          <div className="usage-charts">
-            <section className="usage-card">
-              <div className="usage-card-head">
-                <h4>Presenza ogni giorno</h4>
-                <span>Chi apre l'app, ultimi 14 giorni</span>
+          {/* Card 1: presenza */}
+          <section className="usage-card usage-card-wide">
+            <div className="usage-card-head">
+              <div>
+                <h4>Presenza della community</h4>
+                <span>
+                  Attivi 30 giorni, tempo medio e chi si collega ogni giorno
+                </span>
               </div>
+            </div>
 
-              <div className="usage-chart">
-                {ultimi14.map((giorno) => (
+            <div className="usage-card-subkpis">
+              <div>
+                <strong>{mese.uniqueUsers}</strong>
+                <span>Attivi 30 giorni</span>
+              </div>
+              <div>
+                <strong>{formattaDurata(tempoMedioSessione)}</strong>
+                <span>Tempo medio per sessione</span>
+              </div>
+              <div>
+                <strong>{mediaAttiviGiorno}</strong>
+                <span>Media attivi al giorno</span>
+              </div>
+            </div>
+
+            <h5 className="usage-subtitle">
+              Presenza ogni giorno (ultimi 14 giorni)
+            </h5>
+            <CartesianChart dati={datiPresenza} colore="#22d3ee" />
+
+            <h5 className="usage-subtitle">
+              Chi si collega ogni giorno
+            </h5>
+            <p className="usage-nota">
+              Clicca su un giorno per vedere nomi, tempo e sessioni.
+            </p>
+
+            <div className="usage-day-list">
+              {giorniDettaglio.map((giorno) => {
+                const aperto = giornoAperto === giorno.day;
+                const utentiGiorno = giorno.users || [];
+
+                return (
                   <div
-                    className="usage-bar-wrap"
+                    className={`usage-day ${aperto ? "is-open" : ""}`}
                     key={giorno.day}
-                    title={`${formattaGiorno(giorno.day)}: ${
-                      giorno.activeUsers
-                    } attivi · ${
-                      giorno.returningUsers || 0
-                    } di ritorno · ${giorno.sessions} sessioni · ${formattaDurata(
-                      giorno.seconds
-                    )}`}
                   >
-                    <span
-                      className="usage-bar"
-                      style={{
-                        height: `${Math.max(
-                          3,
-                          (giorno.activeUsers / massimoAttivi) * 100
-                        )}%`
-                      }}
-                    />
-
-                    <span className="usage-bar-value">
-                      {giorno.activeUsers}
-                    </span>
-
-                    <span className="usage-bar-label">
-                      {formattaGiorno(giorno.day)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="usage-table-wrap">
-                <table className="usage-table">
-                  <thead>
-                    <tr>
-                      <th>Giorno</th>
-                      <th>Attivi</th>
-                      <th>Nuovi</th>
-                      <th>Di ritorno</th>
-                      <th>Tempo</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {giorni
-                      .slice(-7)
-                      .reverse()
-                      .map((giorno) => (
-                        <tr key={giorno.day}>
-                          <td>{formattaGiorno(giorno.day)}</td>
-                          <td>{giorno.activeUsers}</td>
-                          <td>{giorno.newActive || 0}</td>
-                          <td>{giorno.returningUsers || 0}</td>
-                          <td>{formattaDurata(giorno.seconds)}</td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <section className="usage-card">
-              <div className="usage-card-head">
-                <h4>Crescita iscritti</h4>
-                <span>Nuovi account, ultimi 14 giorni</span>
-              </div>
-
-              <div className="usage-chart">
-                {iscritti.elenco.map((giorno) => (
-                  <div
-                    className="usage-bar-wrap"
-                    key={giorno.chiave}
-                    title={`${giorno.etichettaCompleta}: ${giorno.valore} nuovi iscritti`}
-                  >
-                    <span
-                      className="usage-bar is-growth"
-                      style={{
-                        height: `${Math.max(
-                          3,
-                          (giorno.valore / massimoIscritti) * 100
-                        )}%`
-                      }}
-                    />
-
-                    <span className="usage-bar-value">
-                      {giorno.valore}
-                    </span>
-
-                    <span className="usage-bar-label">
-                      {giorno.etichetta}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <p className="usage-nota">
-                {iscritti.totale} iscritti in tutto ·{" "}
-                {mese.newSignups || 0} negli ultimi 30 giorni.
-              </p>
-            </section>
-          </div>
-
-          <div className="usage-charts">
-            <section className="usage-card">
-              <div className="usage-card-head">
-                <h4>Dove passano il tempo</h4>
-                <span>Secondi per parte dell'app, ultimi 30 giorni</span>
-              </div>
-
-              {sezioni.length === 0 ? (
-                <p className="usage-vuoto">
-                  Ancora nessun tempo registrato per parte. I dati
-                  partono dall'apertura dell'app dopo questo
-                  aggiornamento.
-                </p>
-              ) : (
-                <div className="usage-section-bars">
-                  {sezioni.map((voce) => (
-                    <div
-                      className="usage-section-row"
-                      key={voce.key}
+                    <button
+                      type="button"
+                      className="usage-day-head"
+                      onClick={() =>
+                        setGiornoAperto(aperto ? null : giorno.day)
+                      }
                     >
-                      <div className="usage-section-top">
-                        <span className="usage-section-label">
-                          <span aria-hidden="true">{voce.icona}</span>{" "}
-                          {voce.etichetta}
-                        </span>
-
-                        <span className="usage-section-value">
-                          {formattaDurata(voce.seconds)} ·{" "}
-                          {percentuale(
-                            voce.seconds,
-                            totaleSecondiSezioni
-                          )}
-                          %
-                        </span>
-                      </div>
-
-                      <div className="usage-section-track">
-                        <span
-                          className="usage-section-fill"
-                          style={{
-                            width: `${Math.max(
-                              3,
-                              percentuale(
-                                voce.seconds,
-                                totaleSecondiSezioni
-                              )
-                            )}%`
-                          }}
-                        />
-                      </div>
-
-                      <small className="usage-section-meta">
-                        {voce.users}{" "}
-                        {voce.users === 1 ? "persona" : "persone"} ·
-                        media{" "}
-                        {formattaDurata(
-                          voce.users
-                            ? voce.seconds / voce.users
-                            : 0
-                        )}{" "}
-                        a testa
-                      </small>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="usage-card">
-              <div className="usage-card-head">
-                <h4>Quando sono attivi</h4>
-                <span>Giorno e ora in Italia, ultimi 30 giorni</span>
-              </div>
-
-              <div className="usage-heatmap">
-                <div className="usage-heat-grid">
-                  {fasce.map((riga, indiceGiorno) => (
-                    <div
-                      className="usage-heat-row"
-                      key={GIORNI_SETTIMANA[indiceGiorno]}
-                    >
-                      <span className="usage-heat-day">
-                        {GIORNI_SETTIMANA[indiceGiorno].slice(0, 3)}
+                      <span className="usage-day-date">
+                        {formattaGiornoEsteso(giorno.day)}
                       </span>
-
-                      {riga.map((valore, ora) => (
-                        <span
-                          key={ora}
-                          className="usage-heat-cell"
-                          style={{
-                            background: valore
-                              ? `rgba(244, 197, 66, ${Math.max(
-                                  0.16,
-                                  (valore / massimoFascia) * 0.92
-                                )})`
-                              : "rgba(255, 255, 255, 0.04)"
-                          }}
-                          title={`${GIORNI_SETTIMANA[indiceGiorno]} alle ${String(
-                            ora
-                          ).padStart(2, "0")}:00 · ${valore} presenze`}
-                        />
-                      ))}
-                    </div>
-                  ))}
-
-                  <div className="usage-heat-hour-labels">
-                    <span />
-                    {Array.from({ length: 24 }, (_, ora) => (
-                      <span key={ora}>
-                        {ora % 3 === 0 ? ora : ""}
+                      <span className="usage-day-meta">
+                        {giorno.activeUsers} attivi ·{" "}
+                        {giorno.newActive || 0} nuovi ·{" "}
+                        {giorno.returningUsers || 0} di ritorno ·{" "}
+                        {formattaDurata(giorno.seconds)}
                       </span>
-                    ))}
+                      <span className="usage-day-toggle">
+                        {aperto ? "▲" : "▼"}
+                      </span>
+                    </button>
+
+                    {aperto && (
+                      <div className="usage-day-body">
+                        {utentiGiorno.length === 0 ? (
+                          <p className="usage-vuoto">
+                            Nessun accesso registrato.
+                          </p>
+                        ) : (
+                          <ul className="usage-day-users">
+                            {utentiGiorno.map((persona) => (
+                              <li key={persona.uid}>
+                                <span className="usage-person-avatar">
+                                  {(persona.nickname || "U")
+                                    .slice(0, 1)
+                                    .toUpperCase()}
+                                </span>
+                                <span className="usage-person-main">
+                                  <strong>
+                                    {persona.nickname || "Utente"}
+                                  </strong>
+                                  <small>
+                                    {persona.sessions} sessioni
+                                  </small>
+                                </span>
+                                <span className="usage-person-time">
+                                  {formattaDurata(persona.seconds)}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                   </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Card 2: crescita e interessi */}
+          <section className="usage-card usage-card-wide">
+            <div className="usage-card-head">
+              <div>
+                <h4>Crescita e interessi</h4>
+                <span>
+                  Iscritti, tempo per parte, orari, temi e persone più attive
+                </span>
+              </div>
+            </div>
+
+            <h5 className="usage-subtitle">
+              Crescita iscritti (ultimi 14 giorni)
+            </h5>
+            <CartesianChart dati={datiCrescita} colore="#34d399" />
+            <p className="usage-nota">
+              {iscritti.totale} iscritti in tutto ·{" "}
+              {mese.newSignups || 0} negli ultimi 30 giorni.
+            </p>
+
+            <div className="usage-charts">
+              <section className="usage-card">
+                <div className="usage-card-head">
+                  <h4>Dove passano il tempo</h4>
+                  <span>Secondi per parte dell'app, ultimi 30 giorni</span>
                 </div>
-              </div>
 
-              <p className="usage-nota">
-                {picco.valore > 0
-                  ? `Momento di punta: ${
-                      GIORNI_SETTIMANA[picco.giorno]
-                    } alle ${String(picco.ora).padStart(
-                      2,
-                      "0"
-                    )}:00 (${picco.valore} presenze).`
-                  : "Ancora nessun dato sugli orari di accesso."}
-              </p>
-            </section>
-          </div>
+                {sezioni.length === 0 ? (
+                  <p className="usage-vuoto">
+                    Ancora nessun tempo registrato per parte. I dati
+                    partono dall'apertura dell'app dopo questo
+                    aggiornamento.
+                  </p>
+                ) : (
+                  <div className="usage-section-bars">
+                    {sezioni.map((voce) => (
+                      <div
+                        className="usage-section-row"
+                        key={voce.key}
+                      >
+                        <div className="usage-section-top">
+                          <span className="usage-section-label">
+                            <span aria-hidden="true">{voce.icona}</span>{" "}
+                            {voce.etichetta}
+                          </span>
 
-          <div className="usage-charts">
-            <section className="usage-card">
-              <div className="usage-card-head">
-                <h4>Interessi della community</h4>
-                <span>Temi più presenti negli spotted</span>
-              </div>
+                          <span className="usage-section-value">
+                            {formattaDurata(voce.seconds)} ·{" "}
+                            {percentuale(
+                              voce.seconds,
+                              totaleSecondiSezioni
+                            )}
+                            %
+                          </span>
+                        </div>
 
-              {interessi.temi.length === 0 ? (
-                <p className="usage-vuoto">
-                  Nessun tema riconosciuto negli spotted.
-                </p>
-              ) : (
-                <div className="usage-section-bars">
-                  {interessi.temi.map((tema) => (
-                    <div
-                      className="usage-section-row"
-                      key={tema.chiave}
-                    >
-                      <div className="usage-section-top">
-                        <span className="usage-section-label">
-                          <span aria-hidden="true">{tema.icona}</span>{" "}
-                          {tema.etichetta}
-                        </span>
+                        <div className="usage-section-track">
+                          <span
+                            className="usage-section-fill"
+                            style={{
+                              width: `${Math.max(
+                                3,
+                                percentuale(
+                                  voce.seconds,
+                                  totaleSecondiSezioni
+                                )
+                              )}%`
+                            }}
+                          />
+                        </div>
 
-                        <span className="usage-section-value">
-                          {tema.valore} spotted ·{" "}
-                          {percentuale(
-                            tema.valore,
-                            interessi.totaleSpotted
-                          )}
-                          %
-                        </span>
-                      </div>
-
-                      <div className="usage-section-track">
-                        <span
-                          className="usage-section-fill"
-                          style={{
-                            width: `${Math.max(
-                              3,
-                              percentuale(
-                                tema.valore,
-                                interessi.temi[0].valore
-                              )
-                            )}%`
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="usage-card">
-              <div className="usage-card-head">
-                <h4>Spotted più discussi</h4>
-                <span>Per commenti e like totali</span>
-              </div>
-
-              {interessi.topPost.length === 0 ? (
-                <p className="usage-vuoto">
-                  Ancora nessuno spotted con commenti o like.
-                </p>
-              ) : (
-                <ol className="usage-top-posts">
-                  {interessi.topPost.map((voce, indice) => (
-                    <li key={voce.id}>
-                      <span className="usage-top-post-rank">
-                        {indice + 1}
-                      </span>
-
-                      <div className="usage-top-post-main">
-                        <p>
-                          {voce.tema?.icona ? (
-                            <span aria-hidden="true">
-                              {voce.tema.icona}{" "}
-                            </span>
-                          ) : null}
-                          {voce.testo.length > 95
-                            ? `${voce.testo.slice(0, 95).trim()}…`
-                            : voce.testo || "Senza testo"}
-                        </p>
-
-                        <small>
-                          {voce.autore} · {voce.commenti} commenti ·{" "}
-                          {voce.like} like
+                        <small className="usage-section-meta">
+                          {voce.users}{" "}
+                          {voce.users === 1 ? "persona" : "persone"} ·
+                          media{" "}
+                          {formattaDurata(
+                            voce.users
+                              ? voce.seconds / voce.users
+                              : 0
+                          )}{" "}
+                          a testa
                         </small>
                       </div>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-          </div>
+                    ))}
+                  </div>
+                )}
+              </section>
 
-          <div className="usage-charts">
-            <section className="usage-card usage-people">
-              <div className="usage-card-head">
-                <h4>Chi anima la community</h4>
-                <span>Più attivi per spotted, commenti e like</span>
-              </div>
+              <section className="usage-card">
+                <div className="usage-card-head">
+                  <h4>Quando sono attivi</h4>
+                  <span>Giorno e ora in Italia, ultimi 30 giorni</span>
+                </div>
 
-              {topContributor.length === 0 ? (
-                <p className="usage-vuoto">
-                  Ancora nessuna attività registrata.
+                <div className="usage-heatmap">
+                  <div className="usage-heat-grid">
+                    {fasce.map((riga, indiceGiorno) => (
+                      <div
+                        className="usage-heat-row"
+                        key={GIORNI_SETTIMANA[indiceGiorno]}
+                      >
+                        <span className="usage-heat-day">
+                          {GIORNI_SETTIMANA[indiceGiorno].slice(0, 3)}
+                        </span>
+
+                        {riga.map((valore, ora) => (
+                          <span
+                            key={ora}
+                            className="usage-heat-cell"
+                            style={{
+                              background: valore
+                                ? `rgba(244, 197, 66, ${Math.max(
+                                    0.16,
+                                    (valore / massimoFascia) * 0.92
+                                  )})`
+                                : "rgba(255, 255, 255, 0.04)"
+                            }}
+                            title={`${GIORNI_SETTIMANA[indiceGiorno]} alle ${String(
+                              ora
+                            ).padStart(2, "0")}:00 · ${valore} presenze`}
+                          />
+                        ))}
+                      </div>
+                    ))}
+
+                    <div className="usage-heat-hour-labels">
+                      <span />
+                      {Array.from({ length: 24 }, (_, ora) => (
+                        <span key={ora}>
+                          {ora % 3 === 0 ? ora : ""}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <p className="usage-nota">
+                  {picco.valore > 0
+                    ? `Momento di punta: ${GIORNI_SETTIMANA[picco.giorno]} alle ${String(
+                        picco.ora
+                      ).padStart(2, "0")}:00 (${picco.valore} presenze).`
+                    : "Ancora nessun dato sugli orari di accesso."}
                 </p>
-              ) : (
-                <ul>
-                  {topContributor.map(
-                    ({ utente, attivita, totale }) => (
-                      <li key={utente.uid || utente.id}>
-                        <button
-                          type="button"
-                          className="usage-person-button"
-                          onClick={() => onApriUtente(utente)}
-                        >
+              </section>
+            </div>
+
+            <div className="usage-charts">
+              <section className="usage-card">
+                <div className="usage-card-head">
+                  <h4>Interessi della community</h4>
+                  <span>Temi più presenti negli spotted</span>
+                </div>
+
+                {interessi.temi.length === 0 ? (
+                  <p className="usage-vuoto">
+                    Nessun tema riconosciuto negli spotted.
+                  </p>
+                ) : (
+                  <div className="usage-section-bars">
+                    {interessi.temi.map((tema) => (
+                      <div
+                        className="usage-section-row"
+                        key={tema.chiave}
+                      >
+                        <div className="usage-section-top">
+                          <span className="usage-section-label">
+                            <span aria-hidden="true">{tema.icona}</span>{" "}
+                            {tema.etichetta}
+                          </span>
+
+                          <span className="usage-section-value">
+                            {tema.valore} spotted ·{" "}
+                            {percentuale(
+                              tema.valore,
+                              interessi.totaleSpotted
+                            )}
+                            %
+                          </span>
+                        </div>
+
+                        <div className="usage-section-track">
+                          <span
+                            className="usage-section-fill"
+                            style={{
+                              width: `${Math.max(
+                                3,
+                                percentuale(
+                                  tema.valore,
+                                  interessi.temi[0].valore
+                                )
+                              )}%`
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="usage-card">
+                <div className="usage-card-head">
+                  <h4>Spotted più discussi</h4>
+                  <span>Per commenti e like totali</span>
+                </div>
+
+                {interessi.topPost.length === 0 ? (
+                  <p className="usage-vuoto">
+                    Ancora nessuno spotted con commenti o like.
+                  </p>
+                ) : (
+                  <ol className="usage-top-posts">
+                    {interessi.topPost.map((voce, indice) => (
+                      <li key={voce.id}>
+                        <span className="usage-top-post-rank">
+                          {indice + 1}
+                        </span>
+
+                        <div className="usage-top-post-main">
+                          <p>
+                            {voce.tema?.icona ? (
+                              <span aria-hidden="true">
+                                {voce.tema.icona}{" "}
+                              </span>
+                            ) : null}
+                            {voce.testo.length > 95
+                              ? `${voce.testo.slice(0, 95).trim()}…`
+                              : voce.testo || "Senza testo"}
+                          </p>
+
+                          <small>
+                            {voce.autore} · {voce.commenti} commenti ·{" "}
+                            {voce.like} like
+                          </small>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
+            </div>
+
+            <div className="usage-charts">
+              <section className="usage-card usage-people">
+                <div className="usage-card-head">
+                  <h4>Chi anima la community</h4>
+                  <span>Più attivi per spotted, commenti e like</span>
+                </div>
+
+                {topContributor.length === 0 ? (
+                  <p className="usage-vuoto">
+                    Ancora nessuna attività registrata.
+                  </p>
+                ) : (
+                  <ul>
+                    {topContributor.map(
+                      ({ utente, attivita, totale }) => (
+                        <li key={utente.uid || utente.id}>
+                          <button
+                            type="button"
+                            className="usage-person-button"
+                            onClick={() => onApriUtente(utente)}
+                          >
+                            <span className="usage-person-avatar">
+                              {(utente.nickname ||
+                                utente.name ||
+                                "U")
+                                .slice(0, 1)
+                                .toUpperCase()}
+                            </span>
+
+                            <span className="usage-person-main">
+                              <strong>
+                                {utente.nickname ||
+                                  utente.name ||
+                                  "Utente"}
+                              </strong>
+                              <small>
+                                {attivita.posts} spotted ·{" "}
+                                {attivita.commenti} commenti ·{" "}
+                                {attivita.like} like
+                              </small>
+                            </span>
+
+                            <span className="usage-person-time">
+                              {totale}
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    )}
+                  </ul>
+                )}
+              </section>
+
+              <section className="usage-card usage-people">
+                <div className="usage-card-head">
+                  <h4>Chi ci passa più tempo</h4>
+                  <span>Tempo totale nell'app</span>
+                </div>
+
+                {(dati.topUsers || []).length === 0 ? (
+                  <p className="usage-vuoto">
+                    Ancora nessun accesso registrato.
+                  </p>
+                ) : (
+                  <ul>
+                    {(dati.topUsers || [])
+                      .slice(0, 8)
+                      .map((persona) => (
+                        <li key={persona.uid}>
                           <span className="usage-person-avatar">
-                            {(utente.nickname ||
-                              utente.name ||
-                              "U")
+                            {(persona.nickname || "U")
                               .slice(0, 1)
                               .toUpperCase()}
                           </span>
 
                           <span className="usage-person-main">
                             <strong>
-                              {utente.nickname ||
-                                utente.name ||
-                                "Utente"}
+                              {persona.nickname || "Utente"}
                             </strong>
                             <small>
-                              {attivita.posts} spotted ·{" "}
-                              {attivita.commenti} commenti ·{" "}
-                              {attivita.like} like
+                              Ultimo accesso:{" "}
+                              {formattaAccesso(
+                                persona.lastSeenAt
+                              )}{" "}
+                              · {persona.sessions} sessioni
                             </small>
                           </span>
 
                           <span className="usage-person-time">
-                            {totale}
+                            {formattaDurata(
+                              persona.totalSeconds
+                            )}
                           </span>
-                        </button>
-                      </li>
-                    )
-                  )}
-                </ul>
-              )}
-            </section>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+              </section>
+            </div>
 
-            <section className="usage-card usage-people">
-              <div className="usage-card-head">
-                <h4>Chi ci passa più tempo</h4>
-                <span>Tempo totale nell'app</span>
-              </div>
+            {giorni.length === 0 ||
+            (mese.sessions === 0 && sezioni.length === 0) ? (
+              <p className="usage-vuoto">
+                Nessun dato di utilizzo. Le statistiche partono dalla
+                prossima apertura dell'app.
+              </p>
+            ) : null}
 
-              {(dati.topUsers || []).length === 0 ? (
-                <p className="usage-vuoto">
-                  Ancora nessun accesso registrato.
-                </p>
-              ) : (
-                <ul>
-                  {(dati.topUsers || [])
-                    .slice(0, 8)
-                    .map((persona) => (
-                      <li key={persona.uid}>
-                        <span className="usage-person-avatar">
-                          {(persona.nickname || "U")
-                            .slice(0, 1)
-                            .toUpperCase()}
-                        </span>
-
-                        <span className="usage-person-main">
-                          <strong>
-                            {persona.nickname || "Utente"}
-                          </strong>
-                          <small>
-                            Ultimo accesso:{" "}
-                            {formattaAccesso(
-                              persona.lastSeenAt
-                            )}{" "}
-                            · {persona.sessions} sessioni
-                          </small>
-                        </span>
-
-                        <span className="usage-person-time">
-                          {formattaDurata(
-                            persona.totalSeconds
-                          )}
-                        </span>
-                      </li>
-                    ))}
-                </ul>
-              )}
-            </section>
-          </div>
-
-          {giorni.length === 0 ||
-          (mese.sessions === 0 && sezioni.length === 0) ? (
-            <p className="usage-vuoto">
-              Nessun dato di utilizzo. Le statistiche partono dalla
-              prossima apertura dell'app.
+            <p className="usage-nota">
+              Il tempo conta solo la pagina visibile. Le statistiche
+              partono dagli account connessi; gli ospiti non sono
+              conteggiati. Fonte: {registro.length} eventi nel registro.
             </p>
-          ) : null}
-
-          <p className="usage-nota">
-            Il tempo conta solo la pagina visibile. Le statistiche
-            partono dagli account connessi; gli ospiti non sono
-            conteggiati. Fonte: {registro.length} eventi nel registro.
-          </p>
+          </section>
         </>
       )}
     </div>

@@ -5087,7 +5087,7 @@ async function registraUtilizzo({
     }
   ];
 
-  /* Secondi e persone per ogni parte dell'app. */
+    /* Secondi e persone per ogni parte dell'app. */
   const sezioniValide =
     sezioni && typeof sezioni === "object" ? sezioni : {};
 
@@ -5102,6 +5102,7 @@ async function registraUtilizzo({
 
     trasformazioni.push({
       fieldPath: `sec_${chiave}`,
+
       increment: { integerValue: String(secondiSezione) }
     });
 
@@ -5110,6 +5111,38 @@ async function registraUtilizzo({
       appendMissingElements: {
         values: [{ stringValue: uid }]
       }
+    });
+  });
+
+  /*
+   * Dettaglio per utente del giorno: secondi totali, sessioni e secondi
+   * per ogni parte dell'app. Serve a escludere gli admin dalle
+   * statistiche e a mostrare chi si collega ogni giorno con tempi.
+   */
+  trasformazioni.push({
+    fieldPath: `utenti.${uid}.seconds`,
+    increment: { integerValue: String(secondi) }
+  });
+
+  trasformazioni.push({
+    fieldPath: `utenti.${uid}.sessions`,
+    increment: {
+      integerValue: nuovaSessione ? "1" : "0"
+    }
+  });
+
+  SEZIONI_UTILIZZO.forEach((chiave) => {
+    const secondiSezione = numeroLimite(
+      sezioniValide[chiave],
+      0,
+      3600
+    );
+
+    if (secondiSezione <= 0) return;
+
+    trasformazioni.push({
+      fieldPath: `utenti.${uid}.sec_${chiave}`,
+      increment: { integerValue: String(secondiSezione) }
     });
   });
 
@@ -12000,6 +12033,9 @@ if (
           90
         );
 
+        const escludiAdmin =
+          corpo.excludeAdmins === true;
+
         const serviceAccount = JSON.parse(
           env.FIREBASE_SERVICE_ACCOUNT
         );
@@ -12052,6 +12088,41 @@ if (
             }
           }
 
+          /* Dettaglio per utente del giorno (secondi, sessioni, sezioni). */
+          const utentiGiorno = [];
+          const campiUtenti =
+            fields.utenti?.mapValue?.fields || {};
+
+          Object.entries(campiUtenti).forEach(
+            ([uid, valore]) => {
+              const f =
+                valore?.mapValue?.fields || {};
+              const sezioniUtente = {};
+
+              SEZIONI_UTILIZZO.forEach((chiave) => {
+                sezioniUtente[chiave] =
+                  Number(
+                    valoreFirestore(
+                      f[`sec_${chiave}`]
+                    )
+                  ) || 0;
+              });
+
+              utentiGiorno.push({
+                uid,
+                seconds:
+                  Number(
+                    valoreFirestore(f.seconds)
+                  ) || 0,
+                sessions:
+                  Number(
+                    valoreFirestore(f.sessions)
+                  ) || 0,
+                sezioni: sezioniUtente
+              });
+            }
+          );
+
           perGiorno.set(giorno, {
             day: giorno,
             seconds:
@@ -12070,9 +12141,22 @@ if (
               listaFirestore(fields.userIds) || [],
             sezioni: sezioniGiorno,
             utentiSezione,
+            utenti: utentiGiorno,
             fasce: fasceGiorno
           });
         });
+
+        const profili =
+          await recuperaProfiliUtenti({
+            env,
+            accessToken
+          }).catch(() => []);
+
+        const adminUids = new Set(
+          (profili || [])
+            .filter((utente) => utente.role === "admin")
+            .map((utente) => utente.uid)
+        );
 
         const oggi = new Date();
         const elenco = [];
@@ -12090,17 +12174,42 @@ if (
           const chiave = dataChiaveItalia(data);
           const giorno = perGiorno.get(chiave);
 
+          const idsGiorno = giorno?.userIds || [];
+          const idsFiltrati = escludiAdmin
+            ? idsGiorno.filter((uid) => !adminUids.has(uid))
+            : idsGiorno;
+
+          /* Secondi e sessioni per il giorno, escludendo gli admin se richiesto. */
+          let secondiGiorno = giorno ? giorno.seconds : 0;
+          let sessioniGiorno = giorno ? giorno.sessions : 0;
+
+          if (escludiAdmin && giorno?.utenti?.length) {
+            secondiGiorno = giorno.utenti
+              .filter((utente) => !adminUids.has(utente.uid))
+              .reduce(
+                (totale, utente) =>
+                  totale + (utente.seconds || 0),
+                0
+              );
+            sessioniGiorno = giorno.utenti
+              .filter((utente) => !adminUids.has(utente.uid))
+              .reduce(
+                (totale, utente) =>
+                  totale + (utente.sessions || 0),
+                0
+              );
+          }
+
           elenco.push({
             day: chiave,
-            activeUsers: giorno
-              ? giorno.userIds.length
-              : 0,
-            seconds: giorno ? giorno.seconds : 0,
+            activeUsers: idsFiltrati.length,
+            seconds: secondiGiorno,
             views: giorno ? giorno.views : 0,
-            sessions: giorno ? giorno.sessions : 0,
+            sessions: sessioniGiorno,
             newActive: 0,
             returningUsers: 0,
-            newUsers: 0
+            newUsers: 0,
+            _ids: idsFiltrati
           });
         }
 
@@ -12111,7 +12220,7 @@ if (
         const vistiPrima = new Set();
 
         elenco.forEach((voce) => {
-          const ids = perGiorno.get(voce.day)?.userIds || [];
+          const ids = voce._ids || [];
           let nuoviAttivi = 0;
 
           ids.forEach((uid) => {
@@ -12158,18 +12267,17 @@ if (
             );
 
             (documento?.userIds || []).forEach(
-              (uid) => visti.add(uid)
+              (uid) => {
+                if (escludiAdmin && adminUids.has(uid)) return;
+                visti.add(uid);
+              }
             );
           });
 
           return visti.size;
         };
 
-        const profili =
-          await recuperaProfiliUtenti({
-            env,
-            accessToken
-          });
+        /* profili gia' caricati sopra. */
 
         /* Nuovi iscritti per giorno, dalla data di registrazione. */
         const nuoviPerGiorno = new Map();
@@ -12193,6 +12301,35 @@ if (
           voce.newUsers = nuoviPerGiorno.get(voce.day) || 0;
         });
 
+        /* Lista utenti che si collegano ogni giorno, con tempo e sessioni. */
+        const profiloPerUid = new Map(
+          (profili || []).map((utente) => [
+            utente.uid,
+            utente
+          ])
+        );
+
+        elenco.forEach((voce) => {
+          const documento = perGiorno.get(voce.day);
+          const lista = (documento?.utenti || [])
+            .filter((utente) =>
+              !(escludiAdmin && adminUids.has(utente.uid))
+            )
+            .map((utente) => ({
+              uid: utente.uid,
+              nickname:
+                profiloPerUid.get(utente.uid)?.nickname || "",
+              seconds: utente.seconds || 0,
+              sessions: utente.sessions || 0
+            }))
+            .sort(
+              (primo, secondo) =>
+                secondo.seconds - primo.seconds
+            );
+
+          voce.users = lista;
+        });
+
         /* Tempo e persone per ogni parte dell'app nel periodo. */
         const secondiSezione = {};
         const utentiSezioneSet = {};
@@ -12213,11 +12350,27 @@ if (
           if (!documento) return;
 
           SEZIONI_UTILIZZO.forEach((chiave) => {
-            secondiSezione[chiave] += documento.sezioni[chiave];
+            if (escludiAdmin) {
+              (documento.utenti || []).forEach((utente) => {
+                if (adminUids.has(utente.uid)) return;
+                secondiSezione[chiave] +=
+                  (utente.sezioni?.[chiave] || 0);
+              });
 
-            documento.utentiSezione[chiave].forEach((uid) =>
-              utentiSezioneSet[chiave].add(uid)
-            );
+              (documento.utentiSezione[chiave] || []).forEach(
+                (uid) => {
+                  if (adminUids.has(uid)) return;
+                  utentiSezioneSet[chiave].add(uid);
+                }
+              );
+            } else {
+              secondiSezione[chiave] +=
+                documento.sezioni[chiave];
+
+              (documento.utentiSezione[chiave] || []).forEach(
+                (uid) => utentiSezioneSet[chiave].add(uid)
+              );
+            }
           });
 
           for (let g = 0; g < 7; g += 1) {
@@ -12240,13 +12393,19 @@ if (
 
           for (let i = 0; i < inizio; i += 1) {
             (perGiorno.get(elenco[i].day)?.userIds || []).forEach(
-              (uid) => prima.add(uid)
+              (uid) => {
+                if (escludiAdmin && adminUids.has(uid)) return;
+                prima.add(uid);
+              }
             );
           }
 
           for (let i = inizio; i < elenco.length; i += 1) {
             (perGiorno.get(elenco[i].day)?.userIds || []).forEach(
-              (uid) => attivi.add(uid)
+              (uid) => {
+                if (escludiAdmin && adminUids.has(uid)) return;
+                attivi.add(uid);
+              }
             );
           }
 
@@ -12276,8 +12435,9 @@ if (
           }))
           .filter(
             (utente) =>
-              utente.totalSeconds > 0 ||
-              utente.lastSeenAt
+              !(escludiAdmin && adminUids.has(utente.uid)) &&
+              (utente.totalSeconds > 0 ||
+                utente.lastSeenAt)
           )
           .sort(
             (primo, secondo) =>
@@ -12288,8 +12448,12 @@ if (
         return rispostaJson(
           {
             success: true,
-            days: elenco,
-            today: elenco[elenco.length - 1],
+            days: elenco.map(({ _ids, ...resto }) => resto),
+            today: (() => {
+              const { _ids, ...resto } =
+                elenco[elenco.length - 1] || {};
+              return resto;
+            })(),
             week: {
               ...somma(elenco.slice(-7)),
               uniqueUsers: unici(elenco.slice(-7)),

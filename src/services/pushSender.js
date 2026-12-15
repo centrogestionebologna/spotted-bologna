@@ -113,10 +113,12 @@ export const aggiornaConteggioIscrittiServer = async (
 
 /* Statistiche di utilizzo per la Dashboard Community (solo admin). */
 export const statisticheUtilizzo = async (
-  giorni = 30
+  giorni = 30,
+  escludiAdmin = false
 ) => {
   return eseguiRichiestaWorker("/usage-stats", {
-    days: giorni
+    days: giorni,
+    excludeAdmins: escludiAdmin
   });
 };
 
