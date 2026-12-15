@@ -49,7 +49,8 @@ import {
   orderBy,
   limit,
   startAfter,
-  runTransaction
+  runTransaction,
+  onVersioneCambiata
 } from "./datiSql";
 
 import { auth, provider, db } from "./firebase";
@@ -1929,6 +1930,31 @@ const caricaPost = async () => {
       }
     );
   }, [isAdmin, user]);
+
+  /*
+   * Quando cambia la versione dei dati (per esempio dopo una modifica
+   * admin o un nuovo spotted) il feed con commenti e like si rilegge
+   * subito, cosi' chi ha la pagina aperta non deve ricaricare.
+   */
+  useEffect(() => {
+    return onVersioneCambiata(() => {
+      if (
+        isAdmin &&
+        adminHubAperto &&
+        adminHubSezione === "community"
+      ) {
+        return;
+      }
+
+      caricaPost().catch((errore) => {
+        console.warn(
+          "Feed non aggiornato dopo una modifica:",
+          errore
+        );
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdmin, adminHubAperto, adminHubSezione]);
 
 
   const messaggioErroreAccesso = (errore) => {

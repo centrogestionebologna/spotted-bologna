@@ -7327,8 +7327,13 @@ function applicaQuery(righe, q) {
       });
     }
   }
-  const limite = Number(q?.l);
-  if (Number.isFinite(limite) && limite >= 0) {
+  const limite =
+    q?.l === undefined || q?.l === null ? null : Number(q.l);
+  if (
+    limite !== null &&
+    Number.isFinite(limite) &&
+    limite >= 0
+  ) {
     risultato = risultato.slice(0, limite);
   }
   return risultato;
@@ -7337,7 +7342,7 @@ function applicaQuery(righe, q) {
 function ttlCacheSecondi(tabella, q) {
   if (tabella === "posts") {
     if (q?.sa) return 3600;
-    if (q?.l === undefined) return 3600;
+    if (q?.l === undefined || q?.l === null) return 3600;
     return 12 * 60 * 60;
   }
   if (TABELLE_BREVI.has(tabella)) return 60;

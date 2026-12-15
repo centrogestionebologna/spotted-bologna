@@ -356,6 +356,7 @@ export const getDoc = (riferimento) => {
  * ------------------------------------------------------------------ */
 
 const ascoltatori = new Map();
+const ascoltatoriVersione = new Set();
 let versioneConosciuta = null;
 let controlloVersioneAttivo = false;
 
@@ -368,7 +369,7 @@ function svegliaAscoltatori(tabella) {
 }
 
 function numeroAscoltatori() {
-  let totale = 0;
+  let totale = ascoltatoriVersione.size;
   ascoltatori.forEach((insieme) => {
     totale += insieme.size;
   });
@@ -380,6 +381,16 @@ function svegliaTuttiAscoltatori() {
     insieme.forEach((ascoltatore) => {
       ascoltatore();
     });
+  });
+}
+
+function svegliaAscoltatoriVersione() {
+  ascoltatoriVersione.forEach((ascoltatore) => {
+    try {
+      ascoltatore();
+    } catch (errore) {
+      console.warn("Aggiornamento dati non riuscito:", errore);
+    }
   });
 }
 
@@ -433,8 +444,12 @@ async function cicloVersione() {
         continue;
       }
       if (nuova !== versioneConosciuta) {
+        const primaVersione = versioneConosciuta === null;
         versioneConosciuta = nuova;
         svegliaTuttiAscoltatori();
+        if (!primaVersione) {
+          svegliaAscoltatoriVersione();
+        }
       }
     }
   } finally {
@@ -447,6 +462,19 @@ function avviaControlloVersione() {
     cicloVersione();
   }
 }
+
+/*
+ * Avvisa chi legge i dati con getDocs (feed, commenti, like) quando
+ * cambia la versione: quei dati non hanno un ascoltatore onSnapshot.
+ */
+export const onVersioneCambiata = (callback) => {
+  if (typeof callback !== "function") return () => {};
+  ascoltatoriVersione.add(callback);
+  avviaControlloVersione();
+  return () => {
+    ascoltatoriVersione.delete(callback);
+  };
+};
 
 function avviaAscolto(riferimento, onNext, onError) {
   let attivo = true;
