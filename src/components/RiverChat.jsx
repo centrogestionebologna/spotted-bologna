@@ -10,7 +10,7 @@ import {
   orderBy,
   query,
   setDoc
-} from "firebase/firestore";
+} from "../datiSql";
 
 import { db } from "../firebase";
 import { analizzaPubblicita } from "../utils/moderazione";

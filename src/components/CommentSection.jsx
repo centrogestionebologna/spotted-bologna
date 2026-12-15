@@ -1,6 +1,6 @@
 import LikeButton from "./LikeButton";
 import { useState } from "react";
-import { doc, deleteDoc } from "firebase/firestore";
+import { doc, deleteDoc } from "../datiSql";
 import { db } from "../firebase";
 
 function CommentSection({

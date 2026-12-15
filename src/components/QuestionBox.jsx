@@ -9,7 +9,7 @@ import {
   query,
   updateDoc,
   where
-} from "firebase/firestore";
+} from "../datiSql";
 
 import { db } from "../firebase";
 

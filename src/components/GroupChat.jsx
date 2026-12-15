@@ -12,7 +12,7 @@ import {
   query,
   setDoc,
   updateDoc
-} from "firebase/firestore";
+} from "../datiSql";
 
 import { db } from "../firebase";
 import { notificaMessaggioGruppo } from "../services/pushSender";

@@ -50,7 +50,7 @@ import {
   limit,
   startAfter,
   runTransaction
-} from "firebase/firestore";
+} from "./datiSql";
 
 import { auth, provider, db } from "./firebase";
 

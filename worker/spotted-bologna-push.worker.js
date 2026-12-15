@@ -420,74 +420,33 @@ async function recuperaUtenteFirestore(
   env,
   giaRiprovato = false
 ) {
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents/users/${encodeURIComponent(uid)}`;
-
-  const risposta = await fetch(endpoint, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${idToken}`
-    }
+  /*
+   * Dopo la migrazione il profilo (e il ruolo) vive su Supabase.
+   * L'uid e' gia' stato verificato da Firebase Authentication: la
+   * lettura con la chiave del Worker resta sicura.
+   */
+  const riga = await supabaseLeggiPerId(
+    env,
+    "users",
+    uid
+  ).catch((errore) => {
+    console.error("Errore lettura utente Supabase:", errore);
+    return null;
   });
 
-  const risultato = await risposta.json();
-
-  if (!risposta.ok) {
-    console.error(
-      "Errore lettura utente Firestore:",
-      risultato
-    );
-
-    /*
-     * Regole Firestore che negano la lettura o token appena creato:
-     * riprovo con il service account, che non passa dalle regole.
-     * L'uid qui e' gia' verificato da Firebase Authentication, quindi
-     * la lettura resta sicura.
-     */
-    if (
-      !giaRiprovato &&
-      env?.FIREBASE_SERVICE_ACCOUNT
-    ) {
-      try {
-        const serviceAccount = JSON.parse(
-          env.FIREBASE_SERVICE_ACCOUNT
-        );
-
-        const accessToken =
-          await ottieniAccessToken(serviceAccount);
-
-        return await recuperaUtenteFirestore(
-          uid,
-          accessToken,
-          env,
-          true
-        );
-      } catch (erroreRiprova) {
-        console.error(
-          "Riprova lettura profilo con service account:",
-          erroreRiprova
-        );
-      }
-    }
-
-    /*
-     * Il codice di Firestore finisce nel messaggio: 403 = regole o
-     * progetto sbagliato, 404 = documento utente mancante.
-     */
+  if (!riga?.data) {
     throw new Error(
-      `Impossibile verificare il profilo dell'utente (Firestore ${risposta.status}).`
+      "Impossibile verificare il profilo dell'utente (profilo mancante)."
     );
   }
 
-  const fields = risultato.fields || {};
+  const ruolo = riga.data.role || null;
 
   return {
     uid,
-    role: valoreFirestore(fields.role),
-    isAdmin: valoreFirestore(fields.isAdmin),
-    admin: valoreFirestore(fields.admin)
+    role: ruolo,
+    isAdmin: ruolo === "admin",
+    admin: ruolo === "admin"
   };
 }
 
@@ -967,6 +926,22 @@ async function leggiDocumentoConServiceAccount({
   percorso,
   accessToken
 }) {
+  const bersaglio = percorsoSupabase(percorso);
+  if (bersaglio && bersaglio.id) {
+    const riga = await supabaseLeggiPerId(
+      env,
+      bersaglio.tabella,
+      bersaglio.id
+    ).catch((errore) => {
+      console.error("Errore lettura documento Supabase:", errore);
+      throw new Error(
+        "Impossibile leggere il documento Supabase."
+      );
+    });
+    if (!riga) return null;
+    return documentoDaRiga(env, bersaglio.tabella, riga);
+  }
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -1052,6 +1027,16 @@ async function creaDocumentoConServiceAccount({
   collectionId,
   fields
 }) {
+  if (TABELLE_SUPABASE.has(collectionId)) {
+    const id = generaIdFirestore();
+    const dati = datiDaCampiFirestore(fields);
+    await supabaseInserisci(env, collectionId, id, dati);
+    await segnaModifica(env, collectionId, true);
+    return {
+      name: percorsoDocumentoFirestore(env, collectionId, id)
+    };
+  }
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -1094,6 +1079,31 @@ async function scriviDocumentoConServiceAccount({
   fields,
   campiAggiornati = []
 }) {
+  const bersaglio = percorsoSupabase(percorso);
+  if (bersaglio && bersaglio.id) {
+    const dati = datiDaCampiFirestore(fields);
+    if (campiAggiornati.length) {
+      const modifiche = Object.fromEntries(
+        campiAggiornati.map((campo) => [campo, dati[campo]])
+      );
+      await supabaseUnisci(
+        env,
+        bersaglio.tabella,
+        bersaglio.id,
+        modifiche
+      );
+    } else {
+      await supabaseScriviDati(
+        env,
+        bersaglio.tabella,
+        bersaglio.id,
+        dati
+      );
+    }
+    await segnaModifica(env, bersaglio.tabella, true);
+    return {};
+  }
+
   const maschera = campiAggiornati.length
     ? `?${campiAggiornati
         .map(
@@ -1139,6 +1149,13 @@ async function eliminaDocumentoConServiceAccount({
   accessToken,
   percorso
 }) {
+  const bersaglio = percorsoSupabase(percorso);
+  if (bersaglio && bersaglio.id) {
+    await supabaseElimina(env, bersaglio.tabella, bersaglio.id);
+    await segnaModifica(env, bersaglio.tabella, true);
+    return true;
+  }
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -2981,52 +2998,21 @@ async function recuperaAmministratori({
   env,
   accessToken
 }) {
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents:runQuery`;
-
-  const risposta = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [
-          {
-            collectionId: "users",
-            allDescendants: false
-          }
-        ],
-        where: {
-          fieldFilter: {
-            field: {
-              fieldPath: "role"
-            },
-            op: "EQUAL",
-            value: {
-              stringValue: "admin"
-            }
-          }
-        }
-      }
-    })
-  });
-
-  const risultato = await risposta.json();
-
-  if (!risposta.ok) {
+  const risultato = await supabaseDocumentiFiltro({
+    env,
+    tabella: "users",
+    campo: "role",
+    valore: "admin"
+  }).catch((errore) => {
     console.error(
       "Errore ricerca amministratori:",
-      risultato
+      errore
     );
 
     throw new Error(
       "Impossibile recuperare gli amministratori."
     );
-  }
+  });
 
   return risultato
     .filter((elemento) => elemento.document)
@@ -3473,52 +3459,28 @@ async function aggiornaNumeroIscritti({
       `https://firestore.googleapis.com/v1/projects/` +
       `${env.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
-    const rispostaCount = await fetch(
-      `${base}:runAggregationQuery`,
+    const rispostaCount = await supabaseFetch(
+      env,
+      "users",
+      "select=id",
       {
-        method: "POST",
         headers: {
-          Authorization:
-            `Bearer ${accessToken}`,
-          "Content-Type":
-            "application/json"
-        },
-        body: JSON.stringify({
-          structuredAggregationQuery: {
-            structuredQuery: {
-              from: [
-                { collectionId: "users" }
-              ]
-            },
-            aggregations: [
-              {
-                alias: "totale",
-                count: {}
-              }
-            ]
-          }
-        })
+          Prefer: "count=exact",
+          Range: "0-0"
+        }
       }
     );
 
-    const risultatoCount =
-      await rispostaCount.json();
+    const intervalloCount =
+      rispostaCount.headers.get("content-range") || "";
 
-    if (!rispostaCount.ok) {
+    const totale = Number(intervalloCount.split("/")[1]);
+
+    if (!rispostaCount.ok || !Number.isFinite(totale)) {
       console.error(
         "Errore conteggio iscritti:",
-        risultatoCount
+        await rispostaCount.text().catch(() => "")
       );
-      return null;
-    }
-
-    const totale = Number(
-      risultatoCount?.[0]?.result
-        ?.aggregateFields?.totale
-        ?.integerValue
-    );
-
-    if (!Number.isFinite(totale)) {
       return null;
     }
 
@@ -3933,53 +3895,21 @@ async function recuperaFollowerPost({
   accessToken,
   postId
 }) {
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents:runQuery`;
-
-  const risposta = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [
-          {
-            collectionId: "postFollowers",
-            allDescendants: false
-          }
-        ],
-        where: {
-          fieldFilter: {
-            field: {
-              fieldPath: "postId"
-            },
-            op: "EQUAL",
-            value: {
-              stringValue: postId
-            }
-          }
-        }
-      }
-    })
-  });
-
-  const risultato = await risposta.json();
-
-  if (!risposta.ok) {
+  const risultato = await supabaseDocumentiFiltro({
+    env,
+    tabella: "postFollowers",
+    campo: "postId",
+    valore: postId
+  }).catch((errore) => {
     console.error(
       "Errore ricerca seguaci dello spotted:",
-      risultato
+      errore
     );
 
     return [];
-  }
+  });
 
   return risultato
-    .filter((elemento) => elemento.document)
     .map((elemento) =>
       valoreFirestore(
         elemento.document.fields?.userId
@@ -3999,41 +3929,19 @@ async function recuperaProfiliUtenti({
   env,
   accessToken
 }) {
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents:runQuery`;
-
-  const risposta = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [
-          {
-            collectionId: "users",
-            allDescendants: false
-          }
-        ]
-      }
-    })
-  });
-
-  const risultato = await risposta.json();
-
-  if (!risposta.ok) {
+  const risultato = await supabaseTuttiDocumenti(
+    env,
+    "users"
+  ).catch((errore) => {
     console.error(
       "Errore lettura profili:",
-      risultato
+      errore
     );
 
     throw new Error(
       "Impossibile leggere i profili degli utenti."
     );
-  }
+  });
 
   return risultato
     .filter((elemento) => elemento.document)
@@ -4112,6 +4020,27 @@ async function recuperaDocumentiPerCampo({
   campo,
   valore
 }) {
+  if (TABELLE_SUPABASE.has(collectionId)) {
+    const risultato = await supabaseDocumentiFiltro({
+      env,
+      tabella: collectionId,
+      campo,
+      valore
+    }).catch((errore) => {
+      console.error(
+        "Errore ricerca documenti Supabase:",
+        collectionId,
+        errore
+      );
+      return [];
+    });
+
+    return risultato.map((elemento) => ({
+      name: elemento.document.name,
+      fields: elemento.document.fields || {}
+    }));
+  }
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -4182,6 +4111,48 @@ async function aggiornaDocumentiInBlocco({
 }) {
   if (documenti.length === 0) return 0;
 
+  const documentiSupabase = [];
+  const documentiFirestore = [];
+
+  for (const documento of documenti) {
+    const nome = String(documento.name || "");
+    const parti = nome.split("/documents/");
+    const percorso = parti.length > 1 ? parti[1] : "";
+    const bersaglio = percorsoSupabase(percorso);
+    if (bersaglio && bersaglio.id) {
+      documentiSupabase.push({ documento, bersaglio });
+    } else {
+      documentiFirestore.push(documento);
+    }
+  }
+
+  if (documentiSupabase.length > 0) {
+    for (const { documento, bersaglio } of documentiSupabase) {
+      const modifiche = datiDaCampiFirestore(
+        documento.fields || {}
+      );
+      await supabaseUnisci(
+        env,
+        bersaglio.tabella,
+        bersaglio.id,
+        modifiche
+      );
+    }
+    const tabelleCambiate = [
+      ...new Set(
+        documentiSupabase.map((voce) => voce.bersaglio.tabella)
+      )
+    ];
+    for (const tabella of tabelleCambiate) {
+      await segnaModifica(env, tabella, true);
+    }
+  }
+
+  const totaleSupabase = documentiSupabase.length;
+  documenti = documentiFirestore;
+
+  if (documenti.length === 0) return totaleSupabase;
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -4232,7 +4203,7 @@ async function aggiornaDocumentiInBlocco({
     aggiornati += lotto.length;
   }
 
-  return aggiornati;
+  return aggiornati + totaleSupabase;
 }
 
 async function notificaAttivitaPost({
@@ -4441,6 +4412,28 @@ async function contaDocumentiCreatiDopo({
   collectionId,
   inizioISO
 }) {
+  if (TABELLE_SUPABASE.has(collectionId)) {
+    const risposta = await supabaseFetch(
+      env,
+      collectionId,
+      `select=id&data->>createdAt=gte.${encodeURIComponent(
+        inizioISO
+      )}`,
+      { headers: { Prefer: "count=exact", Range: "0-0" } }
+    );
+    if (!risposta.ok) {
+      console.error(
+        `Errore conteggio ${collectionId}:`,
+        await risposta.text().catch(() => "")
+      );
+      return 0;
+    }
+    const totale = Number(
+      (risposta.headers.get("content-range") || "").split("/")[1]
+    );
+    return Number.isFinite(totale) ? totale : 0;
+  }
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -4614,6 +4607,46 @@ async function recuperaAnteprimePost({
   inizioISO,
   limite = null
 }) {
+  if (TABELLE_SUPABASE.has("posts")) {
+    const parametri = new URLSearchParams();
+    parametri.set("select", "id,data");
+    parametri.set("data->>createdAt", `gte.${inizioISO}`);
+    parametri.set("order", "data->>createdAt.desc");
+    if (limite) parametri.set("limit", String(limite));
+    const risposta = await supabaseFetch(
+      env,
+      "posts",
+      parametri.toString()
+    );
+    if (!risposta.ok) {
+      console.error(
+        "Errore anteprime riepilogo:",
+        await risposta.text().catch(() => "")
+      );
+      return [];
+    }
+    const righe = await risposta.json().catch(() => []);
+    if (!Array.isArray(righe)) return [];
+    return righe
+      .map((riga) => {
+        const dati = riga.data || {};
+        const testo = dati.text;
+        const haFoto = dati.hasPhoto === true;
+        if (!testo && !haFoto) return null;
+        return {
+          postId: riga.id,
+          text: `${haFoto ? "📷 " : ""}${
+            testo ? anteprimaTesto(testo, 140) : "Foto"
+          }`,
+          createdAt:
+            typeof dati.createdAt === "string"
+              ? dati.createdAt
+              : ""
+        };
+      })
+      .filter(Boolean);
+  }
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -4980,6 +5013,34 @@ async function registraUtilizzo({
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
     "documents:commit";
 
+  /*
+   * Il profilo vive su Supabase: qui si sommano secondi e sessioni.
+   * Un ping non crea mai un profilo che non esiste.
+   */
+  try {
+    const rigaUtente = await supabaseLeggiPerId(
+      env,
+      "users",
+      uid
+    );
+    if (rigaUtente?.data) {
+      const datiUtente = { ...rigaUtente.data };
+      datiUtente.lastSeenAt = adesso.toISOString();
+      datiUtente.lastSeenDay = giorno;
+      datiUtente.usageSeconds =
+        (Number(datiUtente.usageSeconds) || 0) + secondi;
+      datiUtente.usageSessions =
+        (Number(datiUtente.usageSessions) || 0) +
+        (nuovaSessione ? 1 : 0);
+      await supabaseScriviDati(env, "users", uid, datiUtente);
+    }
+  } catch (errore) {
+    console.warn(
+      "Utilizzo non salvato sul profilo Supabase:",
+      errore?.message || errore
+    );
+  }
+
   const writes = [
     {
       update: {
@@ -5010,39 +5071,6 @@ async function registraUtilizzo({
           fieldPath: "userIds",
           appendMissingElements: {
             values: [{ stringValue: uid }]
-          }
-        }
-      ]
-    },
-    {
-      update: {
-        name: `${base}/users/${uid}`,
-        fields: {
-          lastSeenAt: {
-            stringValue: adesso.toISOString()
-          },
-          lastSeenDay: { stringValue: giorno }
-        }
-      },
-      updateMask: {
-        fieldPaths: ["lastSeenAt", "lastSeenDay"]
-      },
-      /*
-       * Solo su un profilo che esiste gia': un ping non deve mai
-       * creare un utente senza ruolo e nickname.
-       */
-      currentDocument: { exists: true },
-      updateTransforms: [
-        {
-          fieldPath: "usageSeconds",
-          increment: {
-            integerValue: String(secondi)
-          }
-        },
-        {
-          fieldPath: "usageSessions",
-          increment: {
-            integerValue: nuovaSessione ? "1" : "0"
           }
         }
       ]
@@ -5130,16 +5158,11 @@ async function paroleVietatePerIA({
     return cacheParoleVietate.elenco;
   }
 
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents/bannedWords?pageSize=100`;
-
-  const risposta = await fetch(endpoint, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`
-    }
-  });
+  const risposta = await supabaseFetch(
+    env,
+    "bannedWords",
+    "select=id,data"
+  );
 
   const risultato = await risposta
     .json()
@@ -5147,17 +5170,13 @@ async function paroleVietatePerIA({
 
   if (!risposta.ok) {
     throw new Error(
-      risultato?.error?.message ||
-        `Firestore ha risposto ${risposta.status}.`
+      `Supabase ha risposto ${risposta.status}.`
     );
   }
 
-  const elenco = (risultato?.documents || [])
-    .map((documento) =>
-      String(
-        valoreFirestore(documento.fields?.word) ||
-          ""
-      )
+  const elenco = (Array.isArray(risultato) ? risultato : [])
+    .map((riga) =>
+      String(riga?.data?.word || "")
         .trim()
         .toLowerCase()
     )
@@ -6447,6 +6466,32 @@ async function leggiDopoData({
   dopoIso,
   limite
 }) {
+  if (TABELLE_SUPABASE.has(collezione)) {
+    const parametri = new URLSearchParams();
+    parametri.set("select", "id,data");
+    parametri.set("data->>createdAt", `gt.${dopoIso}`);
+    parametri.set("order", "data->>createdAt.asc");
+    parametri.set("limit", String(limite));
+    const risposta = await supabaseFetch(
+      env,
+      collezione,
+      parametri.toString()
+    );
+    if (!risposta.ok) {
+      console.error(
+        "Errore lettura per il recupero notifiche:",
+        await risposta.text().catch(() => "")
+      );
+      return [];
+    }
+    const righe = await risposta.json().catch(() => []);
+    if (!Array.isArray(righe)) return [];
+    return righe.map((riga) => ({
+      id: riga.id,
+      fields: campiFirestoreDaDati(riga.data || {})
+    }));
+  }
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
@@ -6754,6 +6799,1049 @@ async function recuperaNotificheMancanti(env) {
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * Supabase: tabelle dei contenuti pubblici, cache e versione
+ * ------------------------------------------------------------------ */
+
+const TABELLE_SUPABASE = new Set([
+  "posts",
+  "comments",
+  "likes",
+  "postFollowers",
+  "questions",
+  "groups",
+  "users",
+  "bannedWords",
+  "serviceNotices"
+]);
+
+/* Tabelle con invalidazione immediata a ogni scrittura. */
+const TABELLE_IMMEDIATE = new Set([
+  "posts",
+  "questions",
+  "groups",
+  "bannedWords",
+  "serviceNotices"
+]);
+
+/* Tabelle con scadenza breve: commenti, like e follow. */
+const TABELLE_BREVI = new Set([
+  "comments",
+  "likes",
+  "postFollowers"
+]);
+
+const CARATTERI_ID =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+function generaIdFirestore() {
+  const byte = new Uint8Array(20);
+  crypto.getRandomValues(byte);
+  let id = "";
+  for (let i = 0; i < 20; i += 1) {
+    id += CARATTERI_ID[byte[i] % CARATTERI_ID.length];
+  }
+  return id;
+}
+
+function configSupabase(env) {
+  const url = String(
+    env.SUPABASE_URL ||
+      (env.SUPABASE_PROJECT_ID
+        ? `https://${env.SUPABASE_PROJECT_ID}.supabase.co`
+        : "")
+  ).replace(/\/+$/, "");
+  const chiave = String(
+    env.SUPABASE_SERVICE_KEY ||
+      env.SUPABASE_API_KEY ||
+      ""
+  );
+  return { url, chiave };
+}
+
+async function supabaseFetch(env, tabella, parametri = "", opzioni = {}) {
+  const { url, chiave } = configSupabase(env);
+  if (!url || !chiave) {
+    throw new Error("Supabase non configurato nel Worker.");
+  }
+  const nome = encodeURIComponent(tabella);
+  const query = parametri ? `?${parametri}` : "";
+  return fetch(`${url}/rest/v1/${nome}${query}`, {
+    ...opzioni,
+    headers: {
+      apikey: chiave,
+      Authorization: `Bearer ${chiave}`,
+      "Content-Type": "application/json",
+      ...(opzioni.headers || {})
+    }
+  });
+}
+
+/* Legge tutte le righe di una query, anche oltre una pagina sola. */
+async function supabaseLeggiRighe(env, tabella, parametri = "") {
+  const righe = [];
+  const passo = 1000;
+  for (let pagina = 0; pagina < 50; pagina += 1) {
+    const separatore = parametri ? "&" : "";
+    const risposta = await supabaseFetch(
+      env,
+      tabella,
+      `${parametri}${separatore}limit=${passo}&offset=${pagina * passo}`
+    );
+    if (!risposta.ok) {
+      const testo = await risposta.text().catch(() => "");
+      throw new Error(
+        `Supabase ${tabella}: HTTP ${risposta.status} ${testo.slice(0, 200)}`
+      );
+    }
+    const blocco = await risposta.json().catch(() => []);
+    if (!Array.isArray(blocco) || blocco.length === 0) break;
+    righe.push(...blocco);
+    if (blocco.length < passo) break;
+  }
+  return righe;
+}
+
+function parametroUguale(campo, valore) {
+  return `data->>${campo}=eq.${encodeURIComponent(String(valore))}`;
+}
+
+function filtriPostgrestDaQuery(q) {
+  const filtri = [];
+  const elenco = Array.isArray(q?.w) ? q.w : [];
+  for (const [campo, operatore, valore] of elenco) {
+    if (!campo) continue;
+    if (
+      operatore === "==" &&
+      (typeof valore === "string" ||
+        typeof valore === "number" ||
+        typeof valore === "boolean")
+    ) {
+      filtri.push(parametroUguale(campo, valore));
+    } else if (
+      operatore === "in" &&
+      Array.isArray(valore) &&
+      valore.length > 0 &&
+      valore.every(
+        (voce) =>
+          typeof voce === "string" || typeof voce === "number"
+      )
+    ) {
+      const dentro = valore
+        .map(
+          (voce) =>
+            `"${String(voce)
+              .replace(/\\/g, "\\\\")
+              .replace(/"/g, '\\"')}"`
+        )
+        .join(",");
+      filtri.push(`data->>${campo}=in.(${dentro})`);
+    }
+  }
+  return filtri;
+}
+
+function percorsoDocumentoFirestore(env, tabella, id) {
+  return (
+    `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/${tabella}/${encodeURIComponent(id)}`
+  );
+}
+
+function campiFirestoreDaDati(dati) {
+  const fields = {};
+  for (const [chiave, valore] of Object.entries(dati || {})) {
+    fields[chiave] = campoFirestore(valore);
+  }
+  return fields;
+}
+
+function documentoDaRiga(env, tabella, riga) {
+  return {
+    name: percorsoDocumentoFirestore(env, tabella, riga.id),
+    fields: campiFirestoreDaDati(riga.data || {})
+  };
+}
+
+function datiDaCampiFirestore(fields) {
+  const dati = {};
+  for (const [chiave, valore] of Object.entries(fields || {})) {
+    dati[chiave] = leggiCampoFirestore(valore);
+  }
+  return dati;
+}
+
+function percorsoSupabase(percorso) {
+  const pulito = String(percorso || "")
+    .split("?")[0]
+    .replace(/^\/+|\/+$/g, "");
+  const parti = pulito.split("/");
+  if (!TABELLE_SUPABASE.has(parti[0])) return null;
+  if (parti.length === 1) {
+    return { tabella: parti[0], id: null };
+  }
+  if (parti.length === 2) {
+    return { tabella: parti[0], id: decodeURIComponent(parti[1]) };
+  }
+  return null;
+}
+
+async function supabaseLeggiPerId(env, tabella, id) {
+  const risposta = await supabaseFetch(
+    env,
+    tabella,
+    `select=id,data&id=eq.${encodeURIComponent(id)}`
+  );
+  if (!risposta.ok) {
+    const testo = await risposta.text().catch(() => "");
+    throw new Error(
+      `Supabase ${tabella}: HTTP ${risposta.status} ${testo.slice(0, 200)}`
+    );
+  }
+  const righe = await risposta.json().catch(() => []);
+  return Array.isArray(righe) && righe.length > 0 ? righe[0] : null;
+}
+
+async function supabaseScriviDati(env, tabella, id, dati) {
+  const risposta = await supabaseFetch(env, tabella, "on_conflict=id", {
+    method: "POST",
+    headers: {
+      Prefer: "resolution=merge-duplicates,return=minimal"
+    },
+    body: JSON.stringify([{ id, data: dati }])
+  });
+  if (!risposta.ok) {
+    const testo = await risposta.text().catch(() => "");
+    throw new Error(
+      `Supabase ${tabella}: HTTP ${risposta.status} ${testo.slice(0, 200)}`
+    );
+  }
+}
+
+async function supabaseInserisci(env, tabella, id, dati) {
+  const risposta = await supabaseFetch(env, tabella, "", {
+    method: "POST",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify([{ id, data: dati }])
+  });
+  if (!risposta.ok) {
+    const testo = await risposta.text().catch(() => "");
+    throw new Error(
+      `Supabase ${tabella}: HTTP ${risposta.status} ${testo.slice(0, 200)}`
+    );
+  }
+}
+
+async function supabaseElimina(env, tabella, id) {
+  const risposta = await supabaseFetch(
+    env,
+    tabella,
+    `id=eq.${encodeURIComponent(id)}`,
+    { method: "DELETE", headers: { Prefer: "return=minimal" } }
+  );
+  if (!risposta.ok && risposta.status !== 404) {
+    const testo = await risposta.text().catch(() => "");
+    throw new Error(
+      `Supabase ${tabella}: HTTP ${risposta.status} ${testo.slice(0, 200)}`
+    );
+  }
+}
+
+function risolviOperazione(valore, attuale) {
+  if (
+    valore &&
+    typeof valore === "object" &&
+    !Array.isArray(valore) &&
+    typeof valore.__operazione === "string"
+  ) {
+    if (valore.__operazione === "serverTimestamp") {
+      return new Date().toISOString();
+    }
+    if (valore.__operazione === "incremento") {
+      return (
+        (Number(attuale) || 0) + (Number(valore.valore) || 0)
+      );
+    }
+    if (valore.__operazione === "arrayUnion") {
+      const base = Array.isArray(attuale) ? attuale : [];
+      const nuovi = Array.isArray(valore.valori)
+        ? valore.valori
+        : [];
+      return [
+        ...base,
+        ...nuovi.filter((voce) => !base.includes(voce))
+      ];
+    }
+    if (valore.__operazione === "arrayRemove") {
+      const base = Array.isArray(attuale) ? attuale : [];
+      const togli = Array.isArray(valore.valori)
+        ? valore.valori
+        : [];
+      return base.filter((voce) => !togli.includes(voce));
+    }
+  }
+  return valore;
+}
+
+function valoreAnnidato(oggetto, percorso) {
+  let corrente = oggetto;
+  for (const parte of String(percorso).split(".")) {
+    if (corrente === null || corrente === undefined) return undefined;
+    corrente = corrente[parte];
+  }
+  return corrente;
+}
+
+function impostaAnnidato(oggetto, percorso, valore) {
+  const parti = String(percorso).split(".");
+  let corrente = oggetto;
+  for (let i = 0; i < parti.length - 1; i += 1) {
+    if (
+      typeof corrente[parti[i]] !== "object" ||
+      corrente[parti[i]] === null
+    ) {
+      corrente[parti[i]] = {};
+    }
+    corrente = corrente[parti[i]];
+  }
+  corrente[parti[parti.length - 1]] = valore;
+}
+
+function applicaModifiche(datiEsistenti, modifiche) {
+  const risultato = { ...(datiEsistenti || {}) };
+  for (const [chiave, valore] of Object.entries(modifiche || {})) {
+    if (chiave.includes(".")) {
+      impostaAnnidato(
+        risultato,
+        chiave,
+        risolviOperazione(
+          valore,
+          valoreAnnidato(risultato, chiave)
+        )
+      );
+    } else {
+      risultato[chiave] = risolviOperazione(
+        valore,
+        risultato[chiave]
+      );
+    }
+  }
+  return risultato;
+}
+
+async function supabaseUnisci(env, tabella, id, modifiche) {
+  const riga = await supabaseLeggiPerId(env, tabella, id);
+  if (!riga) return null;
+  const dati = applicaModifiche(riga.data || {}, modifiche);
+  await supabaseScriviDati(env, tabella, id, dati);
+  return {
+    prima: riga.data || {},
+    dopo: dati
+  };
+}
+
+async function supabaseDocumentiFiltro({
+  env,
+  tabella,
+  campo,
+  valore
+}) {
+  const righe = await supabaseLeggiRighe(
+    env,
+    tabella,
+    `select=id,data&${parametroUguale(campo, valore)}`
+  );
+  return righe.map((riga) => ({
+    document: documentoDaRiga(env, tabella, riga)
+  }));
+}
+
+async function supabaseTuttiDocumenti(env, tabella) {
+  const righe = await supabaseLeggiRighe(
+    env,
+    tabella,
+    "select=id,data"
+  );
+  return righe.map((riga) => ({
+    document: documentoDaRiga(env, tabella, riga)
+  }));
+}
+
+/*
+ * La versione della cache sta in un database D1 (Cloudflare): e'
+ * fortemente coerente, quindi una modifica admin cambia subito la
+ * chiave di cache in tutte le sedi. Workers KV si propaga con
+ * ritardo (fino a 60 secondi) e non andrebbe bene per questo uso.
+ */
+async function leggiVersioneCache(env) {
+  if (!env.VERSIONE_DB) return "0";
+  try {
+    const riga = await env.VERSIONE_DB.prepare(
+      "SELECT valore FROM versione WHERE id = 1"
+    ).first();
+    return riga?.valore || "0";
+  } catch (errore) {
+    console.warn("Versione cache non leggibile:", errore?.message || errore);
+    return "0";
+  }
+}
+
+async function invalidaCache(env) {
+  if (!env.VERSIONE_DB) return;
+  try {
+    const nuovaVersione = `${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    await env.VERSIONE_DB.prepare(
+      "INSERT INTO versione (id, valore) VALUES (1, ?) " +
+        "ON CONFLICT(id) DO UPDATE SET valore = excluded.valore"
+    )
+      .bind(nuovaVersione)
+      .run();
+  } catch (errore) {
+    console.warn("Versione cache non aggiornata:", errore?.message || errore);
+  }
+}
+
+async function segnaModifica(env, tabella, amministratore) {
+  if (TABELLE_IMMEDIATE.has(tabella) || amministratore) {
+    await invalidaCache(env);
+  }
+}
+
+async function leggiProfiloDaSupabase(env, uid) {
+  const riga = await supabaseLeggiPerId(env, "users", uid).catch(
+    () => null
+  );
+  return riga?.data || null;
+}
+
+function confrontaValori(a, b) {
+  if (a === b) return 0;
+  if (a === undefined || a === null) return -1;
+  if (b === undefined || b === null) return 1;
+  if (typeof a === "number" && typeof b === "number") {
+    return a - b;
+  }
+  if (typeof a === "boolean" && typeof b === "boolean") {
+    return a === b ? 0 : a ? 1 : -1;
+  }
+  const sa = String(a);
+  const sb = String(b);
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+function rigaCorrisponde(dati, campo, operatore, valore) {
+  const attuale = dati?.[campo];
+  if (operatore === "==") return attuale === valore;
+  if (operatore === "!=") return attuale !== valore;
+  if (operatore === "<") {
+    return attuale !== undefined && confrontaValori(attuale, valore) < 0;
+  }
+  if (operatore === "<=") {
+    return attuale !== undefined && confrontaValori(attuale, valore) <= 0;
+  }
+  if (operatore === ">") {
+    return attuale !== undefined && confrontaValori(attuale, valore) > 0;
+  }
+  if (operatore === ">=") {
+    return attuale !== undefined && confrontaValori(attuale, valore) >= 0;
+  }
+  if (operatore === "in") {
+    return Array.isArray(valore) && valore.includes(attuale);
+  }
+  if (operatore === "not-in") {
+    return Array.isArray(valore) && !valore.includes(attuale);
+  }
+  if (operatore === "array-contains") {
+    return Array.isArray(attuale) && attuale.includes(valore);
+  }
+  if (operatore === "array-contains-any") {
+    return (
+      Array.isArray(attuale) &&
+      Array.isArray(valore) &&
+      valore.some((voce) => attuale.includes(voce))
+    );
+  }
+  return false;
+}
+
+function applicaQuery(righe, q) {
+  let risultato = righe.map((riga) => ({
+    id: riga.id,
+    data: riga.data || {}
+  }));
+  const elencoWhere = Array.isArray(q?.w) ? q.w : [];
+  for (const [campo, operatore, valore] of elencoWhere) {
+    risultato = risultato.filter((riga) =>
+      rigaCorrisponde(riga.data, campo, operatore, valore)
+    );
+  }
+  const ordine = Array.isArray(q?.o) ? q.o : [];
+  if (ordine.length > 0) {
+    risultato = risultato.filter((riga) =>
+      ordine.every(
+        ([campo]) =>
+          riga.data[campo] !== undefined &&
+          riga.data[campo] !== null
+      )
+    );
+    risultato.sort((primo, secondo) => {
+      for (const [campo, direzione] of ordine) {
+        const confronto = confrontaValori(
+          primo.data[campo],
+          secondo.data[campo]
+        );
+        if (confronto !== 0) {
+          return direzione === "desc" ? -confronto : confronto;
+        }
+      }
+      return 0;
+    });
+  }
+  const cursore = q?.sa;
+  if (cursore && typeof cursore === "object") {
+    const indice = risultato.findIndex(
+      (riga) => riga.id === cursore.id
+    );
+    if (indice >= 0) {
+      risultato = risultato.slice(indice + 1);
+    } else if (
+      Array.isArray(cursore.valori) &&
+      ordine.length > 0
+    ) {
+      risultato = risultato.filter((riga) => {
+        for (let i = 0; i < ordine.length; i += 1) {
+          const [campo, direzione] = ordine[i];
+          const confronto = confrontaValori(
+            riga.data[campo],
+            cursore.valori[i]
+          );
+          if (confronto !== 0) {
+            return direzione === "desc"
+              ? confronto < 0
+              : confronto > 0;
+          }
+        }
+        return false;
+      });
+    }
+  }
+  const limite = Number(q?.l);
+  if (Number.isFinite(limite) && limite >= 0) {
+    risultato = risultato.slice(0, limite);
+  }
+  return risultato;
+}
+
+function ttlCacheSecondi(tabella, q) {
+  if (tabella === "posts") {
+    if (q?.sa) return 3600;
+    if (q?.l === undefined) return 3600;
+    return 12 * 60 * 60;
+  }
+  if (TABELLE_BREVI.has(tabella)) return 60;
+  if (tabella === "bannedWords") return 30 * 60;
+  if (tabella === "serviceNotices") return 30 * 60;
+  if (tabella === "questions" || tabella === "groups") {
+    return 12 * 60 * 60;
+  }
+  return 60;
+}
+
+function intestazioniDati() {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "Vary": "Origin"
+  };
+}
+
+function rispostaDati(dati, status = 200) {
+  return new Response(JSON.stringify(dati), {
+    status,
+    headers: intestazioniDati()
+  });
+}
+
+/*
+ * Attesa cambiamento versione (long-polling): chi ha la pagina aperta
+ * tiene una richiesta in attesa e riceve la nuova versione appena la
+ * cache viene invalidata. Senza versione risponde subito con quella
+ * attuale. Attende al massimo 20 secondi, poi risponde con l'ultima
+ * versione letta.
+ */
+async function gestisciAttesaVersione(env, urlRichiesta) {
+  const richiesta = urlRichiesta.searchParams.get("versione");
+  const inizio = Date.now();
+  const durataMassima = 20000;
+  const passo = 1500;
+  let versione = await leggiVersioneCache(env);
+  if (!richiesta || richiesta !== versione) {
+    return rispostaDati({ ok: true, versione });
+  }
+  while (versione === richiesta && Date.now() - inizio < durataMassima) {
+    await new Promise((risolvi) => setTimeout(risolvi, passo));
+    versione = await leggiVersioneCache(env);
+  }
+  return rispostaDati({ ok: true, versione });
+}
+
+async function gestisciLetturaDati(request, env, urlRichiesta) {
+  const parti = urlRichiesta.pathname
+    .split("/")
+    .filter(Boolean);
+  const tabella = decodeURIComponent(parti[1] || "");
+  if (!TABELLE_SUPABASE.has(tabella)) {
+    return rispostaDati(
+      { ok: false, error: "Tabella sconosciuta." },
+      404
+    );
+  }
+  const idRichiesto = parti[2]
+    ? decodeURIComponent(parti[2])
+    : null;
+  let q = {};
+  if (!idRichiesto) {
+    try {
+      q =
+        JSON.parse(urlRichiesta.searchParams.get("q") || "{}") ||
+        {};
+    } catch (errore) {
+      q = {};
+    }
+  }
+
+  if (tabella === "users") {
+    const idToken = leggiBearerToken(request);
+    if (!idToken) {
+      return rispostaDati(
+        { ok: false, error: "Accesso richiesto." },
+        401
+      );
+    }
+    let identita;
+    try {
+      identita = await verificaFirebaseIdToken(idToken, env);
+    } catch (errore) {
+      return rispostaDati(
+        {
+          ok: false,
+          error: errore.message || "Sessione non valida."
+        },
+        401
+      );
+    }
+    const profilo = await leggiProfiloDaSupabase(
+      env,
+      identita.uid
+    );
+    const amministratore = profilo?.role === "admin";
+    const righe = await supabaseLeggiRighe(
+      env,
+      "users",
+      "select=id,data"
+    );
+    let consentite = amministratore
+      ? righe
+      : righe.filter((riga) => riga.id === identita.uid);
+    if (idRichiesto) {
+      const riga = consentite.find(
+        (voce) => voce.id === idRichiesto
+      );
+      return rispostaDati({
+        ok: true,
+        riga: riga
+          ? { id: riga.id, ...(riga.data || {}) }
+          : null
+      });
+    }
+    return rispostaDati({
+      ok: true,
+      righe: applicaQuery(consentite, q).map((riga) => ({
+        id: riga.id,
+        ...riga.data
+      }))
+    });
+  }
+
+  const versione = await leggiVersioneCache(env);
+  const canonico = JSON.stringify(q);
+  const chiaveCache = idRichiesto
+    ? `https://cache.spotted-bologna.invalid/data/${tabella}/${encodeURIComponent(
+        idRichiesto
+      )}?v=${versione}`
+    : `https://cache.spotted-bologna.invalid/data/${tabella}?q=${encodeURIComponent(
+        canonico
+      )}&v=${versione}`;
+  const cache = caches.default;
+  let testoRisposta = null;
+  let trovataInCache = false;
+  try {
+    const salvata = await cache.match(new Request(chiaveCache));
+    if (salvata) {
+      testoRisposta = await salvata.text();
+      trovataInCache = true;
+    }
+  } catch (errore) {
+    console.warn("Cache non leggibile:", errore?.message || errore);
+  }
+
+  if (testoRisposta === null) {
+    let righe = [];
+    if (idRichiesto) {
+      const riga = await supabaseLeggiPerId(
+        env,
+        tabella,
+        idRichiesto
+      );
+      righe = riga ? [riga] : [];
+    } else {
+      const filtri = filtriPostgrestDaQuery(q);
+      const parametri = ["select=id,data", ...filtri].join("&");
+      righe = await supabaseLeggiRighe(env, tabella, parametri);
+    }
+    let datiRisposta;
+    if (idRichiesto) {
+      const riga = righe.find(
+        (voce) => voce.id === idRichiesto
+      );
+      datiRisposta = {
+        ok: true,
+        riga: riga
+          ? { id: riga.id, ...(riga.data || {}) }
+          : null
+      };
+    } else {
+      datiRisposta = {
+        ok: true,
+        righe: applicaQuery(righe, q).map((riga) => ({
+          id: riga.id,
+          ...riga.data
+        }))
+      };
+    }
+    testoRisposta = JSON.stringify(datiRisposta);
+    const ttl = ttlCacheSecondi(tabella, q);
+    try {
+      await cache.put(
+        new Request(chiaveCache),
+        new Response(testoRisposta, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": `public, max-age=${ttl}`
+          }
+        })
+      );
+    } catch (errore) {
+      console.warn("Cache non salvata:", errore?.message || errore);
+    }
+  }
+
+  return new Response(testoRisposta, {
+    status: 200,
+    headers: {
+      ...intestazioniDati(),
+      "X-Dati-Cache": trovataInCache ? "HIT" : "MISS",
+      "X-Dati-Versione": String(versione)
+    }
+  });
+}
+
+function autorizzaScrittura(tabella, operazione, contesto) {
+  const { uid, amministratore, esistente, dati, id } = contesto;
+  if (amministratore) return true;
+  const chiavi = Object.keys(dati || {});
+  if (tabella === "posts") {
+    if (operazione === "add") {
+      return (
+        Boolean(uid) &&
+        (dati.authorId === uid || dati.authorId === "anonimo")
+      );
+    }
+    if (operazione === "update") {
+      return (
+        Boolean(uid) &&
+        chiavi.length > 0 &&
+        chiavi.every((chiave) =>
+          ["reports", "reportedBy", "unlockedAt"].includes(chiave)
+        )
+      );
+    }
+    if (operazione === "delete") {
+      return (
+        Boolean(esistente) &&
+        Number(esistente.reports) >= 3
+      );
+    }
+    return false;
+  }
+  if (tabella === "comments") {
+    if (operazione === "add") {
+      return Boolean(uid) && dati.userId === uid;
+    }
+    if (operazione === "update" || operazione === "delete") {
+      return (
+        Boolean(uid) &&
+        Boolean(esistente) &&
+        esistente.userId === uid
+      );
+    }
+    return false;
+  }
+  if (tabella === "likes" || tabella === "postFollowers") {
+    if (operazione === "add") {
+      return Boolean(uid) && dati.userId === uid;
+    }
+    if (operazione === "delete") {
+      return (
+        Boolean(uid) &&
+        Boolean(esistente) &&
+        esistente.userId === uid
+      );
+    }
+    return false;
+  }
+  if (tabella === "questions") {
+    if (operazione === "add") {
+      return (
+        Boolean(uid) &&
+        dati.authorId === uid &&
+        dati.status === "pending"
+      );
+    }
+    return false;
+  }
+  if (tabella === "users") {
+    if (!uid || operazione === "delete") return false;
+    if (operazione === "add") {
+      if (dati.role !== undefined && dati.role !== "user") {
+        return false;
+      }
+      if (dati.banned === true) return false;
+      return id === uid;
+    }
+    if (id !== uid) return false;
+    if (chiavi.includes("banned")) return false;
+    if (chiavi.includes("role")) {
+      const ruoloAttuale = esistente?.role || "user";
+      if (dati.role !== ruoloAttuale) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+async function gestisciScritturaDati(request, env) {
+  let corpo;
+  try {
+    corpo = await request.json();
+  } catch (errore) {
+    return rispostaDati(
+      { ok: false, error: "Richiesta non valida." },
+      400
+    );
+  }
+  const idToken = leggiBearerToken(request);
+  if (!idToken) {
+    return rispostaDati(
+      { ok: false, error: "Accesso richiesto." },
+      401
+    );
+  }
+  let identita;
+  try {
+    identita = await verificaFirebaseIdToken(idToken, env);
+  } catch (errore) {
+    return rispostaDati(
+      {
+        ok: false,
+        error: errore.message || "Sessione non valida."
+      },
+      401
+    );
+  }
+  const tabella = String(corpo.tabella || "");
+  const operazione = String(corpo.operazione || "");
+  if (!TABELLE_SUPABASE.has(tabella)) {
+    return rispostaDati(
+      { ok: false, error: "Tabella sconosciuta." },
+      404
+    );
+  }
+  if (!["add", "set", "update", "delete"].includes(operazione)) {
+    return rispostaDati(
+      { ok: false, error: "Operazione non valida." },
+      400
+    );
+  }
+  let id = String(corpo.id || "");
+  const datiRicevuti =
+    corpo.dati &&
+    typeof corpo.dati === "object" &&
+    !Array.isArray(corpo.dati)
+      ? corpo.dati
+      : {};
+  if (
+    (operazione === "set" ||
+      operazione === "update" ||
+      operazione === "delete") &&
+    !id
+  ) {
+    return rispostaDati(
+      { ok: false, error: "ID mancante." },
+      400
+    );
+  }
+  const profilo = await leggiProfiloDaSupabase(
+    env,
+    identita.uid
+  );
+  const amministratore = profilo?.role === "admin";
+  let esistente = null;
+  if (operazione !== "add") {
+    esistente = await supabaseLeggiPerId(env, tabella, id);
+  }
+  const datiEsistenti = esistente?.data || null;
+
+  if (operazione === "add") {
+    if (!id) id = generaIdFirestore();
+    const consentito = autorizzaScrittura(
+      tabella,
+      "add",
+      {
+        uid: identita.uid,
+        amministratore,
+        esistente: null,
+        dati: datiRicevuti,
+        id
+      }
+    );
+    if (!consentito) {
+      return rispostaDati(
+        { ok: false, error: "Permesso negato." },
+        403
+      );
+    }
+    const dati = applicaModifiche({}, datiRicevuti);
+    if (esistente || (await supabaseLeggiPerId(env, tabella, id))) {
+      return rispostaDati(
+        { ok: false, error: "Documento già esistente." },
+        409
+      );
+    }
+    await supabaseInserisci(env, tabella, id, dati);
+    await segnaModifica(env, tabella, amministratore);
+    return rispostaDati({ ok: true, id });
+  }
+
+  if (operazione === "delete") {
+    const consentito = autorizzaScrittura(
+      tabella,
+      "delete",
+      {
+        uid: identita.uid,
+        amministratore,
+        esistente: datiEsistenti,
+        dati: {},
+        id
+      }
+    );
+    if (!consentito) {
+      return rispostaDati(
+        { ok: false, error: "Permesso negato." },
+        403
+      );
+    }
+    await supabaseElimina(env, tabella, id);
+    await segnaModifica(env, tabella, amministratore);
+    return rispostaDati({ ok: true, id });
+  }
+
+  if (operazione === "set") {
+    const unisci = Boolean(corpo.merge);
+    const datiNuovi = unisci
+      ? applicaModifiche(datiEsistenti || {}, datiRicevuti)
+      : applicaModifiche({}, datiRicevuti);
+    const consentito = autorizzaScrittura(
+      tabella,
+      "set",
+      {
+        uid: identita.uid,
+        amministratore,
+        esistente: datiEsistenti,
+        dati: unisci ? datiRicevuti : datiNuovi,
+        id
+      }
+    );
+    if (!consentito) {
+      return rispostaDati(
+        { ok: false, error: "Permesso negato." },
+        403
+      );
+    }
+    if (tabella === "users" && !amministratore) {
+      if (
+        datiNuovi.role !== undefined &&
+        datiNuovi.role !== (datiEsistenti?.role || "user")
+      ) {
+        return rispostaDati(
+          { ok: false, error: "Permesso negato." },
+          403
+        );
+      }
+      if (
+        datiNuovi.banned === true &&
+        datiEsistenti?.banned !== true
+      ) {
+        return rispostaDati(
+          { ok: false, error: "Permesso negato." },
+          403
+        );
+      }
+    }
+    await supabaseScriviDati(env, tabella, id, datiNuovi);
+    await segnaModifica(env, tabella, amministratore);
+    return rispostaDati({ ok: true, id });
+  }
+
+  /* update: deve esistere gia'. */
+  if (!datiEsistenti) {
+    return rispostaDati(
+      { ok: false, error: "Documento non trovato." },
+      404
+    );
+  }
+  const consentito = autorizzaScrittura(
+    tabella,
+    "update",
+    {
+      uid: identita.uid,
+      amministratore,
+      esistente: datiEsistenti,
+      dati: datiRicevuti,
+      id
+    }
+  );
+  if (!consentito) {
+    return rispostaDati(
+      { ok: false, error: "Permesso negato." },
+      403
+    );
+  }
+  const datiAggiornati = applicaModifiche(
+    datiEsistenti,
+    datiRicevuti
+  );
+  await supabaseScriviDati(env, tabella, id, datiAggiornati);
+  await segnaModifica(env, tabella, amministratore);
+  return rispostaDati({ ok: true, id });
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -6877,6 +7965,48 @@ export default {
         origin,
         env
       );
+    }
+
+    /*
+     * Dati pubblici su Supabase: letture con cache e scritture.
+     * Tutte le scritture arrivano da qui, cosi' la chiave di Supabase
+     * resta solo nel Worker e la versione della cache cambia subito.
+     */
+    if (urlRichiesta.pathname.startsWith("/data/")) {
+      try {
+        if (
+          request.method === "GET" &&
+          urlRichiesta.pathname === "/data/attendi"
+        ) {
+          return await gestisciAttesaVersione(env, urlRichiesta);
+        }
+        if (request.method === "GET") {
+          return await gestisciLetturaDati(
+            request,
+            env,
+            urlRichiesta
+          );
+        }
+        if (
+          request.method === "POST" &&
+          urlRichiesta.pathname === "/data/write"
+        ) {
+          return await gestisciScritturaDati(request, env);
+        }
+        return rispostaDati(
+          { ok: false, error: "Metodo non supportato." },
+          405
+        );
+      } catch (errore) {
+        console.error("Errore endpoint /data:", errore);
+        return rispostaDati(
+          {
+            ok: false,
+            error: errore?.message || "Errore dati."
+          },
+          500
+        );
+      }
     }
 
     /*

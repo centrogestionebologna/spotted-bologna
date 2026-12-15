@@ -7,7 +7,7 @@ import {
   getDocs,
   serverTimestamp,
   setDoc
-} from "firebase/firestore";
+} from "../datiSql";
 
 import {
   auth,

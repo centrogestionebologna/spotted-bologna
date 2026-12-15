@@ -1,4 +1,4 @@
-import { addDoc, collection } from "firebase/firestore";
+import { addDoc, collection } from "../datiSql";
 
 import { db } from "../firebase";
 
