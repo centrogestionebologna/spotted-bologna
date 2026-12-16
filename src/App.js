@@ -3525,15 +3525,7 @@ const inviaPropostaGruppo = async () => {
         pendingRef.id
       );
 
-      notificaNuovoPending(pendingRef.id).catch(
-        (erroreNotifica) => {
-          console.warn(
-            "Proposta in moderazione, notifica non inviata:",
-            erroreNotifica
-          );
-        }
-      );
-
+      /* La proposta gruppo ha solo la sua notifica dedicata. */
       notificaPropostaGruppo(pendingRef.id).catch(
         (erroreProposta) => {
           console.warn(

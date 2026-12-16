@@ -10332,6 +10332,30 @@ if (
     const pendingFields =
       pendingDocumento.fields || {};
 
+    /*
+     * Le proposte di gruppo hanno la loro notifica dedicata
+     * (/notify-group-proposal): qui non va il generico avviso spotted.
+     */
+    if (
+      valoreFirestore(pendingFields.type) ===
+      "groupProposal"
+    ) {
+      return rispostaJson(
+        {
+          success: true,
+          skipped: true,
+          alreadySent: false,
+          adminsFound: 0,
+          internalNotifications: 0,
+          pushSent: 0,
+          pushFailed: 0
+        },
+        200,
+        origin,
+        env
+      );
+    }
+
     const authorId =
       valoreFirestore(
         pendingFields.authorId
