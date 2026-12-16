@@ -56,7 +56,6 @@ import {
 import { auth, provider, db } from "./firebase";
 
 import {
-  inviaPushAUtente,
   aggiornaConteggioIscrittiServer,
   notificaAttivitaPost,
   notificaAmministratoriServer,
@@ -251,94 +250,6 @@ const richiediConteggioIscrittiAggiornato = async (
 };
 
 function App() {
-  const creaNotifica = async ({
-    userId,
-    type,
-    title,
-    body,
-    postId = null,
-    adminOnly = false,
-    notificationId = null
-  }) => {
-    const payload = {
-      userId,
-      type,
-      title,
-      body,
-      postId,
-      adminOnly,
-      read: false,
-      createdAt: new Date().toISOString()
-    };
-
-    if (!notificationId) {
-      const notificationRef = await addDoc(
-        collection(db, "notifications"),
-        payload
-      );
-      return { id: notificationRef.id, created: true };
-    }
-
-    const notificationRef = doc(db, "notifications", notificationId);
-    return runTransaction(db, async (transaction) => {
-      const existing = await transaction.get(notificationRef);
-      if (existing.exists()) {
-        return { id: notificationRef.id, created: false };
-      }
-
-      transaction.set(notificationRef, payload);
-      return { id: notificationRef.id, created: true };
-    });
-  };
-
-  const notificaUtente = async ({
-    userId,
-    type,
-    title,
-    body,
-    postId = null,
-    adminOnly = false,
-    inviaPush = true,
-    notificationId = null,
-    salvaNotifica = true
-  }) => {
-    let notifica;
-    try {
-      if (!salvaNotifica) return;
-      notifica = await creaNotifica({
-        userId,
-        type,
-        title,
-        body,
-        postId,
-        adminOnly,
-        notificationId
-      });
-    } catch (errore) {
-      console.error("Impossibile salvare la notifica:", errore);
-    }
-
-    if (!inviaPush || notifica?.created === false) return;
-
-    try {
-      await inviaPushAUtente({
-        recipientUserId: userId,
-        title,
-        body,
-        notificationId: notifica?.id || "",
-        postId: postId || ""
-      });
-    } catch (errore) {
-      console.warn(
-        "Notifica salvata nell'app; invio push non riuscito:",
-        errore
-      );
-    }
-  };
-
-  const notificaUtenteRef = useRef(notificaUtente);
-  notificaUtenteRef.current = notificaUtente;
-
   /*
    * Le notifiche per gli amministratori le manda il Worker.
    *
@@ -567,7 +478,6 @@ const [
 
 const conteggioUtentiSincronizzatoRef = useRef(null);
 const sincronizzazioneConteggioUtentiRef = useRef(Promise.resolve());
-const pendingNotificheInCorsoRef = useRef(new Set());
 const uidUtenteCaricatoRef = useRef(null);
 const authValutataRef = useRef(false);
 const [avvioConcluso, setAvvioConcluso] = useState(false);
@@ -1871,10 +1781,14 @@ const caricaPost = async () => {
   useEffect(() => {
     if (!isAdmin || !user) return undefined;
 
-    let primoSnapshotServer = true;
+    /*
+     * Le notifiche dei pending le manda solo il Worker (/notify-pending):
+     * crea la notifica interna e la push per ogni admin. Crearle anche
+     * qui dal browser faceva arrivare due avvisi per lo stesso spotted.
+     */
     const unsubscribe = onSnapshot(
       collection(db, "pendingPosts"),
-      async (snapshot) => {
+      (snapshot) => {
         if (snapshot.metadata.fromCache) return;
         setPendingPosts(
           snapshot.docs
@@ -1887,82 +1801,6 @@ const caricaPost = async () => {
               id: postDoc.id,
               ...postDoc.data()
             }))
-        );
-
-        const pendingDaNotificare = (
-          primoSnapshotServer
-            ? snapshot.docs
-            : snapshot.docChanges()
-                .filter((change) =>
-                  change.type === "added" && !change.doc.data().originalId
-                )
-                .map((change) => change.doc)
-        ).filter(
-          (pendingDoc) =>
-            pendingDoc.data().moderationState !==
-            "verifica"
-        );
-        primoSnapshotServer = false;
-        if (pendingDaNotificare.length === 0) return;
-
-        const nuoviDaNotificare = pendingDaNotificare.filter((pendingDoc) => {
-          const notificationId = `pending_${pendingDoc.id}_${user.uid}`;
-          if (pendingNotificheInCorsoRef.current.has(notificationId)) return false;
-          pendingNotificheInCorsoRef.current.add(notificationId);
-          return true;
-        });
-        if (nuoviDaNotificare.length === 0) return;
-
-        let preferenzaAttiva = true;
-        try {
-          const profiloAdmin = await getDoc(doc(db, "users", user.uid));
-          const datiAdmin = profiloAdmin.data();
-          if (datiAdmin?.adminNotificationsConfigured) {
-            preferenzaAttiva = datiAdmin.notifyPending !== false;
-          }
-        } catch (error) {
-          console.error(
-            "Impossibile verificare la preferenza per le notifiche pending:",
-            error
-          );
-        }
-        if (!preferenzaAttiva) {
-          nuoviDaNotificare.forEach((pendingDoc) =>
-            pendingNotificheInCorsoRef.current.delete(
-              `pending_${pendingDoc.id}_${user.uid}`
-            )
-          );
-          return;
-        }
-
-        await Promise.allSettled(
-          nuoviDaNotificare.map((pendingDoc) => {
-            const pending = {
-              id: pendingDoc.id,
-              ...pendingDoc.data()
-            };
-            return notificaUtenteRef.current({
-              userId: user.uid,
-              type: "pending",
-              title: pending.type === "groupProposal"
-                ? "📝 Nuovo contenuto da approvare"
-                : "📝 Nuovo post da approvare",
-              body: (
-                pending.text ||
-                (pending.photo
-                  ? "📷 Spotted con foto da approvare."
-                  : "È arrivato un nuovo contenuto per la moderazione.")
-              ).slice(0, 240),
-              postId: pending.id,
-              adminOnly: true,
-              notificationId: `pending_${pending.id}_${user.uid}`,
-              inviaPush: true
-            }).finally(() => {
-              pendingNotificheInCorsoRef.current.delete(
-                `pending_${pending.id}_${user.uid}`
-              );
-            });
-          })
         );
       },
       (error) => {
