@@ -43,6 +43,80 @@ export const impostaSezioneUtilizzo = (chiave) => {
  * segna una nuova sessione. Il tempo in cui la scheda resta in
  * background non viene contato.
  */
+const CHIAVE_VISITATORE = "spotted_visitatore_anonimo";
+let visitaLoginInviata = false;
+
+const generaIdVisitatore = () => {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+
+  return `v-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 12)}`;
+};
+
+const leggiIdVisitatore = () => {
+  try {
+    const salvato = window.localStorage.getItem(CHIAVE_VISITATORE);
+
+    if (salvato && /^[A-Za-z0-9_-]{8,64}$/.test(salvato)) {
+      return salvato;
+    }
+
+    const nuovo = generaIdVisitatore();
+    window.localStorage.setItem(CHIAVE_VISITATORE, nuovo);
+    return nuovo;
+  } catch (errore) {
+    return generaIdVisitatore();
+  }
+};
+
+/*
+ * Registra una visita alla pagina di login, cioe' la schermata con
+ * "Accedi" che vedono gli utenti non registrati.
+ *
+ * Il browser tiene un identificativo anonimo in localStorage: serve
+ * a contare i visitatori diversi del giorno. Non si inviano nome,
+ * email o altri dati. Si invia una volta per apertura della pagina.
+ */
+export const registraVisitaLogin = async () => {
+  if (visitaLoginInviata) return;
+
+  visitaLoginInviata = true;
+
+  try {
+    const visitorId = leggiIdVisitatore();
+
+    const risposta = await fetch(
+      `${WORKER_URL}/usage-login-visit`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ visitorId }),
+        keepalive: true
+      }
+    );
+
+    if (!risposta.ok) {
+      console.warn(
+        "Visita login non registrata:",
+        risposta.status
+      );
+    }
+  } catch (errore) {
+    console.warn(
+      "Visita login non registrata:",
+      errore
+    );
+  }
+};
+
 export const avviaTracciamentoUtilizzo = () => {
   let secondiPerSezione = {};
   let ultimoIstante = Date.now();

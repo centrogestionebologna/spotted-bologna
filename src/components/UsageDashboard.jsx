@@ -528,6 +528,10 @@ function UsageDashboard({
     sessions: 0,
     newSignups: 0
   };
+  const visiteLogin = dati?.logins || {
+    today: { views: 0, visitors: 0 },
+    month: { views: 0, visitors: 0 }
+  };
 
   const sezioni = useMemo(
     () =>
@@ -633,6 +637,17 @@ function UsageDashboard({
         valore: giorno.valore
       })),
     [iscritti]
+  );
+
+  /* Visite alla pagina di login per giorno. */
+  const datiLogin = useMemo(
+    () =>
+      ultimi14.map((giorno) => ({
+        etichetta: formattaGiorno(giorno.day),
+        etichettaCompleta: formattaGiornoEsteso(giorno.day),
+        valore: giorno.loginVisits || 0
+      })),
+    [ultimi14]
   );
 
   const giorniDettaglio = useMemo(
@@ -896,6 +911,37 @@ function UsageDashboard({
             <p className="usage-nota">
               {iscritti.totale} iscritti in tutto ·{" "}
               {mese.newSignups || 0} negli ultimi 30 giorni.
+            </p>
+
+            <h5 className="usage-subtitle">
+              Visite alla pagina di login (ultimi 14 giorni)
+            </h5>
+
+            <div className="usage-card-subkpis">
+              <div>
+                <strong>{visiteLogin.today.views}</strong>
+                <span>Visite oggi</span>
+              </div>
+              <div>
+                <strong>{visiteLogin.today.visitors}</strong>
+                <span>Visitatori oggi</span>
+              </div>
+              <div>
+                <strong>{visiteLogin.month.views}</strong>
+                <span>Visite nel mese</span>
+              </div>
+              <div>
+                <strong>{visiteLogin.month.visitors}</strong>
+                <span>Visitatori nel mese</span>
+              </div>
+            </div>
+
+            <CartesianChart dati={datiLogin} colore="#f4c542" />
+
+            <p className="usage-nota">
+              Visite: aperture della pagina di login da chi non ha un
+              account. Visitatori: browser diversi nello stesso giorno.
+              Il mese conta dal primo giorno del mese.
             </p>
 
             <div className="usage-charts">
@@ -1221,7 +1267,9 @@ function UsageDashboard({
             </div>
 
             {giorni.length === 0 ||
-            (mese.sessions === 0 && sezioni.length === 0) ? (
+            (mese.sessions === 0 &&
+              sezioni.length === 0 &&
+              visiteLogin.month.views === 0) ? (
               <p className="usage-vuoto">
                 Nessun dato di utilizzo. Le statistiche partono dalla
                 prossima apertura dell'app.
@@ -1229,9 +1277,10 @@ function UsageDashboard({
             ) : null}
 
             <p className="usage-nota">
-              Il tempo conta solo la pagina visibile. Le statistiche
-              partono dagli account connessi; gli ospiti non sono
-              conteggiati. Fonte: {registro.length} eventi nel registro.
+              Il tempo conta solo la pagina visibile degli utenti
+              connessi. Per la pagina di login si contano le aperture
+              della pagina, non il tempo. Fonte: {registro.length}{" "}
+              eventi nel registro.
             </p>
           </section>
         </>

@@ -83,7 +83,8 @@ import {
 
 import {
   avviaTracciamentoUtilizzo,
-  impostaSezioneUtilizzo
+  impostaSezioneUtilizzo,
+  registraVisitaLogin
 } from "./services/usageTracker";
 
 /*
@@ -568,7 +569,9 @@ const conteggioUtentiSincronizzatoRef = useRef(null);
 const sincronizzazioneConteggioUtentiRef = useRef(Promise.resolve());
 const pendingNotificheInCorsoRef = useRef(new Set());
 const uidUtenteCaricatoRef = useRef(null);
+const authValutataRef = useRef(false);
 const [avvioConcluso, setAvvioConcluso] = useState(false);
+const [ospiteConfermato, setOspiteConfermato] = useState(false);
 
 /*
  * Secondo passo del primo accesso: dopo il nickname l'utente sceglie
@@ -1102,6 +1105,18 @@ useEffect(() => {
 }, [user]);
 
 /*
+ * Visita alla pagina di login: si conta solo se, al primo controllo di
+ * Firebase Authentication, non c'e' nessun account connesso. Cosi'
+ * chi ha un account non viene contato e un logout non conta come
+ * nuova visita.
+ */
+useEffect(() => {
+  if (!ospiteConfermato || user) return;
+
+  registraVisitaLogin();
+}, [ospiteConfermato, user]);
+
+/*
  * Misura in quale parte dell'app passa il tempo chi è connesso:
  * Direct, admin e profilo sono pagine intere; nel feed si guarda quale
  * blocco è più visibile (spotted, domande, chat temporanea, gruppi).
@@ -1196,10 +1211,13 @@ useEffect(() => {
   onAuthStateChanged(
     auth,
     async (currentUser) => {
+      const primaValutazioneAuth = !authValutataRef.current;
+      authValutataRef.current = true;
 
       if (!currentUser) {
         uidUtenteCaricatoRef.current = null;
         setAvvioConcluso(true);
+        if (primaValutazioneAuth) setOspiteConfermato(true);
         return;
       }
 
