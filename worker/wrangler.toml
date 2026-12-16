@@ -1,0 +1,24 @@
+# Configurazione del Worker Spotted Bologna.
+# I secret (FIREBASE_SERVICE_ACCOUNT, FIREBASE_WEB_API_KEY, SUPABASE_API_KEY,
+# BUFFER_API_KEY, INSTAGRAM_ACCESS_TOKEN) non stanno qui: si impostano con
+# `wrangler secret put <NOME>` e restano salvati su Cloudflare.
+#
+# Deploy: da questa cartella lanciare `npx wrangler deploy`.
+
+name = "spotted-bologna-push"
+main = "spotted-bologna-push.worker.js"
+compatibility_date = "2026-10-13"
+
+[vars]
+ALLOWED_ORIGIN = "https://spotted-bologna.centrogestionebologna.workers.dev"
+APP_URL = "https://spotted-bologna.centrogestionebologna.workers.dev"
+FIREBASE_PROJECT_ID = "spotted-bologna-official"
+SUPABASE_PROJECT_ID = "dxbpmroreeqzxexhfllj"
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "VERSIONE_DB"
+database_name = "spotted-bologna-versione"
+database_id = "ab58cd09-4cd4-4b1c-96e2-90f22d88de43"
