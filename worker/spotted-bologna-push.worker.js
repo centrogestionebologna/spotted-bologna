@@ -5161,6 +5161,12 @@ async function registraUtilizzo({
       fieldPath: `slot_${indiceGiorno}_${ora}`,
       increment: { integerValue: "1" }
     });
+
+    /* Presenza per utente: serve a escludere gli admin dalla mappa. */
+    trasformazioni.push({
+      fieldPath: `utenti.${uid}.slot_${indiceGiorno}_${ora}`,
+      increment: { integerValue: "1" }
+    });
   }
 
   const writes = [
@@ -12242,6 +12248,22 @@ if (
                   ) || 0;
               });
 
+              const fasceUtente = Array.from(
+                { length: 7 },
+                () => Array(24).fill(0)
+              );
+
+              for (let g = 0; g < 7; g += 1) {
+                for (let h = 0; h < 24; h += 1) {
+                  fasceUtente[g][h] =
+                    Number(
+                      valoreFirestore(
+                        f[`slot_${g}_${h}`]
+                      )
+                    ) || 0;
+                }
+              }
+
               utentiGiorno.push({
                 uid,
                 seconds:
@@ -12252,7 +12274,8 @@ if (
                   Number(
                     valoreFirestore(f.sessions)
                   ) || 0,
-                sezioni: sezioniUtente
+                sezioni: sezioniUtente,
+                fasce: fasceUtente
               });
             }
           );
@@ -12427,6 +12450,7 @@ if (
         const nuoviPerGiorno = new Map();
 
         profili.forEach((utente) => {
+          if (escludiAdmin && utente.role === "admin") return;
           if (!utente.createdAt) return;
 
           const data = new Date(utente.createdAt);
@@ -12517,9 +12541,27 @@ if (
             }
           });
 
-          for (let g = 0; g < 7; g += 1) {
-            for (let h = 0; h < 24; h += 1) {
-              fasce[g][h] += documento.fasce[g][h];
+          if (escludiAdmin) {
+            /*
+             * Solo il dettaglio per utente permette di togliere gli
+             * admin. I giorni vecchi senza slot per utente restano
+             * fuori dalla mappa.
+             */
+            (documento.utenti || []).forEach((utente) => {
+              if (adminUids.has(utente.uid)) return;
+              if (!utente.fasce) return;
+
+              for (let g = 0; g < 7; g += 1) {
+                for (let h = 0; h < 24; h += 1) {
+                  fasce[g][h] += utente.fasce[g][h] || 0;
+                }
+              }
+            });
+          } else {
+            for (let g = 0; g < 7; g += 1) {
+              for (let h = 0; h < 24; h += 1) {
+                fasce[g][h] += documento.fasce[g][h];
+              }
             }
           }
         });
@@ -12587,7 +12629,7 @@ if (
             (primo, secondo) =>
               secondo.totalSeconds - primo.totalSeconds
           )
-          .slice(0, 30);
+          .slice(0, 100);
 
         /*
          * Visite alla pagina di login: aperture e browser diversi di

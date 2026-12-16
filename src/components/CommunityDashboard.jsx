@@ -552,7 +552,9 @@ function CommunityDashboard({
   instagramAutoPublish = true,
   toggleInstagramAutoPublish = () => {},
   instagramHashtags = "",
-  salvaInstagramHashtags = async () => {}
+  salvaInstagramHashtags = async () => {},
+  onVaiModerazione = () => {},
+  onApriSpotted = () => {}
 }) {
   const [sezione, setSezione] = useState("panoramica");
   const [ricerca, setRicerca] = useState("");
@@ -810,6 +812,8 @@ function CommunityDashboard({
           pendingPosts={pendingPosts}
           richiesteNickname={richiesteNickname}
           onApriUtente={apriUtente}
+          onVaiModerazione={onVaiModerazione}
+          onApriSpotted={onApriSpotted}
         />
       )}
 

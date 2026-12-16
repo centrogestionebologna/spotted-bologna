@@ -7490,6 +7490,13 @@ return (
           salvaInstagramHashtags={
             salvaInstagramHashtags
           }
+          onVaiModerazione={() =>
+            setAdminHubSezione("pending")
+          }
+          onApriSpotted={(postId) => {
+            setAdminHubAperto(false);
+            apriSpotted(postId);
+          }}
         />
       )}
 
