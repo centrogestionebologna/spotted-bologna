@@ -5221,69 +5221,6 @@ async function registraUtilizzo({
   return giorno;
 }
 
-/*
- * Visita di un ospite (utente non registrato): conta l'apertura della
- * pagina e i browser diversi del giorno. Non salva name, email o
- * indirizzo IP: solo un identificativo anonimo del browser.
- */
-async function registraVisitaOspite({
-  env,
-  accessToken,
-  visitatoreId
-}) {
-  const giorno = dataChiaveItalia(new Date());
-  const base =
-    `projects/${env.FIREBASE_PROJECT_ID}/` +
-    "databases/(default)/documents";
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    "documents:commit";
-
-  const risposta = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      writes: [
-        {
-          update: {
-            name: `${base}/usageDaily/${giorno}`,
-            fields: {
-              day: { stringValue: giorno }
-            }
-          },
-          updateMask: { fieldPaths: ["day"] },
-          updateTransforms: [
-            {
-              fieldPath: "guestViews",
-              increment: { integerValue: "1" }
-            },
-            {
-              fieldPath: "guestIds",
-              appendMissingElements: {
-                values: [{ stringValue: visitatoreId }]
-              }
-            }
-          ]
-        }
-      ]
-    })
-  });
-
-  if (!risposta.ok) {
-    const dettaglio = await risposta.text().catch(() => "");
-
-    throw new Error(
-      `Firestore ${risposta.status}: ${dettaglio.slice(0, 400)}`
-    );
-  }
-
-  return giorno;
-}
-
 /* ------------------------------------------------------------------ *
  * Moderazione con Gemini
  * ------------------------------------------------------------------ */
@@ -11949,76 +11886,6 @@ if (
     }
 
     /*
-     * Visita di un ospite: si chiama all'apertura della pagina da chi
-     * non ha un account. Non richiede token: registra solo un
-     * identificativo anonimo del browser.
-     */
-    if (
-      request.method === "POST" &&
-      urlRichiesta.pathname === "/usage-visit"
-    ) {
-      try {
-        const corpo = await request.json().catch(() => ({}));
-        const visitatoreId =
-          typeof corpo.visitorId === "string"
-            ? corpo.visitorId.trim()
-            : "";
-
-        if (!/^[A-Za-z0-9_-]{8,64}$/.test(visitatoreId)) {
-          return rispostaJson(
-            {
-              success: false,
-              error: "Identificativo visitatore non valido."
-            },
-            400,
-            origin,
-            env
-          );
-        }
-
-        const serviceAccount = JSON.parse(
-          env.FIREBASE_SERVICE_ACCOUNT
-        );
-
-        const accessToken =
-          await ottieniAccessToken(serviceAccount);
-
-        const giorno = await registraVisitaOspite({
-          env,
-          accessToken,
-          visitatoreId
-        });
-
-        return rispostaJson(
-          {
-            success: true,
-            day: giorno
-          },
-          200,
-          origin,
-          env
-        );
-      } catch (errore) {
-        console.error(
-          "Errore endpoint /usage-visit:",
-          errore
-        );
-
-        return rispostaJson(
-          {
-            success: false,
-            error:
-              errore.message ||
-              "Errore durante la registrazione della visita."
-          },
-          500,
-          origin,
-          env
-        );
-      }
-    }
-
-    /*
      * Utilizzo dell'app: una chiamata ogni cinque minuti da chi ha
      * l'app aperta. Registra secondi, aperture e utenti attivi del
      * giorno.
@@ -12275,13 +12142,7 @@ if (
             sezioni: sezioniGiorno,
             utentiSezione,
             utenti: utentiGiorno,
-            fasce: fasceGiorno,
-            guestViews:
-              Number(
-                valoreFirestore(fields.guestViews)
-              ) || 0,
-            guestIds:
-              listaFirestore(fields.guestIds) || []
+            fasce: fasceGiorno
           });
         });
 
@@ -12344,10 +12205,6 @@ if (
             activeUsers: idsFiltrati.length,
             seconds: secondiGiorno,
             views: giorno ? giorno.views : 0,
-            guestViews: giorno ? giorno.guestViews : 0,
-            guestVisitors: giorno
-              ? giorno.guestIds.length
-              : 0,
             sessions: sessioniGiorno,
             newActive: 0,
             returningUsers: 0,
@@ -12588,38 +12445,6 @@ if (
           )
           .slice(0, 30);
 
-        /*
-         * Ospiti (utenti non registrati): visite e browser diversi di
-         * oggi e del mese in corso. Il mese si calcola su tutti i
-         * documenti, anche se i giorni richiesti sono meno di 31.
-         */
-        const oggiChiave = dataChiaveItalia(new Date());
-        const chiaveMese = oggiChiave.slice(0, 7);
-        let visiteMese = 0;
-        const visitatoriMese = new Set();
-
-        perGiorno.forEach((documento, chiave) => {
-          if (!chiave.startsWith(chiaveMese)) return;
-
-          visiteMese += documento.guestViews || 0;
-          (documento.guestIds || []).forEach((id) =>
-            visitatoriMese.add(id)
-          );
-        });
-
-        const documentoOggi = perGiorno.get(oggiChiave);
-
-        const guests = {
-          today: {
-            views: documentoOggi?.guestViews || 0,
-            visitors: (documentoOggi?.guestIds || []).length
-          },
-          month: {
-            views: visiteMese,
-            visitors: visitatoriMese.size
-          }
-        };
-
         return rispostaJson(
           {
             success: true,
@@ -12645,7 +12470,6 @@ if (
             sezioni,
             fasce,
             topUsers,
-            guests,
             generatedAt: new Date().toISOString()
           },
           200,
