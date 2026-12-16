@@ -23,8 +23,8 @@ const formattaVerifica = (valore) => {
 
 const MODELLI_INIZIALI = {
   gemini: "gemini-3.5-flash-lite",
-  groq: "openai/gpt-oss-20b",
-  openrouter: "meta-llama/llama-3.3-70b-instruct:free",
+  groq: "llama-3.3-70b-versatile",
+  openrouter: "nvidia/nemotron-3.5-super-vl:free",
   huggingface: "meta-llama/Llama-3.1-8B-Instruct"
 };
 
@@ -337,7 +337,7 @@ function ModerazioneCard({
         "Modelli open source (Llama e altri) molto veloci, livello gratuito con limite di richieste.",
       link: "console.groq.com/keys",
       segnaposto: "gsk_…",
-      segnapostoModello: "openai/gpt-oss-20b",
+      segnapostoModello: "llama-3.3-70b-versatile",
       configurata:
         config.chiaveGroqConfigurata === true,
       suggerimento: config.chiaveGroqSuggerimento || ""
@@ -351,7 +351,7 @@ function ModerazioneCard({
       link: "openrouter.ai/keys",
       segnaposto: "sk-or-…",
       segnapostoModello:
-        "meta-llama/llama-3.3-70b-instruct:free",
+        "nvidia/nemotron-3.5-super-vl:free",
       configurata:
         config.chiaveOpenrouterConfigurata === true,
       suggerimento:

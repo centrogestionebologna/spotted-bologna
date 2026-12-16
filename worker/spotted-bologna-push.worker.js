@@ -5298,7 +5298,7 @@ async function registraVisitaLogin({
 const MODELLO_GEMINI_PREDEFINITO =
   "gemini-3.5-flash-lite";
 const MODELLO_OPENROUTER_PREDEFINITO =
-  "meta-llama/llama-3.3-70b-instruct:free";
+  "nvidia/nemotron-3.5-super-vl:free";
 const MODELLO_HUGGINGFACE_PREDEFINITO =
   "meta-llama/Llama-3.1-8B-Instruct";
 const MODERAZIONE_MAX_CARATTERI = 1000;
@@ -5756,58 +5756,76 @@ async function chiamaGeminiUnaVolta({
     modello || configurazione.modello
   );
 
-  const risposta = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/` +
-      `${nomeModello}:generateContent?key=${encodeURIComponent(
-        configurazione.chiave
-      )}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      signal: AbortSignal.timeout(
-        TIMEOUT_PROVIDER_MS
-      ),
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [
-            {
-              text: promptModerazione(
-                configurazione.istruzioni,
-                configurazione.paroleVietate
-              )
-            }
-          ]
+  let risposta;
+
+  try {
+    risposta = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/` +
+        `${nomeModello}:generateContent?key=${encodeURIComponent(
+          configurazione.chiave
+        )}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
         },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: testo }]
+        signal: AbortSignal.timeout(
+          TIMEOUT_GEMINI_MS
+        ),
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [
+              {
+                text: promptModerazione(
+                  configurazione.istruzioni,
+                  configurazione.paroleVietate
+                )
+              }
+            ]
+          },
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: testo }]
+            }
+          ],
+          generationConfig: {
+            temperature: 0,
+            responseMimeType: "application/json"
           }
-        ],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: "application/json"
-        }
-      })
-    }
-  );
+        })
+      }
+    );
+  } catch (erroreRete) {
+    const errore = new Error(
+      `Gemini non ha risposto in ${
+        TIMEOUT_GEMINI_MS / 1000
+      } secondi.`
+    );
+
+    errore.riparabile = true;
+
+    throw errore;
+  }
 
   const risultato = await risposta
     .json()
     .catch(() => null);
 
   if (!risposta.ok) {
-    const errore = new Error(
+    const messaggio =
       risultato?.error?.message ||
-        `Gemini ha risposto ${risposta.status}.`
-    );
+      `Gemini ha risposto ${risposta.status}.`;
+    const errore = new Error(messaggio);
 
     errore.stato = risposta.status;
-    errore.riparabile = [400, 404, 422].includes(
-      risposta.status
-    );
+    errore.riparabile =
+      [400, 404, 422, 429, 500, 502, 503, 504].includes(
+        risposta.status
+      ) ||
+      /(high demand|overloaded|temporar|unavailable|try again)/i.test(
+        messaggio
+      );
 
     throw errore;
   }
@@ -5845,13 +5863,48 @@ async function chiamaGemini({
   const modelloOriginale =
     configurazione.modello || MODELLO_GEMINI_PREDEFINITO;
 
+  let verdettoOriginale = null;
+
   try {
-    return await chiamaGeminiUnaVolta({
+    verdettoOriginale = await chiamaGeminiUnaVolta({
       configurazione,
       modello: modelloOriginale,
       testo
     });
+
+    if (verdettoOriginale) return verdettoOriginale;
   } catch (errore) {
+    /*
+     * Piu' di meta' degli errori Gemini sono passeggeri (modello
+     * sovraccarico o timeout). Un solo ritentativo breve evita di
+     * cambiare modello per un singolo picco di domanda.
+     */
+    const transitorio = [429, 500, 502, 503, 504].includes(
+      errore.stato
+    );
+
+    if (transitorio) {
+      await new Promise((risolvi) =>
+        setTimeout(risolvi, 300)
+      );
+
+      try {
+        verdettoOriginale = await chiamaGeminiUnaVolta({
+          configurazione,
+          modello: modelloOriginale,
+          testo
+        });
+      } catch (erroreRitentativo) {
+        if (erroreRitentativo.riparabile !== true) {
+          throw erroreRitentativo;
+        }
+      }
+    }
+
+    if (verdettoOriginale) {
+      return verdettoOriginale;
+    }
+
     if (errore.riparabile !== true) throw errore;
 
     let elenco = [];
@@ -5861,7 +5914,7 @@ async function chiamaGemini({
         configurazione.chiave
       );
     } catch (erroreElenco) {
-      throw errore;
+      elenco = [];
     }
 
     const pesi = {
@@ -5895,6 +5948,8 @@ async function chiamaGemini({
       })
       .slice(0, 3);
 
+    let timeoutDiFila = 0;
+
     for (const candidato of candidati) {
       try {
         const verdetto = await chiamaGeminiUnaVolta({
@@ -5923,6 +5978,13 @@ async function chiamaGemini({
         ) {
           break;
         }
+
+        timeoutDiFila =
+          erroreCandidato.stato === undefined
+            ? timeoutDiFila + 1
+            : 0;
+
+        if (timeoutDiFila >= 2) break;
       }
     }
 
@@ -5945,10 +6007,12 @@ const TESTO_PROVA_MODERAZIONE =
  * finito le richieste gratuite, si passa a Groq, poi a Workers AI.
  * Cosi' il controllo non resta appeso e non usa mai una carta.
  */
-const TIMEOUT_PROVIDER_MS = 3500;
+const TIMEOUT_PROVIDER_MS = 5000;
+
+const TIMEOUT_GEMINI_MS = 6000;
 
 const MODELLO_GROQ_PREDEFINITO =
-  "openai/gpt-oss-20b";
+  "llama-3.3-70b-versatile";
 
 const MODELLI_WORKERS_AI = [
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
@@ -5957,19 +6021,20 @@ const MODELLI_WORKERS_AI = [
 ];
 
 const MODELLI_GROQ_PREFERITI = [
-  "openai/gpt-oss-20b",
   "llama-3.3-70b-versatile",
+  "openai/gpt-oss-20b",
   "llama-3.1-8b-instant",
   "openai/gpt-oss-120b"
 ];
 
 const MODELLI_OPENROUTER_PREFERITI = [
-  "meta-llama/llama-3.3-70b-instruct:free",
-  "deepseek/deepseek-chat-v3-0324:free",
-  "google/gemma-3-27b-it:free",
-  "qwen/qwen-2.5-72b-instruct:free",
-  "mistralai/mistral-small-3.2-24b-instruct:free",
-  "openai/gpt-oss-20b:free"
+  "nvidia/nemotron-3.5-super-vl:free",
+  "z-ai/glm-5.3:free",
+  "nvidia/nemotron-3-ultra-550b-a55b:free",
+  "google/gemma-4-31b-it:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "nvidia/nemotron-3.5-lightning:free",
+  "openrouter/free"
 ];
 
 const MODELLI_HUGGINGFACE_PREFERITI = [
@@ -6017,7 +6082,11 @@ function leggiVerdetto(grezzo) {
    * provare il fornitore successivo che pubblicare alla cieca.
    */
   if (!valido) {
-    throw new Error("Risposta IA non valida.");
+    const errore = new Error("Risposta IA non valida.");
+
+    errore.riparabile = true;
+
+    throw errore;
   }
 
   const bandisci =
@@ -6061,20 +6130,36 @@ function conTimeout(
 }
 
 /* Ordina i candidati: prima i preferiti presenti, poi gli altri. */
+/*
+ * Ordina i candidati: prima i preferiti presenti nell'elenco vero del
+ * fornitore, poi gli altri modelli dell'elenco. Se l'elenco non si
+ * scarica, usa i preferiti come riserva. I modelli preferiti che non
+ * esistono piu' non vengono provati.
+ */
 function ordinaConPreferiti(
   elenco,
   preferiti,
   escluso
 ) {
-  const disponibili = (Array.isArray(elenco) ? elenco : [])
-    .map((voce) => String(voce || "").trim())
-    .filter((voce) => voce && voce !== escluso);
+  const disponibili = [
+    ...new Set(
+      (Array.isArray(elenco) ? elenco : [])
+        .map((voce) => String(voce || "").trim())
+        .filter((voce) => voce && voce !== escluso)
+    )
+  ];
 
-  const presenti = preferiti.filter((voce) =>
-    disponibili.includes(voce)
+  if (disponibili.length > 0) {
+    const presenti = preferiti.filter((voce) =>
+      disponibili.includes(voce)
+    );
+
+    return [...new Set([...presenti, ...disponibili])];
+  }
+
+  return preferiti.filter(
+    (voce) => voce && voce !== escluso
   );
-
-  return [...new Set([...presenti, ...disponibili])];
 }
 
 /*
@@ -6089,47 +6174,76 @@ async function chiamaChatCompatibile({
   configurazione,
   testo,
   headersExtra = {},
+  corpoExtra = {},
   nome
 }) {
-  const risposta = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${chiave}`,
-      ...headersExtra
-    },
-    signal: AbortSignal.timeout(TIMEOUT_PROVIDER_MS),
-    body: JSON.stringify({
-      model: modello,
-      temperature: 0,
-      max_tokens: 160,
-      messages: [
-        {
-          role: "system",
-          content: promptModerazione(
-            configurazione.istruzioni,
-            configurazione.paroleVietate
-          )
-        },
-        { role: "user", content: testo }
-      ]
-    })
-  });
+  /*
+   * I modelli "reasoning" (gpt-oss, deepseek-r1, qwen3) consumano
+   * molti token prima di scrivere la risposta: con 160 token il JSON
+   * resta vuoto. Servono piu' token e un ragionamento breve.
+   */
+  const ragionante = /(gpt-oss|deepseek-r1|qwen3|qwq|reasoning)/i.test(
+    String(modello || "")
+  );
+
+  let risposta;
+
+  try {
+    risposta = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${chiave}`,
+        ...headersExtra
+      },
+      signal: AbortSignal.timeout(TIMEOUT_PROVIDER_MS),
+      body: JSON.stringify({
+        model: modello,
+        temperature: 0,
+        max_tokens: ragionante ? 1024 : 200,
+        ...(ragionante ? corpoExtra : {}),
+        messages: [
+          {
+            role: "system",
+            content: promptModerazione(
+              configurazione.istruzioni,
+              configurazione.paroleVietate
+            )
+          },
+          { role: "user", content: testo }
+        ]
+      })
+    });
+  } catch (erroreRete) {
+    const errore = new Error(
+      `${nome} non ha risposto in ${
+        TIMEOUT_PROVIDER_MS / 1000
+      } secondi.`
+    );
+
+    errore.riparabile = true;
+
+    throw errore;
+  }
 
   const risultato = await risposta
     .json()
     .catch(() => null);
 
   if (!risposta.ok) {
-    const errore = new Error(
+    const messaggio =
       risultato?.error?.message ||
-        `${nome} ha risposto ${risposta.status}.`
-    );
+      `${nome} ha risposto ${risposta.status}.`;
+    const errore = new Error(messaggio);
 
     errore.stato = risposta.status;
-    errore.riparabile = [400, 404, 422].includes(
-      risposta.status
-    );
+    errore.riparabile =
+      [400, 402, 404, 422, 429].includes(
+        risposta.status
+      ) ||
+      /(unavailable for free|not a valid model|does not exist|decommissioned|no endpoints|rate.?limit)/i.test(
+        messaggio
+      );
 
     throw errore;
   }
@@ -6184,7 +6298,9 @@ async function elencoModelliGroq(chiave) {
     .filter(
       (id) =>
         id &&
-        !/(whisper|tts|guard|embed)/i.test(id)
+        !/(whisper|tts|guard|embed|rerank|prompt|safety|compound)/i.test(
+          id
+        )
     );
 }
 
@@ -6199,6 +6315,10 @@ async function chiamaGroqUnaVolta({
     modello,
     configurazione,
     testo,
+    corpoExtra: {
+      reasoning_effort: "low",
+      reasoning_format: "hidden"
+    },
     nome: "Groq"
   });
 }
@@ -6239,15 +6359,10 @@ async function chiamaGroq({
     }
 
     const candidati = ordinaConPreferiti(
-      [...MODELLI_GROQ_PREFERITI, ...elenco],
+      elenco,
       MODELLI_GROQ_PREFERITI,
       modelloOriginale
-    )
-      .filter(
-        (voce, indice, elencoTutto) =>
-          elencoTutto.indexOf(voce) === indice
-      )
-      .slice(0, 3);
+    ).slice(0, 4);
 
     for (const nome of candidati) {
       try {
@@ -6325,7 +6440,7 @@ async function elencoModelliOpenRouter(chiave) {
 
       return (
         gratuito &&
-        !/(vision|audio|image|embed|moderation)/i.test(
+        !/(vision|audio|image|embed|moderation|lyria|toolcall|clip|speech|tts|whisper|rerank|guard|safety)/i.test(
           id
         )
       );
@@ -6350,6 +6465,9 @@ async function chiamaOpenRouterUnaVolta({
         env.APP_URL ||
         "https://spotted-bologna.centrogestionebologna.workers.dev",
       "X-Title": "Spotted Bologna"
+    },
+    corpoExtra: {
+      reasoning: { effort: "low", exclude: true }
     },
     nome: "OpenRouter"
   });
@@ -6392,15 +6510,10 @@ async function chiamaOpenRouter({
     }
 
     const candidati = ordinaConPreferiti(
-      [...MODELLI_OPENROUTER_PREFERITI, ...elenco],
+      elenco,
       MODELLI_OPENROUTER_PREFERITI,
       modelloOriginale
-    )
-      .filter(
-        (voce, indice, elencoTutto) =>
-          elencoTutto.indexOf(voce) === indice
-      )
-      .slice(0, 3);
+    ).slice(0, 5);
 
     for (const nome of candidati) {
       try {
@@ -6539,18 +6652,10 @@ async function chiamaHuggingFace({
     }
 
     const candidati = ordinaConPreferiti(
-      [
-        ...MODELLI_HUGGINGFACE_PREFERITI,
-        ...elenco
-      ],
+      elenco,
       MODELLI_HUGGINGFACE_PREFERITI,
       modelloOriginale
-    )
-      .filter(
-        (voce, indice, elencoTutto) =>
-          elencoTutto.indexOf(voce) === indice
-      )
-      .slice(0, 3);
+    ).slice(0, 4);
 
     for (const nome of candidati) {
       try {
@@ -6842,32 +6947,48 @@ async function chiamaModerazione({
     });
   }
 
-  let ultimoErrore = null;
-
-  for (const tentativo of tentativi) {
-    try {
-      const verdetto = await tentativo.esegui();
-
-      return {
-        ...verdetto,
-        fornitore: tentativo.nome
-      };
-    } catch (errore) {
-      ultimoErrore = errore;
-
-      console.warn(
-        `Moderazione: ${tentativo.nome} non ha risposto —`,
-        errore.message
-      );
-    }
+  if (tentativi.length === 0) {
+    throw new Error(
+      "Nessun fornitore di moderazione ha risposto."
+    );
   }
 
-  throw (
-    ultimoErrore ||
-    new Error(
-      "Nessun fornitore di moderazione ha risposto."
-    )
+  /*
+   * Tutti i fornitori partono insieme: vince il primo verdetto valido.
+   * Un fornitore lento o occupato non blocca gli altri, quindi lo
+   * spotted viene deciso in pochi secondi.
+   */
+  const promesse = tentativi.map((tentativo) =>
+    tentativo
+      .esegui()
+      .then((verdetto) => ({
+        ...verdetto,
+        fornitore: tentativo.nome
+      }))
+      .catch((errore) => {
+        console.warn(
+          `Moderazione: ${tentativo.nome} non ha risposto —`,
+          errore.message
+        );
+
+        throw errore;
+      })
   );
+
+  try {
+    return await Promise.any(promesse);
+  } catch (aggregato) {
+    const errori = Array.isArray(aggregato?.errors)
+      ? aggregato.errors
+      : [];
+
+    throw (
+      errori[errori.length - 1] ||
+      new Error(
+        "Nessun fornitore di moderazione ha risposto."
+      )
+    );
+  }
 }
 
 /*
