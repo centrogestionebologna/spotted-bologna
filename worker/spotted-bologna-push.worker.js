@@ -5297,6 +5297,10 @@ async function registraVisitaLogin({
 
 const MODELLO_GEMINI_PREDEFINITO =
   "gemini-3.5-flash-lite";
+const MODELLO_OPENROUTER_PREDEFINITO =
+  "meta-llama/llama-3.3-70b-instruct:free";
+const MODELLO_HUGGINGFACE_PREDEFINITO =
+  "meta-llama/Llama-3.1-8B-Instruct";
 const MODERAZIONE_MAX_CARATTERI = 1000;
 
 function istruzioniModerazione(valore) {
@@ -5389,6 +5393,31 @@ async function leggiConfigurazioneModerazione({
       ""
   ).trim();
 
+  const chiaveOpenrouter = String(
+    valoreFirestore(fields.chiaveOpenrouter) ||
+      env.OPENROUTER_API_KEY ||
+      ""
+  ).trim();
+
+  const chiaveHuggingface = String(
+    valoreFirestore(fields.chiaveHuggingface) ||
+      env.HUGGINGFACE_API_KEY ||
+      env.HF_TOKEN ||
+      ""
+  ).trim();
+
+  const cfAccountId = String(
+    valoreFirestore(fields.cfAccountId) ||
+      env.CLOUDFLARE_ACCOUNT_ID ||
+      ""
+  ).trim();
+
+  const cfApiToken = String(
+    valoreFirestore(fields.cfApiToken) ||
+      env.CLOUDFLARE_API_TOKEN ||
+      ""
+  ).trim();
+
   let paroleVietate = [];
 
   try {
@@ -5403,6 +5432,18 @@ async function leggiConfigurazioneModerazione({
     );
   }
 
+  let statoFornitori = [];
+
+  try {
+    const letto = JSON.parse(
+      String(valoreFirestore(fields.statoFornitori) || "[]")
+    );
+
+    statoFornitori = Array.isArray(letto) ? letto : [];
+  } catch (erroreStato) {
+    statoFornitori = [];
+  }
+
   return {
     attivo:
       valoreFirestore(fields.attivo) === true,
@@ -5413,11 +5454,26 @@ async function leggiConfigurazioneModerazione({
         valoreFirestore(fields.modelloGroq) ||
           MODELLO_GROQ_PREDEFINITO
       ).trim() || MODELLO_GROQ_PREDEFINITO,
+    chiaveOpenrouter,
+    modelloOpenrouter:
+      String(
+        valoreFirestore(fields.modelloOpenrouter) ||
+          MODELLO_OPENROUTER_PREDEFINITO
+      ).trim() || MODELLO_OPENROUTER_PREDEFINITO,
+    chiaveHuggingface,
+    modelloHuggingface:
+      String(
+        valoreFirestore(fields.modelloHuggingface) ||
+          MODELLO_HUGGINGFACE_PREDEFINITO
+      ).trim() || MODELLO_HUGGINGFACE_PREDEFINITO,
+    cfAccountId,
+    cfApiToken,
     modello:
       String(
         valoreFirestore(fields.modello) ||
           MODELLO_GEMINI_PREDEFINITO
       ).trim() || MODELLO_GEMINI_PREDEFINITO,
+    statoFornitori,
     istruzioni: istruzioniModerazione(
       listaFirestore(fields.istruzioni)
     ),
@@ -5433,25 +5489,26 @@ async function leggiConfigurazioneModerazione({
   };
 }
 
-async function salvaConfigurazioneModerazione({
+/*
+ * Salva un solo campo del documento di configurazione. Serve alla
+ * riparazione automatica: se un modello non esiste piu', il Worker
+ * scrive subito il modello nuovo senza toccare chiavi o istruzioni.
+ */
+async function salvaCampoConfigurazione({
   env,
   accessToken,
-  attivo,
-  modello,
-  chiave,
-  chiaveGroq,
-  istruzioni
+  campo,
+  valore
 }) {
+  if (!accessToken) return;
+
+  if (!/^[a-zA-Z]+$/.test(campo)) return;
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
     `documents/config/moderazione` +
-    `?updateMask.fieldPaths=attivo` +
-    `&updateMask.fieldPaths=modello` +
-    `&updateMask.fieldPaths=chiave` +
-    `&updateMask.fieldPaths=chiaveGroq` +
-    `&updateMask.fieldPaths=istruzioni` +
-    `&updateMask.fieldPaths=aggiornatoIl`;
+    `?updateMask.fieldPaths=${campo}`;
 
   const risposta = await fetch(endpoint, {
     method: "PATCH",
@@ -5461,30 +5518,89 @@ async function salvaConfigurazioneModerazione({
     },
     body: JSON.stringify({
       fields: {
-        attivo: {
-          booleanValue: attivo === true
-        },
-        modello: {
-          stringValue: modello
-        },
-        chiave: {
-          stringValue: chiave
-        },
-        chiaveGroq: {
-          stringValue: chiaveGroq || ""
-        },
-        istruzioni: {
-          arrayValue: {
-            values: istruzioni.map((voce) => ({
-              stringValue: voce
-            }))
-          }
-        },
-        aggiornatoIl: {
-          stringValue: new Date().toISOString()
+        [campo]: {
+          stringValue: String(valore || "").slice(0, 300)
         }
       }
     })
+  });
+
+  if (!risposta.ok) {
+    throw new Error(
+      `Salvataggio automatico del campo ${campo} non riuscito (${risposta.status}).`
+    );
+  }
+}
+
+/*
+ * Salva la configurazione completa della moderazione. Le chiavi
+ * restano sul Worker (documento Firestore letto solo con service
+ * account): il browser le manda ma non le rilegge mai.
+ */
+async function salvaConfigurazioneModerazione({
+  env,
+  accessToken,
+  attivo,
+  modello,
+  modelloGroq,
+  modelloOpenrouter,
+  modelloHuggingface,
+  chiave,
+  chiaveGroq,
+  chiaveOpenrouter,
+  chiaveHuggingface,
+  cfAccountId,
+  cfApiToken,
+  istruzioni
+}) {
+  const campi = {
+    attivo: { booleanValue: attivo === true },
+    modello: { stringValue: modello },
+    modelloGroq: { stringValue: modelloGroq || "" },
+    modelloOpenrouter: {
+      stringValue: modelloOpenrouter || ""
+    },
+    modelloHuggingface: {
+      stringValue: modelloHuggingface || ""
+    },
+    chiave: { stringValue: chiave || "" },
+    chiaveGroq: { stringValue: chiaveGroq || "" },
+    chiaveOpenrouter: {
+      stringValue: chiaveOpenrouter || ""
+    },
+    chiaveHuggingface: {
+      stringValue: chiaveHuggingface || ""
+    },
+    cfAccountId: { stringValue: cfAccountId || "" },
+    cfApiToken: { stringValue: cfApiToken || "" },
+    istruzioni: {
+      arrayValue: {
+        values: istruzioni.map((voce) => ({
+          stringValue: voce
+        }))
+      }
+    },
+    aggiornatoIl: {
+      stringValue: new Date().toISOString()
+    }
+  };
+
+  const maschera = Object.keys(campi)
+    .map((nome) => `updateMask.fieldPaths=${nome}`)
+    .join("&");
+
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/config/moderazione?${maschera}`;
+
+  const risposta = await fetch(endpoint, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ fields: campi })
   });
 
   if (!risposta.ok) {
@@ -5582,6 +5698,7 @@ async function analizzaTestoConGemini({
 
   const risultatoVerdetto = await chiamaModerazione({
     env,
+    accessToken,
     configurazione,
     testo
   });
@@ -5599,27 +5716,49 @@ async function analizzaTestoConGemini({
 }
 
 /*
- * Una singola chiamata a Gemini con il modello indicato nella
- * configurazione passata. Serve anche alla verifica per provare i
- * modelli candidati senza toccare quello salvato.
+ * Salva il modello riparato in automatico e aggiorna la configurazione
+ * in memoria, cosi' le chiamate successive usano subito quello nuovo.
  */
-async function chiamaGemini({
+async function salvaModelloRiparato({
+  env,
+  accessToken,
   configurazione,
-  testo
+  campo,
+  valore
 }) {
-  if (!configurazione.chiave) {
-    throw new Error(
-      "Manca la chiave API di Gemini: aggiungila dalla Dashboard Community."
+  configurazione[campo] = valore;
+
+  try {
+    await salvaCampoConfigurazione({
+      env,
+      accessToken,
+      campo,
+      valore
+    });
+  } catch (errore) {
+    console.warn(
+      `Modello ${campo} riparato ma non salvato:`,
+      errore.message
     );
   }
+}
 
-  const modello = encodeURIComponent(
-    configurazione.modello
+/*
+ * Una singola chiamata a Gemini con il modello indicato. Usata anche
+ * dalla riparazione automatica per provare i modelli candidati.
+ */
+async function chiamaGeminiUnaVolta({
+  configurazione,
+  modello,
+  testo
+}) {
+  const nomeModello = encodeURIComponent(
+    modello || configurazione.modello
   );
 
   const risposta = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/` +
-      `${modello}:generateContent?key=${encodeURIComponent(
+      `${nomeModello}:generateContent?key=${encodeURIComponent(
         configurazione.chiave
       )}`,
     {
@@ -5660,10 +5799,17 @@ async function chiamaGemini({
     .catch(() => null);
 
   if (!risposta.ok) {
-    throw new Error(
+    const errore = new Error(
       risultato?.error?.message ||
         `Gemini ha risposto ${risposta.status}.`
     );
+
+    errore.stato = risposta.status;
+    errore.riparabile = [400, 404, 422].includes(
+      risposta.status
+    );
+
+    throw errore;
   }
 
   const parti =
@@ -5671,10 +5817,117 @@ async function chiamaGemini({
 
   const grezzo = parti
     .map((parte) => parte.text || "")
-    .join("")
+    .join("") 
     .trim();
 
   return leggiVerdetto(grezzo);
+}
+
+/*
+ * Gemini con riparazione automatica: se il modello salvato non esiste
+ * piu' (400/404/422), il Worker scarica l'elenco dei modelli, prova i
+ * piu' recenti e salva quello che funziona. L'admin non deve fare
+ * nulla. Solo errori di modello attivano la riparazione: chiave
+ * sbagliata, rate limit o rete passano subito al fornitore dopo.
+ */
+async function chiamaGemini({
+  env,
+  accessToken,
+  configurazione,
+  testo
+}) {
+  if (!configurazione.chiave) {
+    throw new Error(
+      "Manca la chiave API di Gemini: aggiungila dalla Dashboard Community."
+    );
+  }
+
+  const modelloOriginale =
+    configurazione.modello || MODELLO_GEMINI_PREDEFINITO;
+
+  try {
+    return await chiamaGeminiUnaVolta({
+      configurazione,
+      modello: modelloOriginale,
+      testo
+    });
+  } catch (errore) {
+    if (errore.riparabile !== true) throw errore;
+
+    let elenco = [];
+
+    try {
+      elenco = await elencoModelliGemini(
+        configurazione.chiave
+      );
+    } catch (erroreElenco) {
+      throw errore;
+    }
+
+    const pesi = {
+      "flash-lite": 3,
+      flash: 2,
+      pro: 1
+    };
+
+    const candidati = elenco
+      .map((nome) => ({
+        nome,
+        versione: versioneModello(nome)
+      }))
+      .filter((voce) => voce.versione)
+      .filter((voce) => voce.nome !== modelloOriginale)
+      .sort((primo, secondo) => {
+        if (
+          secondo.versione.numero !==
+          primo.versione.numero
+        ) {
+          return (
+            secondo.versione.numero -
+            primo.versione.numero
+          );
+        }
+
+        return (
+          (pesi[secondo.versione.famiglia] || 0) -
+          (pesi[primo.versione.famiglia] || 0)
+        );
+      })
+      .slice(0, 3);
+
+    for (const candidato of candidati) {
+      try {
+        const verdetto = await chiamaGeminiUnaVolta({
+          configurazione,
+          modello: candidato.nome,
+          testo
+        });
+
+        await salvaModelloRiparato({
+          env,
+          accessToken,
+          configurazione,
+          campo: "modello",
+          valore: candidato.nome
+        });
+
+        console.warn(
+          `Moderazione: Gemini riparato automaticamente con ${candidato.nome}.`
+        );
+
+        return verdetto;
+      } catch (erroreCandidato) {
+        if (
+          erroreCandidato.stato === 401 ||
+          erroreCandidato.stato === 403
+        ) {
+          break;
+        }
+      }
+    }
+
+    throw errore;
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -5698,28 +5951,78 @@ const MODELLO_GROQ_PREDEFINITO =
   "openai/gpt-oss-20b";
 
 const MODELLI_WORKERS_AI = [
-  "@cf/openai/gpt-oss-20b",
-  "@cf/meta/llama-3.1-8b-instruct"
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  "@cf/meta/llama-4-scout-17b-16e-instruct",
+  "@cf/openai/gpt-oss-20b"
+];
+
+const MODELLI_GROQ_PREFERITI = [
+  "openai/gpt-oss-20b",
+  "llama-3.3-70b-versatile",
+  "llama-3.1-8b-instant",
+  "openai/gpt-oss-120b"
+];
+
+const MODELLI_OPENROUTER_PREFERITI = [
+  "meta-llama/llama-3.3-70b-instruct:free",
+  "deepseek/deepseek-chat-v3-0324:free",
+  "google/gemma-3-27b-it:free",
+  "qwen/qwen-2.5-72b-instruct:free",
+  "mistralai/mistral-small-3.2-24b-instruct:free",
+  "openai/gpt-oss-20b:free"
+];
+
+const MODELLI_HUGGINGFACE_PREFERITI = [
+  "meta-llama/Llama-3.1-8B-Instruct",
+  "Qwen/Qwen2.5-7B-Instruct",
+  "HuggingFaceTB/SmolLM3-3B",
+  "mistralai/Mistral-7B-Instruct-v0.3",
+  "google/gemma-2-9b-it"
 ];
 
 /* Legge il JSON del verdetto, uguale per tutti i fornitori. */
 function leggiVerdetto(grezzo) {
   const pulito = String(grezzo || "")
     .replace(/^```(?:json)?/i, "")
-    .replace(/```$/, "")
+    .replace(/```$/i, "")
     .trim();
 
-  let verdetto = {};
+  let verdetto = null;
 
   try {
     verdetto = JSON.parse(pulito);
   } catch (errore) {
-    verdetto = {};
+    const inizio = pulito.indexOf("{");
+    const fine = pulito.lastIndexOf("}");
+
+    if (inizio >= 0 && fine > inizio) {
+      try {
+        verdetto = JSON.parse(
+          pulito.slice(inizio, fine + 1)
+        );
+      } catch (errore2) {
+        verdetto = null;
+      }
+    }
+  }
+
+  const valido =
+    verdetto &&
+    typeof verdetto === "object" &&
+    (typeof verdetto.bandisci === "boolean" ||
+      typeof verdetto.flagged === "boolean");
+
+  /*
+   * Risposta vuota o non JSON: non e' un verdetto valido. Meglio far
+   * provare il fornitore successivo che pubblicare alla cieca.
+   */
+  if (!valido) {
+    throw new Error("Risposta IA non valida.");
   }
 
   const bandisci =
-    verdetto?.bandisci === true ||
-    verdetto?.flagged === true;
+    verdetto.bandisci === true ||
+    verdetto.flagged === true;
 
   return {
     attiva: true,
@@ -5732,7 +6035,11 @@ function leggiVerdetto(grezzo) {
 }
 
 /* Promessa con tempo massimo: Workers AI non accetta un signal. */
-function conTimeout(promessa, nome) {
+function conTimeout(
+  promessa,
+  nome,
+  ms = TIMEOUT_PROVIDER_MS
+) {
   let timer = null;
 
   return Promise.race([
@@ -5743,50 +6050,121 @@ function conTimeout(promessa, nome) {
           rifiuta(
             new Error(
               `${nome} non ha risposto in ${
-                TIMEOUT_PROVIDER_MS / 1000
+                ms / 1000
               } secondi.`
             )
           ),
-        TIMEOUT_PROVIDER_MS
+        ms
       );
     })
   ]).finally(() => clearTimeout(timer));
 }
 
-/* Fornitore di riserva: Groq, piano gratuito senza carta. */
-async function chiamaGroq({ configurazione, testo }) {
-  if (!configurazione.chiaveGroq) {
-    throw new Error(
-      "Manca la chiave API di Groq: aggiungila dalla Dashboard Community."
+/* Ordina i candidati: prima i preferiti presenti, poi gli altri. */
+function ordinaConPreferiti(
+  elenco,
+  preferiti,
+  escluso
+) {
+  const disponibili = (Array.isArray(elenco) ? elenco : [])
+    .map((voce) => String(voce || "").trim())
+    .filter((voce) => voce && voce !== escluso);
+
+  const presenti = preferiti.filter((voce) =>
+    disponibili.includes(voce)
+  );
+
+  return [...new Set([...presenti, ...disponibili])];
+}
+
+/*
+ * Chiamata chat compatibile OpenAI: usata da Groq, OpenRouter e
+ * Hugging Face. Restituisce il verdetto letto o un errore con lo
+ * stato HTTP, per capire se il modello va riparato.
+ */
+async function chiamaChatCompatibile({
+  url,
+  chiave,
+  modello,
+  configurazione,
+  testo,
+  headersExtra = {},
+  nome
+}) {
+  const risposta = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${chiave}`,
+      ...headersExtra
+    },
+    signal: AbortSignal.timeout(TIMEOUT_PROVIDER_MS),
+    body: JSON.stringify({
+      model: modello,
+      temperature: 0,
+      max_tokens: 160,
+      messages: [
+        {
+          role: "system",
+          content: promptModerazione(
+            configurazione.istruzioni,
+            configurazione.paroleVietate
+          )
+        },
+        { role: "user", content: testo }
+      ]
+    })
+  });
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    const errore = new Error(
+      risultato?.error?.message ||
+        `${nome} ha risposto ${risposta.status}.`
     );
+
+    errore.stato = risposta.status;
+    errore.riparabile = [400, 404, 422].includes(
+      risposta.status
+    );
+
+    throw errore;
   }
 
+  const contenuto =
+    risultato?.choices?.[0]?.message?.content;
+
+  const grezzo = Array.isArray(contenuto)
+    ? contenuto
+        .map((parte) =>
+          typeof parte === "string"
+            ? parte
+            : parte?.text || ""
+        )
+        .join("")
+    : String(
+        contenuto ||
+          risultato?.choices?.[0]?.text ||
+          ""
+      );
+
+  return leggiVerdetto(grezzo);
+}
+
+/* Fornitore di riserva: Groq, piano gratuito senza carta. */
+async function elencoModelliGroq(chiave) {
   const risposta = await fetch(
-    "https://api.groq.com/openai/v1/chat/completions",
+    "https://api.groq.com/openai/v1/models",
     {
-      method: "POST",
       headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${configurazione.chiaveGroq}`
+        Authorization: `Bearer ${chiave}`
       },
       signal: AbortSignal.timeout(
         TIMEOUT_PROVIDER_MS
-      ),
-      body: JSON.stringify({
-        model: configurazione.modelloGroq,
-        temperature: 0,
-        max_tokens: 120,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: promptModerazione(
-              configurazione.istruzioni
-            )
-          },
-          { role: "user", content: testo }
-        ]
-      })
+      )
     }
   );
 
@@ -5801,59 +6179,554 @@ async function chiamaGroq({ configurazione, testo }) {
     );
   }
 
-  return leggiVerdetto(
-    risultato?.choices?.[0]?.message?.content || ""
+  return (risultato?.data || [])
+    .map((modello) => String(modello?.id || ""))
+    .filter(
+      (id) =>
+        id &&
+        !/(whisper|tts|guard|embed)/i.test(id)
+    );
+}
+
+async function chiamaGroqUnaVolta({
+  configurazione,
+  modello,
+  testo
+}) {
+  return chiamaChatCompatibile({
+    url: "https://api.groq.com/openai/v1/chat/completions",
+    chiave: configurazione.chiaveGroq,
+    modello,
+    configurazione,
+    testo,
+    nome: "Groq"
+  });
+}
+
+async function chiamaGroq({
+  env,
+  accessToken,
+  configurazione,
+  testo
+}) {
+  if (!configurazione.chiaveGroq) {
+    throw new Error(
+      "Manca la chiave API di Groq: aggiungila dalla Dashboard Community."
+    );
+  }
+
+  const modelloOriginale =
+    configurazione.modelloGroq ||
+    MODELLO_GROQ_PREDEFINITO;
+
+  try {
+    return await chiamaGroqUnaVolta({
+      configurazione,
+      modello: modelloOriginale,
+      testo
+    });
+  } catch (errore) {
+    if (errore.riparabile !== true) throw errore;
+
+    let elenco = [];
+
+    try {
+      elenco = await elencoModelliGroq(
+        configurazione.chiaveGroq
+      );
+    } catch (erroreElenco) {
+      elenco = [];
+    }
+
+    const candidati = ordinaConPreferiti(
+      [...MODELLI_GROQ_PREFERITI, ...elenco],
+      MODELLI_GROQ_PREFERITI,
+      modelloOriginale
+    )
+      .filter(
+        (voce, indice, elencoTutto) =>
+          elencoTutto.indexOf(voce) === indice
+      )
+      .slice(0, 3);
+
+    for (const nome of candidati) {
+      try {
+        const verdetto = await chiamaGroqUnaVolta({
+          configurazione,
+          modello: nome,
+          testo
+        });
+
+        await salvaModelloRiparato({
+          env,
+          accessToken,
+          configurazione,
+          campo: "modelloGroq",
+          valore: nome
+        });
+
+        console.warn(
+          `Moderazione: Groq riparato automaticamente con ${nome}.`
+        );
+
+        return verdetto;
+      } catch (erroreCandidato) {
+        if (
+          erroreCandidato.stato === 401 ||
+          erroreCandidato.stato === 403
+        ) {
+          break;
+        }
+      }
+    }
+
+    throw errore;
+  }
+}
+
+/*
+ * OpenRouter: aggregatore con modelli marcati ":free". Il Worker
+ * sceglie solo modelli gratuiti e, se il modello salvato sparisce,
+ * ne prova subito un altro gratuito e lo salva.
+ */
+async function elencoModelliOpenRouter(chiave) {
+  const risposta = await fetch(
+    "https://openrouter.ai/api/v1/models",
+    {
+      headers: {
+        Authorization: `Bearer ${chiave}`
+      },
+      signal: AbortSignal.timeout(
+        TIMEOUT_PROVIDER_MS
+      )
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `OpenRouter ha risposto ${risposta.status}.`
+    );
+  }
+
+  return (risultato?.data || [])
+    .filter((modello) => {
+      const id = String(modello?.id || "");
+
+      if (!id) return false;
+
+      const gratuito =
+        String(modello?.pricing?.prompt ?? "") ===
+          "0" || id.endsWith(":free");
+
+      return (
+        gratuito &&
+        !/(vision|audio|image|embed|moderation)/i.test(
+          id
+        )
+      );
+    })
+    .map((modello) => String(modello.id));
+}
+
+async function chiamaOpenRouterUnaVolta({
+  env,
+  configurazione,
+  modello,
+  testo
+}) {
+  return chiamaChatCompatibile({
+    url: "https://openrouter.ai/api/v1/chat/completions",
+    chiave: configurazione.chiaveOpenrouter,
+    modello,
+    configurazione,
+    testo,
+    headersExtra: {
+      "HTTP-Referer":
+        env.APP_URL ||
+        "https://spotted-bologna.centrogestionebologna.workers.dev",
+      "X-Title": "Spotted Bologna"
+    },
+    nome: "OpenRouter"
+  });
+}
+
+async function chiamaOpenRouter({
+  env,
+  accessToken,
+  configurazione,
+  testo
+}) {
+  if (!configurazione.chiaveOpenrouter) {
+    throw new Error(
+      "Manca la chiave API di OpenRouter: aggiungila dalla Dashboard Community."
+    );
+  }
+
+  const modelloOriginale =
+    configurazione.modelloOpenrouter ||
+    MODELLO_OPENROUTER_PREDEFINITO;
+
+  try {
+    return await chiamaOpenRouterUnaVolta({
+      env,
+      configurazione,
+      modello: modelloOriginale,
+      testo
+    });
+  } catch (errore) {
+    if (errore.riparabile !== true) throw errore;
+
+    let elenco = [];
+
+    try {
+      elenco = await elencoModelliOpenRouter(
+        configurazione.chiaveOpenrouter
+      );
+    } catch (erroreElenco) {
+      elenco = [];
+    }
+
+    const candidati = ordinaConPreferiti(
+      [...MODELLI_OPENROUTER_PREFERITI, ...elenco],
+      MODELLI_OPENROUTER_PREFERITI,
+      modelloOriginale
+    )
+      .filter(
+        (voce, indice, elencoTutto) =>
+          elencoTutto.indexOf(voce) === indice
+      )
+      .slice(0, 3);
+
+    for (const nome of candidati) {
+      try {
+        const verdetto =
+          await chiamaOpenRouterUnaVolta({
+            env,
+            configurazione,
+            modello: nome,
+            testo
+          });
+
+        await salvaModelloRiparato({
+          env,
+          accessToken,
+          configurazione,
+          campo: "modelloOpenrouter",
+          valore: nome
+        });
+
+        console.warn(
+          `Moderazione: OpenRouter riparato automaticamente con ${nome}.`
+        );
+
+        return verdetto;
+      } catch (erroreCandidato) {
+        if (
+          erroreCandidato.stato === 401 ||
+          erroreCandidato.stato === 403
+        ) {
+          break;
+        }
+      }
+    }
+
+    throw errore;
+  }
+}
+
+/* Hugging Face Inference: token gratuito, router compatibile OpenAI. */
+async function elencoModelliHuggingFace(chiave) {
+  const risposta = await fetch(
+    "https://router.huggingface.co/v1/models",
+    {
+      headers: {
+        Authorization: `Bearer ${chiave}`
+      },
+      signal: AbortSignal.timeout(
+        TIMEOUT_PROVIDER_MS
+      )
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `Hugging Face ha risposto ${risposta.status}.`
+    );
+  }
+
+  const elenco = Array.isArray(risultato?.data)
+    ? risultato.data
+    : Array.isArray(risultato)
+    ? risultato
+    : [];
+
+  return elenco
+    .map((modello) =>
+      String(
+        modello?.id ||
+          modello?.model ||
+          modello?.name ||
+          ""
+      )
+    )
+    .filter(
+      (id) =>
+        id &&
+        !/(embed|rerank|whisper|tts|image|audio|vision|clip|speech|guard)/i.test(
+          id
+        )
+    );
+}
+
+async function chiamaHuggingFaceUnaVolta({
+  configurazione,
+  modello,
+  testo
+}) {
+  return chiamaChatCompatibile({
+    url: "https://router.huggingface.co/v1/chat/completions",
+    chiave: configurazione.chiaveHuggingface,
+    modello,
+    configurazione,
+    testo,
+    nome: "Hugging Face"
+  });
+}
+
+async function chiamaHuggingFace({
+  env,
+  accessToken,
+  configurazione,
+  testo
+}) {
+  if (!configurazione.chiaveHuggingface) {
+    throw new Error(
+      "Manca la chiave API di Hugging Face: aggiungila dalla Dashboard Community."
+    );
+  }
+
+  const modelloOriginale =
+    configurazione.modelloHuggingface ||
+    MODELLO_HUGGINGFACE_PREDEFINITO;
+
+  try {
+    return await chiamaHuggingFaceUnaVolta({
+      configurazione,
+      modello: modelloOriginale,
+      testo
+    });
+  } catch (errore) {
+    if (errore.riparabile !== true) throw errore;
+
+    let elenco = [];
+
+    try {
+      elenco = await elencoModelliHuggingFace(
+        configurazione.chiaveHuggingface
+      );
+    } catch (erroreElenco) {
+      elenco = [];
+    }
+
+    const candidati = ordinaConPreferiti(
+      [
+        ...MODELLI_HUGGINGFACE_PREFERITI,
+        ...elenco
+      ],
+      MODELLI_HUGGINGFACE_PREFERITI,
+      modelloOriginale
+    )
+      .filter(
+        (voce, indice, elencoTutto) =>
+          elencoTutto.indexOf(voce) === indice
+      )
+      .slice(0, 3);
+
+    for (const nome of candidati) {
+      try {
+        const verdetto =
+          await chiamaHuggingFaceUnaVolta({
+            configurazione,
+            modello: nome,
+            testo
+          });
+
+        await salvaModelloRiparato({
+          env,
+          accessToken,
+          configurazione,
+          campo: "modelloHuggingface",
+          valore: nome
+        });
+
+        console.warn(
+          `Moderazione: Hugging Face riparato automaticamente con ${nome}.`
+        );
+
+        return verdetto;
+      } catch (erroreCandidato) {
+        if (
+          erroreCandidato.stato === 401 ||
+          erroreCandidato.stato === 403
+        ) {
+          break;
+        }
+      }
+    }
+
+    throw errore;
+  }
+}
+
+/* Workers AI e' pronto con il binding AI oppure con token + account. */
+function workersAiPronto(env, configurazione) {
+  return Boolean(
+    (env?.AI && typeof env.AI.run === "function") ||
+      (configurazione?.cfAccountId &&
+        configurazione?.cfApiToken)
   );
 }
 
 /*
- * Terzo fornitore: Workers AI. Gira nello stesso Worker, senza chiavi
- * e senza carta. Serve il collegamento "AI" del piano gratuito.
+ * Ultimo fornitore: Workers AI. Gira nello stesso Worker con il
+ * collegamento "AI" del piano gratuito. Se il collegamento manca ma
+ * l'admin ha inserito account e token Cloudflare, usa l'API REST.
  */
+async function chiamaWorkersAIUnaVolta({
+  env,
+  configurazione,
+  modello,
+  testo
+}) {
+  const messaggi = [
+    {
+      role: "system",
+      content: promptModerazione(
+        configurazione.istruzioni,
+        configurazione.paroleVietate
+      )
+    },
+    { role: "user", content: testo }
+  ];
+
+  if (env?.AI && typeof env.AI.run === "function") {
+    return conTimeout(
+      env.AI.run(modello, {
+        messages: messaggi,
+        max_tokens: 256,
+        temperature: 0
+      }),
+      "Workers AI",
+      7000
+    );
+  }
+
+  if (
+    !configurazione.cfAccountId ||
+    !configurazione.cfApiToken
+  ) {
+    throw new Error(
+      "Il collegamento Workers AI non e' attivo nel Worker."
+    );
+  }
+
+  const risposta = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/` +
+      `${encodeURIComponent(
+        configurazione.cfAccountId
+      )}/ai/run/${modello}`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${configurazione.cfApiToken}`,
+        "Content-Type": "application/json"
+      },
+      signal: AbortSignal.timeout(7000),
+      body: JSON.stringify({
+        messages: messaggi,
+        max_tokens: 256,
+        temperature: 0
+      })
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok || risultato?.success === false) {
+    const errore = new Error(
+      risultato?.errors?.[0]?.message ||
+        `Workers AI ha risposto ${risposta.status}.`
+    );
+
+    errore.stato = risposta.status;
+
+    throw errore;
+  }
+
+  return risultato?.result ?? risultato;
+}
+
 async function chiamaWorkersAI({
   env,
   configurazione,
   testo
 }) {
-  if (!env.AI || typeof env.AI.run !== "function") {
+  if (!workersAiPronto(env, configurazione)) {
     throw new Error(
-      "Il collegamento Workers AI non è attivo nel Worker."
+      "Il collegamento Workers AI non e' attivo nel Worker."
     );
   }
 
   let ultimoErrore = null;
+  const erroriModelli = [];
 
   for (const modello of MODELLI_WORKERS_AI) {
     try {
-      const risposta = await conTimeout(
-        env.AI.run(modello, {
-          messages: [
-            {
-              role: "system",
-              content: promptModerazione(
-                configurazione.istruzioni,
-                configurazione.paroleVietate
-              )
-            },
-            { role: "user", content: testo }
-          ],
-          max_tokens: 160,
-          temperature: 0
-        }),
-        "Workers AI"
-      );
+      const risposta = await chiamaWorkersAIUnaVolta({
+        env,
+        configurazione,
+        modello,
+        testo
+      });
 
-      const grezzo =
-        typeof risposta?.response === "string"
-          ? risposta.response
-          : risposta?.choices?.[0]?.message
-              ?.content ||
-            risposta?.result?.response ||
-            "";
+      const contenuto =
+        risposta?.choices?.[0]?.message?.content ||
+        risposta?.result?.choices?.[0]?.message?.content;
+
+      const grezzo = Array.isArray(contenuto)
+        ? contenuto
+            .map((parte) =>
+              typeof parte === "string"
+                ? parte
+                : parte?.text || ""
+            )
+            .join("")
+        : typeof risposta?.response === "string"
+        ? risposta.response
+        : String(
+            contenuto ||
+              risposta?.result?.response ||
+              ""
+          );
 
       if (!grezzo) {
         ultimoErrore = new Error(
           "Workers AI ha risposto senza testo."
+        );
+        erroriModelli.push(
+          `${modello}: risposta senza testo`
         );
         continue;
       }
@@ -5861,18 +6734,22 @@ async function chiamaWorkersAI({
       return leggiVerdetto(grezzo);
     } catch (errore) {
       ultimoErrore = errore;
+      erroriModelli.push(
+        `${modello}: ${errore.message}`
+      );
     }
   }
 
-  throw (
-    ultimoErrore ||
-    new Error("Workers AI non disponibile.")
+  throw new Error(
+    erroriModelli.join(" | ").slice(0, 280) ||
+      ultimoErrore?.message ||
+      "Workers AI non disponibile."
   );
 }
 
 /*
- * C'e' almeno un fornitore pronto? Basta una chiave fra Gemini e
- * Groq, oppure il collegamento Workers AI.
+ * C'e' almeno un fornitore pronto? Basta una chiave fra Gemini,
+ * Groq, OpenRouter e Hugging Face, oppure Workers AI.
  */
 function moderazioneDisponibile({
   env,
@@ -5881,40 +6758,89 @@ function moderazioneDisponibile({
   return Boolean(
     configurazione.chiave ||
       configurazione.chiaveGroq ||
-      (env?.AI && typeof env.AI.run === "function")
+      configurazione.chiaveOpenrouter ||
+      configurazione.chiaveHuggingface ||
+      workersAiPronto(env, configurazione)
   );
 }
 
 /*
  * Prova i fornitori in ordine. Restituisce il primo verdetto valido e
- * dice quale fornitore ha risposto.
+ * dice quale fornitore ha risposto. Ogni fornitore ripara da solo il
+ * proprio modello se non esiste piu'.
  */
 async function chiamaModerazione({
   env,
+  accessToken,
   configurazione,
   testo
 }) {
-  const tentativi = [
-    {
+  const tentativi = [];
+
+  if (configurazione.chiave) {
+    tentativi.push({
       nome: "Gemini",
       esegui: () =>
-        chiamaGemini({ configurazione, testo })
-    },
-    {
+        chiamaGemini({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    });
+  }
+
+  if (configurazione.chiaveGroq) {
+    tentativi.push({
       nome: "Groq",
       esegui: () =>
-        chiamaGroq({ configurazione, testo })
-    },
-    {
+        chiamaGroq({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    });
+  }
+
+  if (configurazione.chiaveOpenrouter) {
+    tentativi.push({
+      nome: "OpenRouter",
+      esegui: () =>
+        chiamaOpenRouter({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    });
+  }
+
+  if (configurazione.chiaveHuggingface) {
+    tentativi.push({
+      nome: "Hugging Face",
+      esegui: () =>
+        chiamaHuggingFace({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    });
+  }
+
+  if (workersAiPronto(env, configurazione)) {
+    tentativi.push({
       nome: "Workers AI",
       esegui: () =>
         chiamaWorkersAI({
           env,
+          accessToken,
           configurazione,
           testo
         })
-    }
-  ];
+    });
+  }
 
   let ultimoErrore = null;
 
@@ -6065,6 +6991,7 @@ async function moderaSpottedInCoda({
     try {
       const verdetto = await chiamaModerazione({
         env,
+        accessToken,
         configurazione,
         testo
       });
@@ -6292,13 +7219,20 @@ async function salvaEsitoVerifica({
   accessToken,
   esito
 }) {
+  const statoFornitori = JSON.stringify(
+    Array.isArray(esito.fornitori)
+      ? esito.fornitori
+      : []
+  ).slice(0, 4000);
+
   const endpoint =
     `https://firestore.googleapis.com/v1/projects/` +
     `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
     `documents/config/moderazione` +
     `?updateMask.fieldPaths=ultimaVerifica` +
     `&updateMask.fieldPaths=ultimaVerificaOk` +
-    `&updateMask.fieldPaths=ultimaVerificaMessaggio`;
+    `&updateMask.fieldPaths=ultimaVerificaMessaggio` +
+    `&updateMask.fieldPaths=statoFornitori`;
 
   await fetch(endpoint, {
     method: "PATCH",
@@ -6318,6 +7252,9 @@ async function salvaEsitoVerifica({
           stringValue: String(
             esito.messaggio || ""
           ).slice(0, 300)
+        },
+        statoFornitori: {
+          stringValue: statoFornitori
         }
       }
     })
@@ -6325,10 +7262,10 @@ async function salvaEsitoVerifica({
 }
 
 /*
- * Controlla due cose: che il modello scelto esista ancora e che Gemini
- * risponda davvero. Il testo di prova e' una pubblicita' evidente con
- * un contatto Instagram: se non viene riconosciuta, il modello
- * risponde ma non sta moderando come serve.
+ * Verifica tutti i fornitori configurati con un testo pubblicitario di
+ * prova. Se un modello non esiste piu', il fornitore lo ripara e lo
+ * salva da solo; qui si registra l'esito per ogni fornitore.
+ * Basta che un fornitore funzioni perche' la moderazione sia attiva.
  */
 async function eseguiVerificaModerazione({
   env,
@@ -6337,10 +7274,16 @@ async function eseguiVerificaModerazione({
 }) {
   const esito = {
     ok: false,
-    aggiornato: false,
+    aggiornato: true,
     modello: configurazione.modello,
+    modelloGroq: configurazione.modelloGroq,
+    modelloOpenrouter:
+      configurazione.modelloOpenrouter,
+    modelloHuggingface:
+      configurazione.modelloHuggingface,
     suggerimento: "",
     riconosceProva: false,
+    fornitori: [],
     messaggio: "",
     controllatoIl: new Date().toISOString()
   };
@@ -6356,129 +7299,177 @@ async function eseguiVerificaModerazione({
     return esito;
   }
 
-  if (!configurazione.chiave) {
+  if (!moderazioneDisponibile({ env, configurazione })) {
     esito.messaggio =
-      "Manca la chiave API di Gemini.";
+      "Manca una chiave API: aggiungine almeno una (Gemini, Groq, OpenRouter, Hugging Face o Workers AI).";
 
     return esito;
   }
 
-  let elenco = [];
+  const testo = TESTO_PROVA_MODERAZIONE;
 
-  try {
-    elenco = await elencoModelliGemini(
-      configurazione.chiave
-    );
-  } catch (erroreElenco) {
-    console.warn(
-      "Elenco modelli Gemini non disponibile:",
-      erroreElenco.message
-    );
+  const fornitori = [
+    {
+      nome: "Gemini",
+      campo: "modello",
+      pronto: () => Boolean(configurazione.chiave),
+      esegui: () =>
+        chiamaGemini({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    },
+    {
+      nome: "Groq",
+      campo: "modelloGroq",
+      pronto: () =>
+        Boolean(configurazione.chiaveGroq),
+      esegui: () =>
+        chiamaGroq({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    },
+    {
+      nome: "OpenRouter",
+      campo: "modelloOpenrouter",
+      pronto: () =>
+        Boolean(configurazione.chiaveOpenrouter),
+      esegui: () =>
+        chiamaOpenRouter({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    },
+    {
+      nome: "Hugging Face",
+      campo: "modelloHuggingface",
+      pronto: () =>
+        Boolean(configurazione.chiaveHuggingface),
+      esegui: () =>
+        chiamaHuggingFace({
+          env,
+          accessToken,
+          configurazione,
+          testo
+        })
+    },
+    {
+      nome: "Workers AI",
+      campo: null,
+      pronto: () =>
+        workersAiPronto(env, configurazione),
+      esegui: () =>
+        chiamaWorkersAI({
+          env,
+          configurazione,
+          testo
+        })
+    }
+  ];
+
+  for (const fornitore of fornitori) {
+    const voce = {
+      nome: fornitore.nome,
+      configurato: fornitore.pronto(),
+      ok: false,
+      riparato: false,
+      modello: fornitore.campo
+        ? configurazione[fornitore.campo]
+        : "automatico",
+      messaggio: ""
+    };
+
+    if (!voce.configurato) {
+      voce.messaggio = "Chiave non inserita.";
+      esito.fornitori.push(voce);
+      continue;
+    }
+
+    const modelloPrima = voce.modello;
+
+    try {
+      const verdetto = await fornitore.esegui();
+
+      if (fornitore.campo) {
+        voce.modello =
+          configurazione[fornitore.campo];
+        voce.riparato =
+          voce.modello !== modelloPrima;
+      }
+
+      voce.ok = verdetto.flagged === true;
+
+      if (voce.ok) {
+        voce.messaggio = voce.riparato
+          ? `Modello riparato in automatico: ora usa ${voce.modello}.`
+          : "Risponde correttamente.";
+      } else {
+        voce.messaggio =
+          "Risponde ma non riconosce il testo pubblicitario di prova.";
+      }
+    } catch (errore) {
+      voce.messaggio = String(
+        errore?.message || "Non risponde."
+      ).slice(0, 160);
+    }
+
+    esito.fornitori.push(voce);
   }
 
-  const configurato = versioneModello(
-    configurazione.modello
+  const configurati = esito.fornitori.filter(
+    (voce) => voce.configurato
+  );
+  const funzionanti = configurati.filter(
+    (voce) => voce.ok
+  );
+  const riparati = esito.fornitori.filter(
+    (voce) => voce.riparato
   );
 
-  let prova = null;
+  esito.ok = funzionanti.length > 0;
+  esito.riconosceProva = esito.ok;
+  esito.modello = configurazione.modello;
+  esito.modelloGroq = configurazione.modelloGroq;
+  esito.modelloOpenrouter =
+    configurazione.modelloOpenrouter;
+  esito.modelloHuggingface =
+    configurazione.modelloHuggingface;
+  esito.suggerimento =
+    riparati.length > 0 ? riparati[0].modello : "";
+  esito.aggiornato = riparati.length === 0;
 
-  try {
-    prova = await chiamaGemini({
-      configurazione,
-      testo: TESTO_PROVA_MODERAZIONE
-    });
-  } catch (erroreProva) {
-    console.warn(
-      "Prova Gemini con il modello attuale non riuscita:",
-      erroreProva.message
-    );
-  }
-
-  if (prova) {
-    esito.riconosceProva = prova.flagged === true;
-    esito.ok = esito.riconosceProva;
-
-    if (configurato && elenco.length > 0) {
-      const migliore = modelloPiuRecente(
-        elenco,
-        configurato.famiglia
-      );
-
-      esito.aggiornato = Boolean(
-        migliore &&
-          migliore.numero <= configurato.numero
-      );
-
-      if (
-        migliore &&
-        migliore.numero > configurato.numero
-      ) {
-        esito.suggerimento = migliore.nome;
-      }
-    } else {
-      esito.aggiornato = true;
-    }
-
-    if (!esito.riconosceProva) {
-      esito.messaggio =
-        "Gemini risponde ma non riconosce il testo pubblicitario di prova.";
-    } else if (!esito.aggiornato) {
-      esito.messaggio =
-        `Funziona con ${configurazione.modello}, ma c'è un modello più recente: ${esito.suggerimento}.`;
-    } else {
-      esito.messaggio =
-        `Funziona con ${configurazione.modello}.`;
-    }
+  if (funzionanti.length === 0) {
+    esito.messaggio =
+      "Nessun fornitore ha superato la prova. Controlla le chiavi o i limiti gratuiti.";
   } else {
-    /*
-     * Il modello scelto non risponde: spesso è un modello vecchio,
-     * chiuso ai nuovi utenti. Provo i più recenti e propongo il primo
-     * che risponde davvero.
-     */
-    const candidati = elenco
-      .filter(
-        (nome) => nome !== configurazione.modello
-      )
-      .map((nome) => ({
-        nome,
-        versione: versioneModello(nome)
-      }))
-      .filter((voce) => voce.versione)
-      .sort(
-        (primo, secondo) =>
-          secondo.versione.numero -
-          primo.versione.numero
-      )
-      .slice(0, 4);
+    esito.messaggio = `Funziona con: ${funzionanti
+      .map((voce) => voce.nome)
+      .join(", ")}.`;
 
-    for (const candidato of candidati) {
-      try {
-        await chiamaGemini({
-          configurazione: {
-            ...configurazione,
-            modello: candidato.nome
-          },
-          testo: TESTO_PROVA_MODERAZIONE
-        });
-
-        esito.suggerimento = candidato.nome;
-        esito.aggiornato = false;
-        esito.messaggio =
-          `Il modello ${configurazione.modello} non risponde più. Funziona con ${candidato.nome}: premi "Usa ${candidato.nome}".`;
-        break;
-      } catch (erroreCandidato) {
-        console.warn(
-          "Prova del modello",
-          candidato.nome,
-          "non riuscita:",
-          erroreCandidato.message
-        );
-      }
+    if (riparati.length > 0) {
+      esito.messaggio += ` Riparazione automatica: ${riparati
+        .map(
+          (voce) =>
+            `${voce.nome} → ${voce.modello}`
+        )
+        .join(", ")}.`;
     }
 
-    if (!esito.suggerimento) {
-      esito.messaggio =
-        `Il modello ${configurazione.modello} non risponde e non ho trovato un'alternativa. Controlla la chiave API.`;
+    const nonFunzionanti = configurati.filter(
+      (voce) => !voce.ok
+    );
+
+    if (nonFunzionanti.length > 0) {
+      esito.messaggio += ` Da controllare: ${nonFunzionanti
+        .map((voce) => voce.nome)
+        .join(", ")}.`;
     }
   }
 
@@ -6486,6 +7477,11 @@ async function eseguiVerificaModerazione({
     env,
     accessToken,
     esito
+  }).catch((errore) => {
+    console.warn(
+      "Esito verifica moderazione non salvato:",
+      errore.message
+    );
   });
 
   return esito;
@@ -6512,7 +7508,7 @@ async function verificaModerazionePeriodica(env) {
 
   if (
     configurazione.attivo !== true ||
-    !configurazione.chiave
+    !moderazioneDisponibile({ env, configurazione })
   ) {
     return null;
   }
@@ -8374,8 +9370,9 @@ export default {
     }
 
     /*
-     * Configurazione della moderazione (solo admin): modello, stato e
-     * istruzioni. La chiave si puo' scrivere ma non si rilegge.
+     * Configurazione della moderazione (solo admin): stato, modelli,
+     * chiavi e istruzioni. Le chiavi si scrivono qui ma non si
+     * rileggono mai: il browser riceve solo le ultime 4 cifre.
      */
     if (
       urlRichiesta.pathname === "/moderation/config" &&
@@ -8412,35 +9409,63 @@ export default {
             .json()
             .catch(() => ({}));
 
-          const chiave =
-            typeof corpo.apiKey === "string"
-              ? corpo.apiKey.trim().slice(0, 200)
+          const testo = (valore) =>
+            typeof valore === "string"
+              ? valore.trim()
               : "";
 
-          const modello =
-            typeof corpo.modello === "string"
-              ? corpo.modello.trim().slice(0, 60)
-              : "";
+          const chiave = testo(corpo.apiKey).slice(
+            0,
+            300
+          );
+          const chiaveGroq = testo(
+            corpo.groqKey
+          ).slice(0, 300);
+          const chiaveOpenrouter = testo(
+            corpo.openrouterKey
+          ).slice(0, 300);
+          const chiaveHuggingface = testo(
+            corpo.huggingfaceKey
+          ).slice(0, 300);
+          const cfAccountId = testo(
+            corpo.cfAccountId
+          ).slice(0, 100);
+          const cfApiToken = testo(
+            corpo.cfApiToken
+          ).slice(0, 300);
 
-          if (
-            modello &&
-            !/^[a-z0-9._-]+$/i.test(modello)
-          ) {
-            return rispostaJson(
-              {
-                success: false,
-                error: "Nome del modello non valido."
-              },
-              400,
-              origin,
-              env
-            );
+          const modelli = {
+            modello: testo(corpo.modello).slice(
+              0,
+              80
+            ),
+            modelloGroq: testo(
+              corpo.modelloGroq
+            ).slice(0, 100),
+            modelloOpenrouter: testo(
+              corpo.modelloOpenrouter
+            ).slice(0, 140),
+            modelloHuggingface: testo(
+              corpo.modelloHuggingface
+            ).slice(0, 140)
+          };
+
+          for (const valore of Object.values(modelli)) {
+            if (
+              valore &&
+              !/^[a-z0-9._:/@-]+$/i.test(valore)
+            ) {
+              return rispostaJson(
+                {
+                  success: false,
+                  error: "Nome del modello non valido."
+                },
+                400,
+                origin,
+                env
+              );
+            }
           }
-
-          const chiaveGroq =
-            typeof corpo.groqKey === "string"
-              ? corpo.groqKey.trim().slice(0, 200)
-              : "";
 
           const attuale =
             await leggiConfigurazioneModerazione({
@@ -8453,10 +9478,34 @@ export default {
             accessToken,
             attivo: corpo.attivo === true,
             modello:
-              modello || MODELLO_GEMINI_PREDEFINITO,
+              modelli.modello ||
+              attuale.modello ||
+              MODELLO_GEMINI_PREDEFINITO,
+            modelloGroq:
+              modelli.modelloGroq ||
+              attuale.modelloGroq ||
+              MODELLO_GROQ_PREDEFINITO,
+            modelloOpenrouter:
+              modelli.modelloOpenrouter ||
+              attuale.modelloOpenrouter ||
+              MODELLO_OPENROUTER_PREDEFINITO,
+            modelloHuggingface:
+              modelli.modelloHuggingface ||
+              attuale.modelloHuggingface ||
+              MODELLO_HUGGINGFACE_PREDEFINITO,
             chiave: chiave || attuale.chiave,
             chiaveGroq:
               chiaveGroq || attuale.chiaveGroq,
+            chiaveOpenrouter:
+              chiaveOpenrouter ||
+              attuale.chiaveOpenrouter,
+            chiaveHuggingface:
+              chiaveHuggingface ||
+              attuale.chiaveHuggingface,
+            cfAccountId:
+              cfAccountId || attuale.cfAccountId,
+            cfApiToken:
+              cfApiToken || attuale.cfApiToken,
             istruzioni: istruzioniModerazione(
               corpo.istruzioni
             )
@@ -8469,30 +9518,66 @@ export default {
             accessToken
           });
 
+        const coda = (valore) =>
+          valore && valore.length > 4
+            ? `…${valore.slice(-4)}`
+            : "";
+
         return rispostaJson(
           {
             success: true,
             attiva: configurazione.attivo,
             modello: configurazione.modello,
+            modelloGroq: configurazione.modelloGroq,
+            modelloOpenrouter:
+              configurazione.modelloOpenrouter,
+            modelloHuggingface:
+              configurazione.modelloHuggingface,
             istruzioni: configurazione.istruzioni,
             chiaveConfigurata:
               Boolean(configurazione.chiave),
-            chiaveSuggerimento:
-              configurazione.chiave.length > 4
-                ? `…${configurazione.chiave.slice(-4)}`
-                : "",
+            chiaveSuggerimento: coda(
+              configurazione.chiave
+            ),
             chiaveGroqConfigurata: Boolean(
               configurazione.chiaveGroq
             ),
-            chiaveGroqSuggerimento:
-              configurazione.chiaveGroq.length > 4
-                ? `…${configurazione.chiaveGroq.slice(
-                    -4
-                  )}`
-                : "",
-            workersAiCollegato: Boolean(
+            chiaveGroqSuggerimento: coda(
+              configurazione.chiaveGroq
+            ),
+            chiaveOpenrouterConfigurata: Boolean(
+              configurazione.chiaveOpenrouter
+            ),
+            chiaveOpenrouterSuggerimento: coda(
+              configurazione.chiaveOpenrouter
+            ),
+            chiaveHuggingfaceConfigurata: Boolean(
+              configurazione.chiaveHuggingface
+            ),
+            chiaveHuggingfaceSuggerimento: coda(
+              configurazione.chiaveHuggingface
+            ),
+            cfAccountIdConfigurato: Boolean(
+              configurazione.cfAccountId
+            ),
+            cfAccountIdSuggerimento: coda(
+              configurazione.cfAccountId
+            ),
+            cfApiTokenConfigurato: Boolean(
+              configurazione.cfApiToken
+            ),
+            cfApiTokenSuggerimento: coda(
+              configurazione.cfApiToken
+            ),
+            workersAiCollegato: workersAiPronto(
+              env,
+              configurazione
+            ),
+            workersAiBinding: Boolean(
               env.AI && typeof env.AI.run === "function"
             ),
+            statoFornitori:
+              configurazione.statoFornitori,
             ultimaVerifica:
               configurazione.ultimaVerifica,
             ultimaVerificaOk:
@@ -8575,8 +9660,14 @@ export default {
             ok: esito.ok,
             aggiornato: esito.aggiornato,
             modello: esito.modello,
+            modelloGroq: esito.modelloGroq,
+            modelloOpenrouter:
+              esito.modelloOpenrouter,
+            modelloHuggingface:
+              esito.modelloHuggingface,
             suggerimento: esito.suggerimento,
             riconosceProva: esito.riconosceProva,
+            fornitori: esito.fornitori || [],
             messaggio: esito.messaggio,
             controllatoIl: esito.controllatoIl
           },

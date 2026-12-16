@@ -165,11 +165,23 @@ export const verificaModerazione = async () => {
 export const salvaConfigurazioneModerazione = async ({
   attivo,
   modello,
+  modelloGroq,
+  modelloOpenrouter,
+  modelloHuggingface,
   apiKey,
   groqKey,
+  openrouterKey,
+  huggingfaceKey,
+  cfAccountId,
+  cfApiToken,
   istruzioni
 }) => {
   const idToken = await leggiTokenUtente();
+
+  const testo = (valore) =>
+    typeof valore === "string"
+      ? valore.trim()
+      : "";
 
   const risposta = await fetch(
     `${WORKER_URL}/moderation/config`,
@@ -181,15 +193,25 @@ export const salvaConfigurazioneModerazione = async ({
       },
       body: JSON.stringify({
         attivo: attivo === true,
-        modello: String(modello || "").slice(0, 60),
-        apiKey:
-          typeof apiKey === "string"
-            ? apiKey.trim().slice(0, 200)
-            : "",
-        groqKey:
-          typeof groqKey === "string"
-            ? groqKey.trim().slice(0, 200)
-            : "",
+        modello: testo(modello).slice(0, 80),
+        modelloGroq: testo(modelloGroq).slice(0, 100),
+        modelloOpenrouter: testo(
+          modelloOpenrouter
+        ).slice(0, 140),
+        modelloHuggingface: testo(
+          modelloHuggingface
+        ).slice(0, 140),
+        apiKey: testo(apiKey).slice(0, 300),
+        groqKey: testo(groqKey).slice(0, 300),
+        openrouterKey: testo(openrouterKey).slice(
+          0,
+          300
+        ),
+        huggingfaceKey: testo(
+          huggingfaceKey
+        ).slice(0, 300),
+        cfAccountId: testo(cfAccountId).slice(0, 100),
+        cfApiToken: testo(cfApiToken).slice(0, 300),
         istruzioni: Array.isArray(istruzioni)
           ? istruzioni.slice(0, 30)
           : []
