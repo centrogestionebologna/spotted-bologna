@@ -376,7 +376,7 @@ function CampoIndirizzo({
   );
 }
 
-function CentroEventi({ onClose }) {
+function CentroEventi() {
   const [eventi, setEventi] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
@@ -1072,29 +1072,11 @@ function CentroEventi({ onClose }) {
       aria-label="Centro eventi"
     >
       <div className="eventi-testa">
-        <button
-          type="button"
-          className="eventi-indietro"
-          aria-label="Torna alle chat"
-          onClick={onClose}
-        >
-          ←
-        </button>
-
         <div className="eventi-testa-testi">
           <span className="eventi-eyebrow">Solo admin</span>
           <h1>Centro eventi</h1>
           <p>Swipe a destra per tornare alle chat</p>
         </div>
-
-        <button
-          type="button"
-          className="eventi-chiudi"
-          aria-label="Chiudi il centro eventi"
-          onClick={onClose}
-        >
-          ×
-        </button>
       </div>
 
       {errore && (

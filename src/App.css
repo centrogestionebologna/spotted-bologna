@@ -9177,23 +9177,6 @@ details summary {
   font-size: 12px;
 }
 
-.direct-indietro,
-.direct-chiudi {
-  flex: 0 0 auto;
-
-  width: 38px;
-  height: 38px;
-
-  border: 1px solid #2a2a30;
-  border-radius: 50%;
-  background: #17171b;
-  color: #f2f2f2;
-  font-size: 18px;
-  line-height: 1;
-
-  cursor: pointer;
-}
-
 .direct-pagina .section-card,
 .direct-pagina .admin-dashboard,
 .direct-pagina .river-card {
@@ -11218,23 +11201,6 @@ details summary {
 
   color: #9a9aa2;
   font-size: 12px;
-}
-
-.eventi-indietro,
-.eventi-chiudi {
-  flex: 0 0 auto;
-
-  width: 38px;
-  height: 38px;
-
-  border: 1px solid #2a2a30;
-  border-radius: 50%;
-  background: #17171b;
-  color: #f2f2f2;
-  font-size: 18px;
-  line-height: 1;
-
-  cursor: pointer;
 }
 
 .eventi-sezione {

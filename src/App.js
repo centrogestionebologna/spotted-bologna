@@ -8265,15 +8265,6 @@ setRicercaSpotted(e.target.value)
 
     <div className="direct-testa">
 
-      <button
-        type="button"
-        className="direct-indietro"
-        aria-label="Torna al feed"
-        onClick={() => setSchermataDirect(false)}
-      >
-        ←
-      </button>
-
       <div className="direct-testa-testi">
         <h1>Direct</h1>
         <p>
@@ -8282,15 +8273,6 @@ setRicercaSpotted(e.target.value)
             " · swipe a sinistra per il centro eventi"}
         </p>
       </div>
-
-      <button
-        type="button"
-        className="direct-chiudi"
-        aria-label="Chiudi il Direct"
-        onClick={() => setSchermataDirect(false)}
-      >
-        ×
-      </button>
 
     </div>
 
@@ -8588,9 +8570,7 @@ setRicercaSpotted(e.target.value)
 
 {/* Centro eventi: solo admin, sopra il Direct. */}
 {isAdmin && schermataDirect && paginaEventiAperta && (
-  <CentroEventi
-    onClose={() => setPaginaEventiAperta(false)}
-  />
+  <CentroEventi />
 )}
 
 {/* Controllo dello spotted in corso: evita invii ripetuti. */}
