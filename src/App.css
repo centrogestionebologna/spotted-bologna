@@ -11654,6 +11654,82 @@ details summary {
   line-height: 1.45;
 }
 
+.eventi-mittenti {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+
+  margin: 6px 0 8px;
+}
+
+.eventi-mittente {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+
+  padding: 4px 4px 4px 10px;
+
+  border: 1px solid #2b2b33;
+  border-radius: 999px;
+  background: #1c1c22;
+
+  color: #e7e7ee;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.eventi-mittente button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+
+  border: none;
+  border-radius: 50%;
+  background: #2a2a32;
+
+  color: #e7e7ee;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.eventi-mittente button:hover {
+  background: #3a3a44;
+}
+
+.eventi-mittente-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  margin: 6px 0 8px;
+}
+
+.eventi-mittente-form input {
+  flex: 1 1 180px;
+  min-width: 0;
+
+  padding: 8px 10px;
+
+  border: 1px solid #2d2d36;
+  border-radius: 10px;
+  background: #17171c;
+
+  color: #f2f2f2;
+  font: inherit;
+  font-size: 13px;
+}
+
+.eventi-mittente-form input:focus {
+  outline: none;
+  border-color: #f4c542;
+}
+
+.eventi-gmail-opzioni {
+  max-width: 260px;
+  margin: 4px 0 2px;
+}
+
 .evento-card-testa {
   display: flex;
   align-items: center;

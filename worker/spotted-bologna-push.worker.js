@@ -9352,15 +9352,27 @@ function corpoTestoMessaggio(payload) {
   return risultato.slice(0, GMAIL_CARATTERI_MASSIMI);
 }
 
-function ripulisciMittenti(valore) {
-  return String(valore || "")
-    .split(/[,;\s]+/)
-    .map((voce) => voce.trim())
-    .filter((voce) =>
-      /^[A-Za-z0-9._%+\-@]+$/.test(voce)
+function elencoMittenti(valore) {
+  const testo = Array.isArray(valore)
+    ? valore.join(",")
+    : String(valore || "");
+
+  return [
+    ...new Set(
+      testo
+        .split(/[,;\s]+/)
+        .map((voce) => voce.trim().toLowerCase())
+        .filter(
+          (voce) =>
+            voce &&
+            /^[a-z0-9._%+\-@]+$/.test(voce)
+        )
     )
-    .slice(0, 20)
-    .join(",");
+  ].slice(0, 30);
+}
+
+function ripulisciMittenti(valore) {
+  return elencoMittenti(valore).join(",");
 }
 
 async function leggiConfigGmailEventi({
@@ -10111,7 +10123,7 @@ async function importaEventiGmail({
   }
 
   const giorni = Math.min(
-    30,
+    90,
     Math.max(
       1,
       Math.trunc(
@@ -10152,7 +10164,7 @@ async function importaEventiGmail({
     accessToken
   });
 
-  if (typeof opzioni.mittenti === "string") {
+  if (opzioni.mittenti !== undefined) {
     configGmail.mittenti = ripulisciMittenti(
       opzioni.mittenti
     );
@@ -10990,6 +11002,111 @@ export default {
     }
 
     /*
+     * Mittenti Gmail da leggere (solo admin): elenco salvato e
+     * modifica. Senza mittenti il Worker legge solo le newsletter.
+     */
+    if (
+      (request.method === "GET" &&
+        urlRichiesta.pathname === "/eventi/gmail") ||
+      (request.method === "POST" &&
+        urlRichiesta.pathname ===
+          "/eventi/gmail/config")
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const configGmail =
+          await leggiConfigGmailEventi({
+            env,
+            accessToken
+          });
+
+        if (request.method === "GET") {
+          return rispostaJson(
+            {
+              success: true,
+              mittenti: elencoMittenti(
+                configGmail.mittenti
+              ),
+              ultimoControllo:
+                configGmail.ultimoControllo,
+              ultimoEsito: configGmail.ultimoEsito,
+              gmailCollegato: gmailConfigurato(env)
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        configGmail.mittenti = ripulisciMittenti(
+          corpo.mittenti
+        );
+
+        await salvaConfigGmailEventi({
+          env,
+          accessToken,
+          configurazione: configGmail
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            mittenti: elencoMittenti(
+              configGmail.mittenti
+            )
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/gmail/config:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Salvataggio dei mittenti non riuscito."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Import eventi dalle newsletter Gmail (solo admin). Crea gli
      * eventi in "eventi" con stato "inAttesa" per la revisione.
      */
@@ -11032,7 +11149,7 @@ export default {
           opzioni: {
             giorni: corpo.giorni,
             massimoMessaggi: corpo.massimoMessaggi,
-            ...(typeof corpo.mittenti === "string"
+            ...(corpo.mittenti !== undefined
               ? { mittenti: corpo.mittenti }
               : {})
           }

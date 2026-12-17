@@ -39,6 +39,46 @@ import {
 const WORKER_URL =
   "https://spotted-bologna-push.centrogestionebologna.workers.dev";
 
+async function chiamaWorkerEventi(percorso, opzioni = {}) {
+  const token = await auth.currentUser?.getIdToken();
+
+  if (!token) {
+    throw new Error("Sessione scaduta: rifai l'accesso.");
+  }
+
+  const risposta = await fetch(`${WORKER_URL}${percorso}`, {
+    ...opzioni,
+    headers: {
+      "Content-Type": "application/json",
+      ...(opzioni.headers || {}),
+      Authorization: `Bearer ${token}`
+    }
+  });
+
+  const dati = await risposta.json().catch(() => null);
+
+  if (!risposta.ok || dati?.success === false) {
+    throw new Error(
+      dati?.error || `Errore (${risposta.status}).`
+    );
+  }
+
+  return dati || {};
+}
+
+const formattaControlloGmail = (iso) => {
+  const data = new Date(iso);
+
+  if (Number.isNaN(data.getTime())) return "";
+
+  return data.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+};
+
 const eventoVuoto = (categoria) => ({
   titolo: "",
   categoria: categoria || "",
@@ -59,6 +99,16 @@ function CentroEventi({ onClose }) {
   const [importando, setImportando] = useState(false);
   const [esitoImport, setEsitoImport] = useState("");
   const [erroreImport, setErroreImport] = useState("");
+
+  const [mittenti, setMittenti] = useState([]);
+  const [nuovoMittente, setNuovoMittente] = useState("");
+  const [salvandoMittente, setSalvandoMittente] =
+    useState(false);
+  const [giorniGmail, setGiorniGmail] = useState(7);
+  const [ultimoControlloGmail, setUltimoControlloGmail] =
+    useState("");
+  const [ultimoEsitoGmail, setUltimoEsitoGmail] =
+    useState("");
 
   const [categoriaAttiva, setCategoriaAttiva] =
     useState("tutte");
@@ -132,6 +182,29 @@ function CentroEventi({ onClose }) {
   useEffect(() => {
     caricaDati();
   }, [caricaDati]);
+
+  const caricaConfigGmail = useCallback(async () => {
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail"
+      );
+
+      setMittenti(
+        Array.isArray(dati.mittenti) ? dati.mittenti : []
+      );
+      setUltimoControlloGmail(dati.ultimoControllo || "");
+      setUltimoEsitoGmail(dati.ultimoEsito || "");
+    } catch (erroreConfig) {
+      console.warn(
+        "Configurazione Gmail non letta:",
+        erroreConfig.message
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    caricaConfigGmail();
+  }, [caricaConfigGmail]);
 
   const categorie = useMemo(() => {
     const elenco = CATEGORIE_PREDEFINITE.map((categoria) => ({
@@ -436,51 +509,104 @@ function CentroEventi({ onClose }) {
     }
   };
 
+  const salvaMittenti = async (nuovaLista) => {
+    setErroreImport("");
+    setSalvandoMittente(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail/config",
+        {
+          method: "POST",
+          body: JSON.stringify({ mittenti: nuovaLista })
+        }
+      );
+
+      setMittenti(
+        Array.isArray(dati.mittenti)
+          ? dati.mittenti
+          : nuovaLista
+      );
+      return true;
+    } catch (erroreMittenti) {
+      console.error(
+        "Errore nel salvataggio dei mittenti:",
+        erroreMittenti
+      );
+      setErroreImport(
+        erroreMittenti.message ||
+          "Non è stato possibile salvare i mittenti."
+      );
+      return false;
+    } finally {
+      setSalvandoMittente(false);
+    }
+  };
+
+  const aggiungiMittente = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    setErroreImport("");
+
+    const valore = nuovoMittente.trim().toLowerCase();
+
+    if (!valore) return;
+
+    if (!/^[a-z0-9._%+\-@]+$/.test(valore)) {
+      setErroreImport(
+        "Scrivi un'email o un dominio valido (es. eventbrite.it)."
+      );
+      return;
+    }
+
+    if (mittenti.includes(valore)) {
+      setNuovoMittente("");
+      return;
+    }
+
+    const salvato = await salvaMittenti([
+      ...mittenti,
+      valore
+    ]);
+
+    if (salvato) setNuovoMittente("");
+  };
+
+  const rimuoviMittente = async (indirizzo) => {
+    await salvaMittenti(
+      mittenti.filter((voce) => voce !== indirizzo)
+    );
+  };
+
   const importaGmail = async () => {
     setImportando(true);
     setErroreImport("");
     setEsitoImport("");
 
     try {
-      const token =
-        await auth.currentUser?.getIdToken();
-
-      if (!token) {
-        setErroreImport(
-          "Sessione scaduta: rifai l'accesso."
-        );
-        return;
-      }
-
-      const risposta = await fetch(
-        `${WORKER_URL}/eventi/gmail`,
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail",
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`
-          },
           body: JSON.stringify({
-            giorni: 7,
-            massimoMessaggi: 10
+            giorni: giorniGmail,
+            massimoMessaggi: 10,
+            mittenti
           })
         }
       );
 
-      const dati = await risposta
-        .json()
-        .catch(() => null);
-
-      if (!risposta.ok || dati?.success === false) {
-        throw new Error(
-          dati?.error ||
-            `Errore (${risposta.status}).`
-        );
-      }
-
       setEsitoImport(
         dati?.messaggio || "Controllo completato."
       );
+
+      if (dati?.ultimoControllo) {
+        setUltimoControlloGmail(dati.ultimoControllo);
+      }
+
+      if (dati?.messaggio) {
+        setUltimoEsitoGmail(dati.messaggio);
+      }
+
       await caricaDati();
     } catch (erroreImportazione) {
       console.error(
@@ -757,9 +883,9 @@ function CentroEventi({ onClose }) {
 
           <button
             type="button"
-            className="eventi-btn"
+            className="eventi-btn eventi-btn-principale"
             onClick={importaGmail}
-            disabled={importando}
+            disabled={importando || salvandoMittente}
           >
             {importando
               ? "Controllo newsletter..."
@@ -768,10 +894,85 @@ function CentroEventi({ onClose }) {
         </div>
 
         <p className="eventi-aiuto">
-          Legge le newsletter degli ultimi 7 giorni e crea
-          eventi «Da controllare». Restano in attesa finché
-          non li approvi.
+          Scrivi le email o i domini dei mittenti da leggere
+          (es. eventbrite.it, info@comune.bologna.it). Senza
+          mittenti leggo solo le newsletter con il link
+          «disiscriviti».
         </p>
+
+        {mittenti.length > 0 && (
+          <div className="eventi-mittenti">
+            {mittenti.map((indirizzo) => (
+              <span
+                key={indirizzo}
+                className="eventi-mittente"
+              >
+                {indirizzo}
+                <button
+                  type="button"
+                  aria-label={`Rimuovi ${indirizzo}`}
+                  onClick={() =>
+                    rimuoviMittente(indirizzo)
+                  }
+                  disabled={salvandoMittente}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <form
+          className="eventi-mittente-form"
+          onSubmit={aggiungiMittente}
+        >
+          <input
+            type="text"
+            value={nuovoMittente}
+            onChange={(evento) =>
+              setNuovoMittente(evento.target.value)
+            }
+            placeholder="Email o dominio del mittente"
+            aria-label="Email o dominio del mittente da leggere"
+            maxLength={80}
+          />
+          <button
+            type="submit"
+            className="eventi-btn"
+            disabled={salvandoMittente || importando}
+          >
+            + Aggiungi mittente
+          </button>
+        </form>
+
+        <div className="eventi-gmail-opzioni">
+          <label className="eventi-campo">
+            Cerca nelle email degli ultimi
+            <select
+              value={giorniGmail}
+              onChange={(evento) =>
+                setGiorniGmail(
+                  Number(evento.target.value) || 7
+                )
+              }
+            >
+              <option value={7}>7 giorni</option>
+              <option value={30}>30 giorni</option>
+              <option value={90}>90 giorni</option>
+            </select>
+          </label>
+        </div>
+
+        {ultimoControlloGmail && (
+          <p className="eventi-aiuto">
+            Ultimo controllo:{" "}
+            {formattaControlloGmail(ultimoControlloGmail)}
+            {ultimoEsitoGmail
+              ? ` · ${ultimoEsitoGmail}`
+              : ""}
+          </p>
+        )}
 
         {esitoImport && (
           <p
