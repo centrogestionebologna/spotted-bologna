@@ -10465,6 +10465,295 @@ async function scaricaHtmlEventi(url, userAgent) {
   };
 }
 
+function analizzaLinkGoogleDrive(url) {
+  const host = url.hostname.toLowerCase();
+
+  if (
+    host !== "drive.google.com" &&
+    host !== "docs.google.com" &&
+    host !== "drive.usercontent.google.com"
+  ) {
+    return null;
+  }
+
+  const percorso = url.pathname || "";
+  const cartella = /\/folders\/([A-Za-z0-9_-]+)/.exec(percorso);
+
+  if (cartella) {
+    return { tipo: "cartella", id: cartella[1] };
+  }
+
+  const nelPercorso = /\/d\/([A-Za-z0-9_-]+)/.exec(percorso);
+
+  if (nelPercorso) {
+    let tipo = "file";
+
+    if (host === "docs.google.com") {
+      if (percorso.startsWith("/document/")) {
+        tipo = "documento";
+      } else if (percorso.startsWith("/spreadsheets/")) {
+        tipo = "foglio";
+      } else if (percorso.startsWith("/presentation/")) {
+        tipo = "presentazione";
+      }
+    }
+
+    return { tipo, id: nelPercorso[1] };
+  }
+
+  const perId = /[?&]id=([A-Za-z0-9_-]+)/.exec(url.search || "");
+
+  if (perId) {
+    return { tipo: "file", id: perId[1] };
+  }
+
+  return null;
+}
+
+function estraiVociCartellaDrive(html) {
+  const pezzi = String(html || "").split(
+    /<div class="flip-entry"/
+  );
+  const voci = [];
+
+  for (let i = 1; i < pezzi.length; i += 1) {
+    const blocco = pezzi[i];
+    const idTrovato = /id="entry-([^"]+)"/.exec(blocco);
+    const linkTrovato = /<a[^>]+href="([^"]+)"/.exec(blocco);
+    const titoloTrovato =
+      /class="flip-entry-title"[^>]*>([\s\S]*?)<\/div>/.exec(
+        blocco
+      );
+
+    if (!linkTrovato) continue;
+
+    const href = decodificaEntitaHtml(linkTrovato[1]);
+    const titolo = titoloTrovato
+      ? decodificaEntitaHtml(titoloTrovato[1])
+          .replace(/<[^>]+>/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+      : "";
+
+    voci.push({
+      id: idTrovato ? idTrovato[1] : "",
+      href,
+      titolo,
+      cartella: /\/folders\//.test(href)
+    });
+  }
+
+  return voci;
+}
+
+async function scaricaTestoGoogleDrive(url, info) {
+  const candidati = [];
+
+  if (info.tipo === "documento") {
+    candidati.push(
+      `https://docs.google.com/document/d/${info.id}/export?format=txt`
+    );
+  } else if (info.tipo === "foglio") {
+    candidati.push(
+      `https://docs.google.com/spreadsheets/d/${info.id}/export?format=csv`
+    );
+  } else if (info.tipo === "presentazione") {
+    candidati.push(
+      `https://docs.google.com/presentation/d/${info.id}/export?format=txt`
+    );
+  } else {
+    candidati.push(
+      `https://drive.usercontent.google.com/download?id=${encodeURIComponent(
+        info.id
+      )}&export=download`
+    );
+    candidati.push(
+      `https://drive.google.com/uc?export=download&id=${encodeURIComponent(
+        info.id
+      )}`
+    );
+  }
+
+  let ultimoErrore = "";
+  let nonPubblico = false;
+
+  for (const candidato of candidati) {
+    let risposta;
+
+    try {
+      risposta = await fetch(candidato, {
+        headers: {
+          "User-Agent": UA_BROWSER_EVENTI,
+          "Accept-Language": "it-IT,it;q=0.9"
+        },
+        redirect: "follow",
+        signal: AbortSignal.timeout(20000)
+      });
+    } catch (errore) {
+      ultimoErrore = "Google Drive non ha risposto.";
+      continue;
+    }
+
+    const urlFinale = risposta.url || candidato;
+    const tipoContenuto = String(
+      risposta.headers.get("content-type") || ""
+    ).toLowerCase();
+
+    if (!risposta.ok) {
+      if (
+        risposta.status === 401 ||
+        risposta.status === 403 ||
+        risposta.status === 404
+      ) {
+        nonPubblico = true;
+      }
+      ultimoErrore = `Google Drive ha risposto ${risposta.status}.`;
+      continue;
+    }
+
+    if (
+      /accounts\.google\.com/i.test(urlFinale) ||
+      tipoContenuto.includes("text/html")
+    ) {
+      const html = await risposta.text();
+
+      if (
+        /accounts\.google\.com\/ServiceLogin|Richiedi accesso|Request access|You need access|Accedi per continuare/i.test(
+          html
+        )
+      ) {
+        nonPubblico = true;
+      }
+
+      ultimoErrore =
+        "Google Drive non mostra il contenuto del file: forse è privato o è in un formato non supportato.";
+      continue;
+    }
+
+    if (
+      tipoContenuto.startsWith("text/") ||
+      tipoContenuto.includes("json") ||
+      tipoContenuto.includes("csv") ||
+      tipoContenuto.includes("xml")
+    ) {
+      const testo = (await risposta.text())
+        .replace(/^\uFEFF/, "")
+        .trim();
+
+      if (testo) return { testo, tipoContenuto };
+    } else {
+      ultimoErrore =
+        "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni o file di testo.";
+    }
+  }
+
+  if (nonPubblico) {
+    throw erroreImportBrowser(
+      "Il file Google Drive non è pubblico. Aprilo e tocca Condividi, imposta «Chiunque abbia il link» come lettore, poi riprova.",
+      422
+    );
+  }
+
+  throw erroreImportBrowser(
+    ultimoErrore || "Non riesco a leggere questo file Google Drive.",
+    422
+  );
+}
+
+async function contenutoDaLinkGoogleDrive(url, info) {
+  if (info.tipo === "cartella") {
+    let htmlCartella = "";
+
+    try {
+      const risposta = await scaricaHtmlEventi(
+        `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(
+          info.id
+        )}#list`,
+        UA_BROWSER_EVENTI
+      );
+      htmlCartella = risposta.html || "";
+    } catch (errore) {
+      throw erroreImportBrowser(
+        "La cartella Google Drive non è pubblica o non è raggiungibile. Condividila con «Chiunque abbia il link» come lettore, poi riprova.",
+        422
+      );
+    }
+
+    const voci = estraiVociCartellaDrive(htmlCartella);
+    const file = voci.filter(
+      (voce) => !voce.cartella && voce.href
+    );
+
+    if (file.length === 0) {
+      throw erroreImportBrowser(
+        "La cartella Google Drive è vuota oppure non è pubblica. Condividila con «Chiunque abbia il link» come lettore e riprova.",
+        422
+      );
+    }
+
+    const parti = [`Cartella Google Drive: ${url.href}`];
+    const errori = [];
+
+    for (const voce of file.slice(0, 6)) {
+      let infoFile = null;
+
+      try {
+        infoFile = analizzaLinkGoogleDrive(
+          new URL(voce.href)
+        );
+      } catch (errore) {
+        infoFile = null;
+      }
+
+      if (!infoFile) continue;
+
+      try {
+        const contenuto = await scaricaTestoGoogleDrive(
+          voce.href,
+          infoFile
+        );
+
+        parti.push(
+          `\n--- File: ${
+            voce.titolo || infoFile.id
+          } ---\n${contenuto.testo.slice(0, 5000)}`
+        );
+      } catch (errore) {
+        errori.push(
+          `${voce.titolo || infoFile.id}: ${errore.message}`
+        );
+      }
+    }
+
+    if (parti.length === 1) {
+      throw erroreImportBrowser(
+        errori.length > 0
+          ? `Nessun file leggibile nella cartella. ${errori[0]}`
+          : "Nella cartella non ho trovato documenti o file di testo leggibili.",
+        422
+      );
+    }
+
+    return {
+      tipo: "google-drive",
+      testo: parti.join("\n").slice(0, 14000)
+    };
+  }
+
+  const contenuto = await scaricaTestoGoogleDrive(
+    url.href,
+    info
+  );
+
+  return {
+    tipo: "google-drive",
+    testo: `Google Drive (${info.tipo})\n\n${contenuto.testo}`.slice(
+      0,
+      14000
+    )
+  };
+}
+
 async function contenutoDaLinkEventi(url) {
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
   const isInstagram =
@@ -10512,6 +10801,25 @@ async function contenutoDaLinkEventi(url) {
       tipo: "instagram",
       testo: `Post Instagram\n\n${descrizione}`.slice(0, 12000)
     };
+  }
+
+  const drive = analizzaLinkGoogleDrive(url);
+
+  if (drive) {
+    return contenutoDaLinkGoogleDrive(url, drive);
+  }
+
+  const hostGoogle = url.hostname.toLowerCase();
+
+  if (
+    hostGoogle === "drive.google.com" ||
+    hostGoogle === "docs.google.com" ||
+    hostGoogle === "drive.usercontent.google.com"
+  ) {
+    throw erroreImportBrowser(
+      "Il link Google non contiene un file o una cartella. Copia il link di un documento, foglio, presentazione o cartella.",
+      400
+    );
   }
 
   let html = "";

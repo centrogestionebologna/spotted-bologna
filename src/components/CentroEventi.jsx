@@ -1352,13 +1352,14 @@ function CentroEventi() {
 
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
-          <h2>Importa dal browser</h2>
+          <h2>Importa dal browser o da Google Drive</h2>
         </div>
 
         <p className="eventi-aiuto">
-          Incolla il link di una pagina web o di un post Instagram
-          pubblico (o reel). Leggo il testo e creo gli eventi da
-          controllare, come per le newsletter.
+          Incolla il link di una pagina web, di un post Instagram
+          pubblico (o reel) oppure di un file o una cartella Google
+          Drive condivisi con «Chiunque abbia il link». Leggo il testo
+          e creo gli eventi da controllare, come per le newsletter.
         </p>
 
         <form
@@ -1372,8 +1373,8 @@ function CentroEventi() {
             onChange={(evento) =>
               setUrlBrowser(evento.target.value)
             }
-            placeholder="https://... oppure https://www.instagram.com/p/..."
-            aria-label="Link della pagina da cui importare gli eventi"
+            placeholder="https://... pagina, post Instagram o Google Drive"
+            aria-label="Link della pagina, del post o del file da cui importare gli eventi"
             maxLength={500}
             disabled={importandoBrowser}
           />
@@ -1384,7 +1385,7 @@ function CentroEventi() {
           >
             {importandoBrowser
               ? "Analisi del link..."
-              : "🌐 Importa dal browser"}
+              : "🌐 Importa dal link"}
           </button>
         </form>
 
