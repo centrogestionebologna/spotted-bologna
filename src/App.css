@@ -11621,6 +11621,39 @@ details summary {
   opacity: 0.62;
 }
 
+.evento-card.is-in-attesa {
+  border-color: rgba(244, 197, 66, 0.55);
+}
+
+.evento-card-etichette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.evento-card-attesa {
+  display: inline-block;
+  padding: 3px 9px;
+
+  border-radius: 999px;
+  background: rgba(130, 190, 255, 0.16);
+
+  color: #a3d2ff;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.eventi-import-esito {
+  margin: 6px 0 0;
+
+  color: #a8e6b0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 .evento-card-testa {
   display: flex;
   align-items: center;

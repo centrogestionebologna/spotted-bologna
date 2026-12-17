@@ -9133,6 +9133,1489 @@ async function gestisciScritturaDati(request, env) {
   return rispostaDati({ ok: true, id });
 }
 
+/* ------------------------------------------------------------------ *
+ * Centro eventi: import automatico dalle newsletter Gmail
+ *
+ * Il Worker legge le newsletter recenti dalla casella Gmail
+ * collegata (solo lettura), fa estrarre gli eventi all'IA gia'
+ * configurata per la moderazione e li salva nella collezione
+ * "eventi" con stato "inAttesa". Cosi' l'admin li controlla nel
+ * Centro eventi prima di approvarli.
+ * ------------------------------------------------------------------ */
+
+const GMAIL_MESSAGGI_MASSIMI = 10;
+const GMAIL_MESSAGGI_VISTI_MASSIMI = 400;
+const GMAIL_CARATTERI_MASSIMI = 14000;
+const EVENTI_MASSIMI_PER_MAIL = 10;
+const GIORNI_CONTROLLO_GMAIL = 7;
+const ORE_INTERVALLO_GMAIL = 20;
+const TIMEOUT_IA_EVENTI_MS = 45000;
+
+const CATEGORIE_EVENTI_PREDEFINITE = [
+  { id: "corsa", nome: "Corsa" },
+  { id: "pallavolo", nome: "Pallavolo" },
+  { id: "cene-sociali", nome: "Cene sociali" },
+  { id: "discoteca", nome: "Discoteca" },
+  { id: "aperitivo", nome: "Aperitivo" },
+  { id: "trekking", nome: "Trekking" },
+  { id: "cinema", nome: "Cinema" },
+  { id: "concerto", nome: "Concerto" }
+];
+
+function gmailConfigurato(env) {
+  return Boolean(
+    env.GMAIL_CLIENT_ID &&
+      env.GMAIL_CLIENT_SECRET &&
+      env.GMAIL_REFRESH_TOKEN
+  );
+}
+
+/* Cambia il refresh token Gmail in un access token di breve durata. */
+async function gmailAccessToken(env) {
+  if (!gmailConfigurato(env)) {
+    throw new Error(
+      "Gmail non è collegato: mancano i segreti Gmail nel Worker."
+    );
+  }
+
+  const risposta = await fetch(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type":
+          "application/x-www-form-urlencoded"
+      },
+      body: new URLSearchParams({
+        client_id: env.GMAIL_CLIENT_ID,
+        client_secret: env.GMAIL_CLIENT_SECRET,
+        refresh_token: env.GMAIL_REFRESH_TOKEN,
+        grant_type: "refresh_token"
+      }),
+      signal: AbortSignal.timeout(15000)
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok || !risultato?.access_token) {
+    const errore = new Error(
+      "Gmail non ha accettato il collegamento. Rifai il token."
+    );
+    errore.stato = 502;
+    throw errore;
+  }
+
+  return String(risultato.access_token);
+}
+
+async function gmailChiamata(
+  token,
+  percorso,
+  parametri = {}
+) {
+  const url = new URL(
+    `https://gmail.googleapis.com/gmail/v1/users/me/${percorso}`
+  );
+
+  for (const [chiave, valore] of Object.entries(
+    parametri
+  )) {
+    if (
+      valore === undefined ||
+      valore === null ||
+      valore === ""
+    ) {
+      continue;
+    }
+
+    if (Array.isArray(valore)) {
+      valore.forEach((voce) =>
+        url.searchParams.append(chiave, String(voce))
+      );
+    } else {
+      url.searchParams.set(chiave, String(valore));
+    }
+  }
+
+  const risposta = await fetch(url.toString(), {
+    headers: {
+      Authorization: `Bearer ${token}`
+    },
+    signal: AbortSignal.timeout(20000)
+  });
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    const errore = new Error(
+      risultato?.error?.message ||
+        `Gmail ha risposto ${risposta.status}.`
+    );
+    errore.stato = risposta.status;
+    throw errore;
+  }
+
+  return risultato || {};
+}
+
+function intestazioneMessaggio(parte, nome) {
+  const voci = Array.isArray(parte?.headers)
+    ? parte.headers
+    : [];
+  const trovata = voci.find(
+    (voce) =>
+      String(voce?.name || "").toLowerCase() === nome
+  );
+
+  return trovata ? String(trovata.value || "") : "";
+}
+
+function decodificaBase64Url(testo) {
+  const pulito = String(testo || "")
+    .replace(/-/g, "+")
+    .replace(/_/g, "/");
+  const resto = pulito.length % 4;
+  const aggiunta = resto
+    ? "=".repeat(4 - resto)
+    : "";
+  const binario = atob(pulito + aggiunta);
+  const byte = Uint8Array.from(binario, (carattere) =>
+    carattere.charCodeAt(0)
+  );
+
+  return new TextDecoder("utf-8").decode(byte);
+}
+
+function testoDaHtml(html) {
+  return String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<head[\s\S]*?<\/head>/gi, " ")
+    .replace(
+      /<(br|\/p|\/div|\/li|\/tr|\/h[1-6])[^>]*>/gi,
+      "\n"
+    )
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, numero) =>
+      String.fromCharCode(Number(numero))
+    )
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+}
+
+/* Testo leggibile del messaggio: prima il testo semplice, poi l'HTML. */
+function corpoTestoMessaggio(payload) {
+  let testo = "";
+  let html = "";
+
+  const visita = (parte) => {
+    if (!parte) return;
+
+    const tipo = String(parte.mimeType || "")
+      .toLowerCase();
+    const dati = parte.body?.data || "";
+
+    try {
+      if (tipo === "text/plain" && dati) {
+        testo += decodificaBase64Url(dati) + "\n";
+      } else if (tipo === "text/html" && dati) {
+        html += decodificaBase64Url(dati) + "\n";
+      }
+    } catch (errore) {
+      console.warn(
+        "Parte del messaggio Gmail non letta:",
+        errore.message
+      );
+    }
+
+    if (Array.isArray(parte.parts)) {
+      parte.parts.forEach(visita);
+    }
+  };
+
+  visita(payload);
+
+  const risultato = testo.trim() || testoDaHtml(html);
+
+  return risultato.slice(0, GMAIL_CARATTERI_MASSIMI);
+}
+
+function ripulisciMittenti(valore) {
+  return String(valore || "")
+    .split(/[,;\s]+/)
+    .map((voce) => voce.trim())
+    .filter((voce) =>
+      /^[A-Za-z0-9._%+\-@]+$/.test(voce)
+    )
+    .slice(0, 20)
+    .join(",");
+}
+
+async function leggiConfigGmailEventi({
+  env,
+  accessToken
+}) {
+  const documento =
+    await leggiDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso: "config/gmailEventi"
+    }).catch(() => null);
+
+  const campi = documento?.fields || {};
+
+  let messaggiVisti = [];
+
+  try {
+    const letto = JSON.parse(
+      String(
+        valoreFirestore(campi.messaggiVisti) || "[]"
+      )
+    );
+
+    messaggiVisti = Array.isArray(letto)
+      ? letto.filter(
+          (voce) => typeof voce === "string" && voce
+        )
+      : [];
+  } catch (errore) {
+    messaggiVisti = [];
+  }
+
+  return {
+    mittenti: String(
+      valoreFirestore(campi.mittenti) || ""
+    ).trim(),
+    messaggiVisti,
+    ultimoControllo: String(
+      valoreFirestore(campi.ultimoControllo) || ""
+    ),
+    ultimoEsito: String(
+      valoreFirestore(campi.ultimoEsito) || ""
+    )
+  };
+}
+
+async function salvaConfigGmailEventi({
+  env,
+  accessToken,
+  configurazione
+}) {
+  const campi = {
+    mittenti: {
+      stringValue: configurazione.mittenti || ""
+    },
+    messaggiVisti: {
+      stringValue: JSON.stringify(
+        configurazione.messaggiVisti.slice(
+          -GMAIL_MESSAGGI_VISTI_MASSIMI
+        )
+      )
+    },
+    ultimoControllo: {
+      stringValue: configurazione.ultimoControllo || ""
+    },
+    ultimoEsito: {
+      stringValue: String(
+        configurazione.ultimoEsito || ""
+      ).slice(0, 300)
+    }
+  };
+
+  await scriviDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso: "config/gmailEventi",
+    fields: campi,
+    campiAggiornati: Object.keys(campi)
+  });
+}
+
+function promptEventiGmail({ categorie, oggi }) {
+  const elenco = categorie
+    .map((categoria) => categoria.nome)
+    .join(", ");
+
+  return [
+    "Sei l'assistente che trova eventi nelle newsletter ricevute dalla casella di Spotted Bologna (Bologna e provincia).",
+    `Oggi è il ${oggi}.`,
+    "Leggi il testo dell'email e rispondi solo con un oggetto JSON valido, senza altro testo:",
+    '{"eventi":[{"titolo":"...","categoria":"...","data":"AAAA-MM-GG","ora":"HH:MM","luogo":"...","descrizione":"...","link":"https://...","ripetizioni":[]}]}',
+    "Regole:",
+    "- Metti un evento solo se l'email annuncia un evento reale con una data o una cadenza chiara (es. ogni giovedì).",
+    "- data: formato AAAA-MM-GG. Se manca l'anno, usa l'anno di oggi oppure il prossimo se la data è già passata.",
+    "- ora: formato HH:MM se indicata, altrimenti stringa vuota.",
+    `- categoria: scegli tra queste: ${elenco}. Se nessuna va bene, scrivi un nome breve in italiano.`,
+    "- descrizione: massimo due frasi. luogo: più preciso possibile. link: il link dell'evento o della newsletter, altrimenti stringa vuota.",
+    '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
+    "- Ignora pubblicità, offerte, sondaggi, saluti e testi senza eventi.",
+    '- Se non trovi eventi, rispondi {"eventi":[]}. Massimo 10 eventi.'
+  ].join("\n");
+}
+
+async function chiamaGeminiTesto({
+  configurazione,
+  sistema,
+  testo
+}) {
+  const modello =
+    configurazione.modello ||
+    MODELLO_GEMINI_PREDEFINITO;
+
+  const risposta = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/` +
+      `${encodeURIComponent(
+        modello
+      )}:generateContent?key=${encodeURIComponent(
+        configurazione.chiave
+      )}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      signal: AbortSignal.timeout(
+        TIMEOUT_IA_EVENTI_MS
+      ),
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: sistema }]
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: testo }]
+          }
+        ],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: "application/json",
+          maxOutputTokens: 4096
+        }
+      })
+    }
+  );
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `Gemini ha risposto ${risposta.status}.`
+    );
+  }
+
+  const parti =
+    risultato?.candidates?.[0]?.content?.parts ||
+    [];
+
+  return parti
+    .map((parte) => parte.text || "")
+    .join("")
+    .trim();
+}
+
+async function chiamaChatTesto({
+  url,
+  chiave,
+  modello,
+  sistema,
+  testo,
+  headersExtra = {},
+  corpoExtra = {},
+  nome
+}) {
+  const risposta = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${chiave}`,
+      ...headersExtra
+    },
+    signal: AbortSignal.timeout(
+      TIMEOUT_IA_EVENTI_MS
+    ),
+    body: JSON.stringify({
+      model: modello,
+      temperature: 0,
+      max_tokens: 4096,
+      messages: [
+        { role: "system", content: sistema },
+        { role: "user", content: testo }
+      ],
+      ...corpoExtra
+    })
+  });
+
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    throw new Error(
+      risultato?.error?.message ||
+        `${nome} ha risposto ${risposta.status}.`
+    );
+  }
+
+  const contenuto =
+    risultato?.choices?.[0]?.message?.content;
+
+  return (
+    Array.isArray(contenuto)
+      ? contenuto
+          .map((parte) =>
+            typeof parte === "string"
+              ? parte
+              : parte?.text || ""
+          )
+          .join("")
+      : String(
+          contenuto ||
+            risultato?.choices?.[0]?.text ||
+            ""
+        )
+  ).trim();
+}
+
+async function chiamaWorkersTesto({
+  env,
+  configurazione,
+  sistema,
+  testo
+}) {
+  if (!workersAiPronto(env, configurazione)) {
+    throw new Error(
+      "Il collegamento Workers AI non è attivo nel Worker."
+    );
+  }
+
+  const messaggi = [
+    { role: "system", content: sistema },
+    { role: "user", content: testo }
+  ];
+
+  let ultimoErrore = null;
+
+  for (const modello of MODELLI_WORKERS_AI) {
+    try {
+      let risposta = null;
+
+      if (env?.AI && typeof env.AI.run === "function") {
+        risposta = await conTimeout(
+          env.AI.run(modello, {
+            messages: messaggi,
+            max_tokens: 2048,
+            temperature: 0
+          }),
+          "Workers AI",
+          TIMEOUT_IA_EVENTI_MS
+        );
+      } else {
+        const chiamata = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/` +
+            `${encodeURIComponent(
+              configurazione.cfAccountId
+            )}/ai/run/${modello}`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${configurazione.cfApiToken}`,
+              "Content-Type": "application/json"
+            },
+            signal: AbortSignal.timeout(
+              TIMEOUT_IA_EVENTI_MS
+            ),
+            body: JSON.stringify({
+              messages: messaggi,
+              max_tokens: 2048,
+              temperature: 0
+            })
+          }
+        );
+
+        risposta = await chiamata
+          .json()
+          .catch(() => null);
+
+        if (!chiamata.ok || risposta?.success === false) {
+          throw new Error(
+            risposta?.errors?.[0]?.message ||
+              `Workers AI ha risposto ${chiamata.status}.`
+          );
+        }
+
+        risposta = risposta?.result ?? risposta;
+      }
+
+      const contenuto =
+        risposta?.choices?.[0]?.message?.content;
+
+      const grezzo = Array.isArray(contenuto)
+        ? contenuto
+            .map((parte) =>
+              typeof parte === "string"
+                ? parte
+                : parte?.text || ""
+            )
+            .join("")
+        : typeof risposta?.response === "string"
+        ? risposta.response
+        : String(contenuto || "");
+
+      if (grezzo.trim()) return grezzo.trim();
+
+      ultimoErrore = new Error(
+        "Workers AI ha risposto senza testo."
+      );
+    } catch (errore) {
+      ultimoErrore = errore;
+    }
+  }
+
+  throw (
+    ultimoErrore ||
+    new Error("Workers AI non disponibile.")
+  );
+}
+
+/* Prova i fornitori IA in ordine, finché uno risponde. */
+async function generaEventiConIA({
+  env,
+  configurazione,
+  sistema,
+  testo
+}) {
+  const tentativi = [];
+
+  if (configurazione.chiave) {
+    tentativi.push({
+      nome: "Gemini",
+      esegui: () =>
+        chiamaGeminiTesto({
+          configurazione,
+          sistema,
+          testo
+        })
+    });
+  }
+
+  if (configurazione.chiaveGroq) {
+    tentativi.push({
+      nome: "Groq",
+      esegui: () =>
+        chiamaChatTesto({
+          url: "https://api.groq.com/openai/v1/chat/completions",
+          chiave: configurazione.chiaveGroq,
+          modello:
+            configurazione.modelloGroq ||
+            MODELLO_GROQ_PREDEFINITO,
+          sistema,
+          testo,
+          corpoExtra: {
+            reasoning_effort: "low",
+            reasoning_format: "hidden"
+          },
+          nome: "Groq"
+        })
+    });
+  }
+
+  if (configurazione.chiaveOpenrouter) {
+    tentativi.push({
+      nome: "OpenRouter",
+      esegui: () =>
+        chiamaChatTesto({
+          url: "https://openrouter.ai/api/v1/chat/completions",
+          chiave: configurazione.chiaveOpenrouter,
+          modello:
+            configurazione.modelloOpenrouter ||
+            MODELLO_OPENROUTER_PREDEFINITO,
+          sistema,
+          testo,
+          headersExtra: {
+            "HTTP-Referer":
+              env.APP_URL ||
+              "https://spotted-bologna.centrogestionebologna.workers.dev",
+            "X-Title": "Spotted Bologna"
+          },
+          corpoExtra: {
+            reasoning: { effort: "low", exclude: true }
+          },
+          nome: "OpenRouter"
+        })
+    });
+  }
+
+  if (configurazione.chiaveHuggingface) {
+    tentativi.push({
+      nome: "Hugging Face",
+      esegui: () =>
+        chiamaChatTesto({
+          url: "https://router.huggingface.co/v1/chat/completions",
+          chiave: configurazione.chiaveHuggingface,
+          modello:
+            configurazione.modelloHuggingface ||
+            MODELLO_HUGGINGFACE_PREDEFINITO,
+          sistema,
+          testo,
+          nome: "Hugging Face"
+        })
+    });
+  }
+
+  if (workersAiPronto(env, configurazione)) {
+    tentativi.push({
+      nome: "Workers AI",
+      esegui: () =>
+        chiamaWorkersTesto({
+          env,
+          configurazione,
+          sistema,
+          testo
+        })
+    });
+  }
+
+  if (tentativi.length === 0) {
+    throw new Error(
+      "Nessun fornitore IA disponibile: configura una chiave nella Dashboard Community."
+    );
+  }
+
+  const errori = [];
+
+  for (const tentativo of tentativi) {
+    try {
+      const grezzo = await tentativo.esegui();
+
+      if (!grezzo) {
+        throw new Error("risposta vuota");
+      }
+
+      return { grezzo, fornitore: tentativo.nome };
+    } catch (errore) {
+      errori.push(
+        `${tentativo.nome}: ${errore.message}`
+      );
+      console.warn(
+        `Import eventi: ${tentativo.nome} non ha risposto —`,
+        errore.message
+      );
+    }
+  }
+
+  throw new Error(
+    "Nessun fornitore IA ha risposto. " +
+      errori.join(" | ").slice(0, 200)
+  );
+}
+
+function leggiEventiJson(grezzo) {
+  const pulito = String(grezzo || "")
+    .replace(/^```(?:json)?/i, "")
+    .replace(/```$/i, "")
+    .trim();
+
+  let letto = null;
+
+  try {
+    letto = JSON.parse(pulito);
+  } catch (errore) {
+    const inizio = pulito.indexOf("{");
+    const fine = pulito.lastIndexOf("}");
+
+    if (inizio >= 0 && fine > inizio) {
+      try {
+        letto = JSON.parse(
+          pulito.slice(inizio, fine + 1)
+        );
+      } catch (errore2) {
+        letto = null;
+      }
+    }
+
+    if (!letto) {
+      const inizioElenco = pulito.indexOf("[");
+      const fineElenco = pulito.lastIndexOf("]");
+
+      if (
+        inizioElenco >= 0 &&
+        fineElenco > inizioElenco
+      ) {
+        try {
+          letto = JSON.parse(
+            pulito.slice(
+              inizioElenco,
+              fineElenco + 1
+            )
+          );
+        } catch (errore3) {
+          letto = null;
+        }
+      }
+    }
+  }
+
+  const elenco = Array.isArray(letto)
+    ? letto
+    : letto?.eventi;
+
+  return Array.isArray(elenco) ? elenco : [];
+}
+
+function slugEvento(valore) {
+  return String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 50);
+}
+
+function dataValidaEvento(valore) {
+  const testo = String(valore || "").trim();
+  const trovata =
+    /^(\d{4})-(\d{2})-(\d{2})$/.exec(testo);
+
+  if (!trovata) return "";
+
+  const anno = Number(trovata[1]);
+  const mese = Number(trovata[2]);
+  const giorno = Number(trovata[3]);
+  const data = new Date(
+    Date.UTC(anno, mese - 1, giorno)
+  );
+
+  if (
+    data.getUTCFullYear() !== anno ||
+    data.getUTCMonth() !== mese - 1 ||
+    data.getUTCDate() !== giorno
+  ) {
+    return "";
+  }
+
+  return testo;
+}
+
+function normalizzaEventoGrezzo(grezzo) {
+  if (!grezzo || typeof grezzo !== "object") {
+    return null;
+  }
+
+  const titolo = String(grezzo.titolo || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  const data = dataValidaEvento(grezzo.data);
+
+  if (!titolo || !data) return null;
+
+  const oraGrezza = String(grezzo.ora || "").trim();
+  const trovataOra =
+    /^([01]?\d|2[0-3])[:.]([0-5]\d)$/.exec(oraGrezza);
+  const ora = trovataOra
+    ? `${trovataOra[1].padStart(2, "0")}:${
+        trovataOra[2]
+      }`
+    : "";
+
+  const linkGrezzo = String(grezzo.link || "")
+    .trim()
+    .slice(0, 300);
+  const link = /^https?:\/\//i.test(linkGrezzo)
+    ? linkGrezzo
+    : "";
+
+  const ripetizioni = (
+    Array.isArray(grezzo.ripetizioni)
+      ? grezzo.ripetizioni
+      : []
+  )
+    .map((regola) => {
+      if (!regola || typeof regola !== "object") {
+        return null;
+      }
+
+      const tipo = [
+        "giornaliera",
+        "settimanale",
+        "mensile"
+      ].includes(regola.tipo)
+        ? regola.tipo
+        : "";
+
+      if (!tipo) return null;
+
+      const ogni = Math.min(
+        365,
+        Math.max(
+          1,
+          Math.trunc(Number(regola.ogni) || 1)
+        )
+      );
+      const giorni =
+        tipo === "settimanale"
+          ? [
+              ...new Set(
+                (Array.isArray(regola.giorni)
+                  ? regola.giorni
+                  : []
+                )
+                  .map(Number)
+                  .filter(
+                    (giorno) =>
+                      Number.isInteger(giorno) &&
+                      giorno >= 0 &&
+                      giorno <= 6
+                  )
+              )
+            ].sort((primo, secondo) => primo - secondo)
+          : [];
+
+      if (tipo === "settimanale" && giorni.length === 0) {
+        return null;
+      }
+
+      const fineTrovata = dataValidaEvento(regola.fine);
+      const fine =
+        fineTrovata && fineTrovata >= data
+          ? fineTrovata
+          : "";
+      const volte = Math.min(
+        999,
+        Math.max(
+          0,
+          Math.trunc(Number(regola.volte) || 0)
+        )
+      );
+
+      return { tipo, ogni, giorni, fine, volte };
+    })
+    .filter(Boolean)
+    .slice(0, 5);
+
+  return {
+    titolo,
+    categoria: String(grezzo.categoria || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 40),
+    data,
+    ora,
+    luogo: String(grezzo.luogo || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120),
+    descrizione: String(grezzo.descrizione || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 600),
+    link,
+    ripetizioni
+  };
+}
+
+function risolviCategoriaEvento({
+  nome,
+  predefinite,
+  personalizzate
+}) {
+  const pulito = String(nome || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 40);
+  const chiave = slugEvento(pulito);
+
+  if (!pulito || !chiave) return null;
+
+  const trovata = [
+    ...predefinite,
+    ...personalizzate
+  ].find(
+    (categoria) =>
+      categoria.id === chiave ||
+      slugEvento(categoria.nome) === chiave
+  );
+
+  if (trovata) {
+    return {
+      id: trovata.id,
+      nome: trovata.nome,
+      nuova: false
+    };
+  }
+
+  return { id: chiave, nome: pulito, nuova: true };
+}
+
+function campiRipetizioniFirestore(ripetizioni) {
+  return {
+    arrayValue: {
+      values: ripetizioni.map((regola) => ({
+        mapValue: {
+          fields: {
+            tipo: { stringValue: regola.tipo },
+            ogni: {
+              integerValue: String(regola.ogni)
+            },
+            giorni: {
+              arrayValue: {
+                values: regola.giorni.map(
+                  (giorno) => ({
+                    integerValue: String(giorno)
+                  })
+                )
+              }
+            },
+            fine: { stringValue: regola.fine },
+            volte: {
+              integerValue: String(regola.volte)
+            }
+          }
+        }
+      }))
+    }
+  };
+}
+
+/*
+ * Legge le newsletter recenti e crea gli eventi trovati con stato
+ * "inAttesa". Restituisce un riepilogo per la pagina Centro eventi.
+ */
+async function importaEventiGmail({
+  env,
+  accessToken,
+  opzioni = {}
+}) {
+  if (!gmailConfigurato(env)) {
+    throw new Error(
+      "Gmail non è collegato: mancano i segreti Gmail nel Worker."
+    );
+  }
+
+  const giorni = Math.min(
+    30,
+    Math.max(
+      1,
+      Math.trunc(
+        Number(opzioni.giorni) || GIORNI_CONTROLLO_GMAIL
+      )
+    )
+  );
+  const massimoMessaggi = Math.min(
+    GMAIL_MESSAGGI_MASSIMI,
+    Math.max(
+      1,
+      Math.trunc(
+        Number(opzioni.massimoMessaggi) ||
+          GMAIL_MESSAGGI_MASSIMI
+      )
+    )
+  );
+
+  const configurazioneIA =
+    await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
+
+  if (
+    !moderazioneDisponibile({
+      env,
+      configurazione: configurazioneIA
+    })
+  ) {
+    throw new Error(
+      "Nessun fornitore IA disponibile: configura una chiave nella Dashboard Community."
+    );
+  }
+
+  const configGmail = await leggiConfigGmailEventi({
+    env,
+    accessToken
+  });
+
+  if (typeof opzioni.mittenti === "string") {
+    configGmail.mittenti = ripulisciMittenti(
+      opzioni.mittenti
+    );
+  }
+
+  const predefinite =
+    CATEGORIE_EVENTI_PREDEFINITE;
+  const personalizzate = [];
+
+  try {
+    const documentiCategorie =
+      await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso: "eventiCategorie"
+      });
+
+    documentiCategorie.forEach((documento) => {
+      const nome = String(
+        valoreFirestore(documento.fields?.nome) || ""
+      ).trim();
+
+      if (nome) {
+        personalizzate.push({
+          id: String(documento.name || "")
+            .split("/")
+            .pop(),
+          nome
+        });
+      }
+    });
+  } catch (errore) {
+    console.warn(
+      "Categorie eventi non lette:",
+      errore.message
+    );
+  }
+
+  const chiaviEsistenti = new Set();
+
+  try {
+    const documentiEventi =
+      await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso: "eventi"
+      });
+
+    documentiEventi.forEach((documento) => {
+      const titolo = String(
+        valoreFirestore(documento.fields?.titolo) || ""
+      )
+        .trim()
+        .toLowerCase();
+      const data = String(
+        valoreFirestore(documento.fields?.data) || ""
+      ).trim();
+
+      if (titolo && data) {
+        chiaviEsistenti.add(`${titolo}|${data}`);
+      }
+    });
+  } catch (errore) {
+    console.warn(
+      "Eventi esistenti non letti:",
+      errore.message
+    );
+  }
+
+  const token = await gmailAccessToken(env);
+  const oggi = dataChiaveItalia(new Date());
+
+  const partiQuery = [
+    "in:inbox",
+    `newer_than:${giorni}d`
+  ];
+  const mittenti = String(
+    configGmail.mittenti || ""
+  ).trim();
+
+  if (mittenti) {
+    const elencoMittenti = mittenti
+      .split(",")
+      .filter(Boolean)
+      .slice(0, 20);
+
+    if (elencoMittenti.length > 0) {
+      partiQuery.push(
+        `(${elencoMittenti
+          .map((voce) => `from:${voce}`)
+          .join(" OR ")})`
+      );
+    }
+  }
+
+  const elencoMessaggi = await gmailChiamata(
+    token,
+    "messages",
+    {
+      maxResults: 50,
+      q: partiQuery.join(" ")
+    }
+  );
+
+  const visti = new Set(configGmail.messaggiVisti);
+  const candidati = (
+    elencoMessaggi.messages || []
+  )
+    .map((voce) => String(voce.id || ""))
+    .filter((id) => id && !visti.has(id));
+
+  const esito = {
+    ok: true,
+    controllati: 0,
+    conEventi: 0,
+    eventi: 0,
+    duplicati: 0,
+    saltati: 0,
+    creati: []
+  };
+
+  const sistema = promptEventiGmail({
+    categorie: [...predefinite, ...personalizzate],
+    oggi
+  });
+
+  let elaborati = 0;
+
+  for (const id of candidati) {
+    if (elaborati >= massimoMessaggi) break;
+
+    elaborati += 1;
+
+    let meta = null;
+
+    try {
+      meta = await gmailChiamata(
+        token,
+        `messages/${encodeURIComponent(id)}`,
+        {
+          format: "metadata",
+          metadataHeaders: [
+            "From",
+            "Subject",
+            "Date",
+            "List-Unsubscribe",
+            "List-Id",
+            "Precedence"
+          ]
+        }
+      );
+    } catch (errore) {
+      console.warn(
+        `Messaggio Gmail ${id} non letto:`,
+        errore.message
+      );
+      esito.saltati += 1;
+      continue;
+    }
+
+    const intestazioni = meta?.payload || {};
+    const da = intestazioneMessaggio(
+      intestazioni,
+      "from"
+    );
+    const oggetto = intestazioneMessaggio(
+      intestazioni,
+      "subject"
+    );
+    const puoDisiscriversi = intestazioneMessaggio(
+      intestazioni,
+      "list-unsubscribe"
+    );
+    const lista = intestazioneMessaggio(
+      intestazioni,
+      "list-id"
+    );
+    const precedenza = intestazioneMessaggio(
+      intestazioni,
+      "precedence"
+    ).toLowerCase();
+    const newsletter = Boolean(
+      puoDisiscriversi ||
+        lista ||
+        /bulk|list|junk/.test(precedenza)
+    );
+
+    /*
+     * Senza mittenti indicati leggo solo le newsletter. Gli altri
+     * messaggi li segno come visti, cosi' non li ricontrollo.
+     */
+    if (!mittenti && !newsletter) {
+      configGmail.messaggiVisti.push(id);
+      esito.saltati += 1;
+      continue;
+    }
+
+    let testo = "";
+
+    try {
+      const completo = await gmailChiamata(
+        token,
+        `messages/${encodeURIComponent(id)}`,
+        { format: "full" }
+      );
+
+      testo = corpoTestoMessaggio(
+        completo?.payload
+      );
+    } catch (errore) {
+      console.warn(
+        `Testo del messaggio Gmail ${id} non letto:`,
+        errore.message
+      );
+      esito.saltati += 1;
+      continue;
+    }
+
+    if (!testo || testo.length < 40) {
+      configGmail.messaggiVisti.push(id);
+      esito.saltati += 1;
+      continue;
+    }
+
+    const contenuto =
+      `Email da: ${da.slice(0, 120)}\n` +
+      `Oggetto: ${oggetto.slice(0, 200)}\n` +
+      `Data email: ${intestazioneMessaggio(
+        intestazioni,
+        "date"
+      ).slice(0, 80)}\n\n` +
+      testo;
+
+    let eventiGrezzi = [];
+
+    try {
+      const rispostaIA = await generaEventiConIA({
+        env,
+        configurazione: configurazioneIA,
+        sistema,
+        testo: contenuto
+      });
+
+      eventiGrezzi = leggiEventiJson(
+        rispostaIA.grezzo
+      );
+    } catch (erroreIA) {
+      console.warn(
+        `Import eventi: IA non riuscita sul messaggio ${id}:`,
+        erroreIA.message
+      );
+      esito.saltati += 1;
+      continue;
+    }
+
+    configGmail.messaggiVisti.push(id);
+    esito.controllati += 1;
+
+    let creatiPerMessaggio = 0;
+
+    for (const grezzo of eventiGrezzi.slice(
+      0,
+      EVENTI_MASSIMI_PER_MAIL
+    )) {
+      const evento =
+        normalizzaEventoGrezzo(grezzo);
+
+      if (!evento) continue;
+
+      const chiave =
+        `${evento.titolo.toLowerCase()}|${evento.data}`;
+
+      if (chiaviEsistenti.has(chiave)) {
+        esito.duplicati += 1;
+        continue;
+      }
+
+      chiaviEsistenti.add(chiave);
+
+      let categoriaId = "";
+
+      if (evento.categoria) {
+        const risolta = risolviCategoriaEvento({
+          nome: evento.categoria,
+          predefinite,
+          personalizzate
+        });
+
+        if (risolta) {
+          if (risolta.nuova) {
+            try {
+              await scriviDocumentoConServiceAccount(
+                {
+                  env,
+                  accessToken,
+                  percorso:
+                    `eventiCategorie/${encodeURIComponent(
+                      risolta.id
+                    )}`,
+                  fields: {
+                    nome: {
+                      stringValue: risolta.nome
+                    },
+                    createdAt: {
+                      stringValue:
+                        new Date().toISOString()
+                    }
+                  },
+                  campiAggiornati: [
+                    "nome",
+                    "createdAt"
+                  ]
+                }
+              );
+
+              personalizzate.push({
+                id: risolta.id,
+                nome: risolta.nome
+              });
+            } catch (erroreCategoria) {
+              console.warn(
+                "Categoria evento non creata:",
+                erroreCategoria.message
+              );
+            }
+          }
+
+          categoriaId = risolta.id;
+        }
+      }
+
+      const adesso = new Date().toISOString();
+
+      await creaDocumentoConServiceAccount({
+        env,
+        accessToken,
+        collectionId: "eventi",
+        fields: {
+          titolo: { stringValue: evento.titolo },
+          categoria: { stringValue: categoriaId },
+          data: { stringValue: evento.data },
+          ora: { stringValue: evento.ora },
+          luogo: { stringValue: evento.luogo },
+          descrizione: {
+            stringValue: evento.descrizione
+          },
+          link: { stringValue: evento.link },
+          ripetizioni: campiRipetizioniFirestore(
+            evento.ripetizioni
+          ),
+          stato: { stringValue: "inAttesa" },
+          origine: { stringValue: "gmail" },
+          messaggioId: { stringValue: id },
+          mittente: {
+            stringValue: da
+              .replace(/<[^>]*>/g, "")
+              .trim()
+              .slice(0, 120)
+          },
+          createdAt: { stringValue: adesso },
+          updatedAt: { stringValue: adesso }
+        }
+      });
+
+      esito.eventi += 1;
+      esito.creati.push({
+        titolo: evento.titolo,
+        data: evento.data
+      });
+      creatiPerMessaggio += 1;
+    }
+
+    if (creatiPerMessaggio > 0) {
+      esito.conEventi += 1;
+    }
+  }
+
+  let riepilogo =
+    `Messaggi controllati: ${esito.controllati}. ` +
+    `Eventi trovati: ${esito.eventi}.`;
+
+  if (esito.duplicati > 0) {
+    riepilogo += ` Già presenti: ${esito.duplicati}.`;
+  }
+
+  configGmail.ultimoControllo =
+    new Date().toISOString();
+  configGmail.ultimoEsito = riepilogo;
+  configGmail.messaggiVisti =
+    configGmail.messaggiVisti.slice(
+      -GMAIL_MESSAGGI_VISTI_MASSIMI
+    );
+
+  try {
+    await salvaConfigGmailEventi({
+      env,
+      accessToken,
+      configurazione: configGmail
+    });
+  } catch (errore) {
+    console.warn(
+      "Stato import Gmail non salvato:",
+      errore.message
+    );
+  }
+
+  esito.messaggio = riepilogo;
+  esito.ultimoControllo = configGmail.ultimoControllo;
+
+  return esito;
+}
+
+/* Controllo automatico: una volta ogni 20 ore circa. */
+async function importaEventiGmailAutomatica(env) {
+  if (!gmailConfigurato(env)) return;
+
+  const serviceAccount = JSON.parse(
+    env.FIREBASE_SERVICE_ACCOUNT
+  );
+  const accessToken = await ottieniAccessToken(
+    serviceAccount
+  );
+  const configGmail = await leggiConfigGmailEventi({
+    env,
+    accessToken
+  });
+
+  if (configGmail.ultimoControllo) {
+    const ultimo = Date.parse(
+      configGmail.ultimoControllo
+    );
+
+    if (
+      Number.isFinite(ultimo) &&
+      Date.now() - ultimo <
+        ORE_INTERVALLO_GMAIL * 60 * 60 * 1000
+    ) {
+      return;
+    }
+  }
+
+  const configurazioneIA =
+    await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
+
+  if (
+    !moderazioneDisponibile({
+      env,
+      configurazione: configurazioneIA
+    })
+  ) {
+    return;
+  }
+
+  await importaEventiGmail({
+    env,
+    accessToken,
+    opzioni: { giorni: 2, massimoMessaggi: 5 }
+  });
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -9205,18 +10688,34 @@ export default {
         }
       );
 
+    /*
+     * Una volta al giorno, se c'è Gmail, cerca eventi nelle
+     * newsletter nuove e li salva come "inAttesa".
+     */
+    const importEventiGmail =
+      importaEventiGmailAutomatica(env).catch(
+        (errore) => {
+          console.error(
+            "Errore import eventi Gmail:",
+            errore
+          );
+        }
+      );
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
       ctx.waitUntil(analisiInstagram);
       ctx.waitUntil(recuperoNotifiche);
       ctx.waitUntil(verificaModerazione);
+      ctx.waitUntil(importEventiGmail);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
       await analisiInstagram;
       await recuperoNotifiche;
       await verificaModerazione;
+      await importEventiGmail;
     }
   },
 
@@ -9484,6 +10983,84 @@ export default {
               "Errore del controllo automatico."
           },
           502,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Import eventi dalle newsletter Gmail (solo admin). Crea gli
+     * eventi in "eventi" con stato "inAttesa" per la revisione.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/gmail"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const esito = await importaEventiGmail({
+          env,
+          accessToken,
+          opzioni: {
+            giorni: corpo.giorni,
+            massimoMessaggi: corpo.massimoMessaggi,
+            ...(typeof corpo.mittenti === "string"
+              ? { mittenti: corpo.mittenti }
+              : {})
+          }
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...esito
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/gmail:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Import eventi da Gmail non riuscito."
+          },
+          errore.stato || 500,
           origin,
           env
         );

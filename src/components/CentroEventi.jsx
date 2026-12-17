@@ -14,7 +14,7 @@ import {
   setDoc,
   updateDoc
 } from "../datiSql";
-import { db } from "../firebase";
+import { auth, db } from "../firebase";
 import {
   CATEGORIE_PREDEFINITE,
   dataDaIso,
@@ -36,6 +36,9 @@ import {
  * personalizzate.
  */
 
+const WORKER_URL =
+  "https://spotted-bologna-push.centrogestionebologna.workers.dev";
+
 const eventoVuoto = (categoria) => ({
   titolo: "",
   categoria: categoria || "",
@@ -52,6 +55,10 @@ function CentroEventi({ onClose }) {
   const [categorieCustom, setCategorieCustom] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState("");
+
+  const [importando, setImportando] = useState(false);
+  const [esitoImport, setEsitoImport] = useState("");
+  const [erroreImport, setErroreImport] = useState("");
 
   const [categoriaAttiva, setCategoriaAttiva] =
     useState("tutte");
@@ -181,6 +188,11 @@ function CentroEventi({ onClose }) {
         prossime: prossimeOccorrenze(evento, oggi, 6)
       }))
       .sort((a, b) => {
+        const attesaA = a.stato === "inAttesa" ? 0 : 1;
+        const attesaB = b.stato === "inAttesa" ? 0 : 1;
+
+        if (attesaA !== attesaB) return attesaA - attesaB;
+
         const dataA = a.prossime[0] || "9999-12-31";
         const dataB = b.prossime[0] || "9999-12-31";
 
@@ -403,6 +415,84 @@ function CentroEventi({ onClose }) {
       );
     } finally {
       setSalvataggio(false);
+    }
+  };
+
+  const approvaEvento = async (evento) => {
+    try {
+      await updateDoc(doc(db, "eventi", evento.id), {
+        stato: "approvato",
+        updatedAt: new Date().toISOString()
+      });
+      await caricaDati();
+    } catch (erroreApprovazione) {
+      console.error(
+        "Errore nell'approvazione dell'evento:",
+        erroreApprovazione
+      );
+      setErrore(
+        "Non è stato possibile approvare l'evento."
+      );
+    }
+  };
+
+  const importaGmail = async () => {
+    setImportando(true);
+    setErroreImport("");
+    setEsitoImport("");
+
+    try {
+      const token =
+        await auth.currentUser?.getIdToken();
+
+      if (!token) {
+        setErroreImport(
+          "Sessione scaduta: rifai l'accesso."
+        );
+        return;
+      }
+
+      const risposta = await fetch(
+        `${WORKER_URL}/eventi/gmail`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            giorni: 7,
+            massimoMessaggi: 10
+          })
+        }
+      );
+
+      const dati = await risposta
+        .json()
+        .catch(() => null);
+
+      if (!risposta.ok || dati?.success === false) {
+        throw new Error(
+          dati?.error ||
+            `Errore (${risposta.status}).`
+        );
+      }
+
+      setEsitoImport(
+        dati?.messaggio || "Controllo completato."
+      );
+      await caricaDati();
+    } catch (erroreImportazione) {
+      console.error(
+        "Errore nell'import da Gmail:",
+        erroreImportazione
+      );
+      setErroreImport(
+        erroreImportazione.message ||
+          "Non è stato possibile controllare Gmail."
+      );
+    } finally {
+      setImportando(false);
     }
   };
 
@@ -657,6 +747,44 @@ function CentroEventi({ onClose }) {
         {erroreCategoria && (
           <p className="eventi-errore-categoria">
             {erroreCategoria}
+          </p>
+        )}
+      </section>
+
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>Importa da Gmail</h2>
+
+          <button
+            type="button"
+            className="eventi-btn"
+            onClick={importaGmail}
+            disabled={importando}
+          >
+            {importando
+              ? "Controllo newsletter..."
+              : "📥 Controlla newsletter"}
+          </button>
+        </div>
+
+        <p className="eventi-aiuto">
+          Legge le newsletter degli ultimi 7 giorni e crea
+          eventi «Da controllare». Restano in attesa finché
+          non li approvi.
+        </p>
+
+        {esitoImport && (
+          <p
+            className="eventi-import-esito"
+            role="status"
+          >
+            {esitoImport}
+          </p>
+        )}
+
+        {erroreImport && (
+          <p className="eventi-errore" role="alert">
+            {erroreImport}
           </p>
         )}
       </section>
@@ -1028,14 +1156,34 @@ function CentroEventi({ onClose }) {
                 evento.prossime.length === 0
                   ? " is-concluso"
                   : ""
+              }${
+                evento.stato === "inAttesa"
+                  ? " is-in-attesa"
+                  : ""
               }`}
             >
               <div className="evento-card-testa">
-                <span className="evento-card-categoria">
-                  {nomeCategoria(evento.categoria)}
-                </span>
+                <div className="evento-card-etichette">
+                  <span className="evento-card-categoria">
+                    {nomeCategoria(evento.categoria)}
+                  </span>
+
+                  {evento.stato === "inAttesa" && (
+                    <span className="evento-card-attesa">
+                      Da controllare
+                    </span>
+                  )}
+                </div>
 
                 <div className="evento-card-azioni">
+                  {evento.stato === "inAttesa" && (
+                    <button
+                      type="button"
+                      onClick={() => approvaEvento(evento)}
+                    >
+                      ✓ Approva
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => apriModifica(evento)}
