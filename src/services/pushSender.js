@@ -193,6 +193,28 @@ export const inviaPushDiProva = async () => {
   );
 };
 
+/*
+ * Controlla se email o nickname sono liberi. Non serve il login: si
+ * usa prima di creare l'account o di chiedere un cambio nickname.
+ */
+export const verificaDisponibilitaUtente = async ({
+  email = "",
+  nickname = ""
+} = {}) => {
+  const risposta = await fetch(
+    `${WORKER_URL}/utenti/verifica`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ email, nickname })
+    }
+  );
+
+  return leggiRispostaWorker(risposta);
+};
+
 export const notificaPostSegnalato = async (
   pendingPostId
 ) => {

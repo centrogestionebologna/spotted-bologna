@@ -8843,6 +8843,64 @@ async function gestisciLetturaDati(request, env, urlRichiesta) {
   });
 }
 
+/*
+ * Email e nickname sono unici tra gli utenti. Il confronto ignora
+ * maiuscole e spazi: "Mario" e "mario " sono lo stesso nickname.
+ */
+async function trovaConflittiUtente(
+  env,
+  { id = "", email = "", nickname = "" } = {}
+) {
+  const emailCercata = String(email || "").trim().toLowerCase();
+  const nicknameCercato = String(nickname || "").trim().toLowerCase();
+  const risultato = { email: false, nickname: false };
+  if (!emailCercata && !nicknameCercato) return risultato;
+  const righe = await supabaseLeggiRighe(env, "users", "select=id,data");
+  for (const riga of righe) {
+    if (id && riga.id === id) continue;
+    const dati = riga.data || {};
+    if (
+      emailCercata &&
+      String(dati.email || "").trim().toLowerCase() === emailCercata
+    ) {
+      risultato.email = true;
+    }
+    if (
+      nicknameCercato &&
+      String(dati.nickname || "").trim().toLowerCase() === nicknameCercato
+    ) {
+      risultato.nickname = true;
+    }
+    if (risultato.email && risultato.nickname) break;
+  }
+  return risultato;
+}
+
+function messaggioConflittoUtente(conflitto) {
+  if (conflitto.nickname) {
+    return "Questo nickname è già in uso. Scegline un altro.";
+  }
+  if (conflitto.email) {
+    return "Esiste già un account con questa email. Prova ad accedere.";
+  }
+  return "";
+}
+
+function normalizzaDatiUtente(dati) {
+  if (!dati || typeof dati !== "object") return dati;
+  if (typeof dati.email === "string") {
+    dati.email = dati.email.trim().toLowerCase();
+  }
+  if (typeof dati.nickname === "string") {
+    dati.nickname = dati.nickname.trim();
+  }
+  return dati;
+}
+
+function erroreConflittoIndice(errore) {
+  return /duplicate key|unique/i.test(String(errore?.message || ""));
+}
+
 function autorizzaScrittura(tabella, operazione, contesto) {
   const { uid, amministratore, esistente, dati, id } = contesto;
   if (amministratore) return true;
@@ -9025,7 +9083,31 @@ async function gestisciScritturaDati(request, env) {
         409
       );
     }
-    await supabaseInserisci(env, tabella, id, dati);
+    if (tabella === "users") {
+      normalizzaDatiUtente(dati);
+      const conflitto = await trovaConflittiUtente(env, {
+        id,
+        email: dati.email,
+        nickname: dati.nickname
+      });
+      if (conflitto.email || conflitto.nickname) {
+        return rispostaDati(
+          { ok: false, error: messaggioConflittoUtente(conflitto) },
+          409
+        );
+      }
+    }
+    try {
+      await supabaseInserisci(env, tabella, id, dati);
+    } catch (errore) {
+      if (tabella === "users" && erroreConflittoIndice(errore)) {
+        return rispostaDati(
+          { ok: false, error: "Email o nickname già in uso." },
+          409
+        );
+      }
+      throw errore;
+    }
     await segnaModifica(env, tabella, amministratore);
     return rispostaDati({ ok: true, id });
   }
@@ -9095,7 +9177,31 @@ async function gestisciScritturaDati(request, env) {
         );
       }
     }
-    await supabaseScriviDati(env, tabella, id, datiNuovi);
+    if (tabella === "users") {
+      normalizzaDatiUtente(datiNuovi);
+      const conflitto = await trovaConflittiUtente(env, {
+        id,
+        email: datiNuovi.email,
+        nickname: datiNuovi.nickname
+      });
+      if (conflitto.email || conflitto.nickname) {
+        return rispostaDati(
+          { ok: false, error: messaggioConflittoUtente(conflitto) },
+          409
+        );
+      }
+    }
+    try {
+      await supabaseScriviDati(env, tabella, id, datiNuovi);
+    } catch (errore) {
+      if (tabella === "users" && erroreConflittoIndice(errore)) {
+        return rispostaDati(
+          { ok: false, error: "Email o nickname già in uso." },
+          409
+        );
+      }
+      throw errore;
+    }
     await segnaModifica(env, tabella, amministratore);
     return rispostaDati({ ok: true, id });
   }
@@ -9128,7 +9234,31 @@ async function gestisciScritturaDati(request, env) {
     datiEsistenti,
     datiRicevuti
   );
-  await supabaseScriviDati(env, tabella, id, datiAggiornati);
+  if (tabella === "users") {
+    normalizzaDatiUtente(datiAggiornati);
+    const conflitto = await trovaConflittiUtente(env, {
+      id,
+      email: datiAggiornati.email,
+      nickname: datiAggiornati.nickname
+    });
+    if (conflitto.email || conflitto.nickname) {
+      return rispostaDati(
+        { ok: false, error: messaggioConflittoUtente(conflitto) },
+        409
+      );
+    }
+  }
+  try {
+    await supabaseScriviDati(env, tabella, id, datiAggiornati);
+  } catch (errore) {
+    if (tabella === "users" && erroreConflittoIndice(errore)) {
+      return rispostaDati(
+        { ok: false, error: "Email o nickname già in uso." },
+        409
+      );
+    }
+    throw errore;
+  }
   await segnaModifica(env, tabella, amministratore);
   return rispostaDati({ ok: true, id });
 }
@@ -10767,6 +10897,57 @@ export default {
         origin,
         env
       );
+    }
+
+    /*
+     * Controllo rapido di email e nickname liberi. Lo usano la
+     * registrazione, il primo accesso e il cambio nickname prima di
+     * salvare: cosi' l'utente vede subito un messaggio chiaro.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/utenti/verifica"
+    ) {
+      try {
+        const corpo = await request.json().catch(() => ({}));
+        const email = String(corpo.email || "").trim().toLowerCase();
+        const nickname = String(corpo.nickname || "").trim().toLowerCase();
+
+        if (!email && !nickname) {
+          return rispostaJson(
+            { success: false, error: "Email o nickname mancante." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const conflitto = await trovaConflittiUtente(env, {
+          email,
+          nickname
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...(email ? { emailDisponibile: !conflitto.email } : {}),
+            ...(nickname
+              ? { nicknameDisponibile: !conflitto.nickname }
+              : {})
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error("Errore endpoint /utenti/verifica:", errore);
+        return rispostaJson(
+          { success: false, error: "Controllo non riuscito. Riprova." },
+          500,
+          origin,
+          env
+        );
+      }
     }
 
     /*
@@ -14419,6 +14600,24 @@ if (
                 "Il nickname deve contenere da 3 a 30 caratteri."
             },
             400,
+            origin,
+            env
+          );
+        }
+
+        const conflittoNickname = await trovaConflittiUtente(env, {
+          id: userId,
+          nickname: nuovoNickname
+        });
+
+        if (conflittoNickname.nickname) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Questo nickname è già in uso. Rifiuta la richiesta o chiedi all'utente di sceglierne un altro."
+            },
+            409,
             origin,
             env
           );

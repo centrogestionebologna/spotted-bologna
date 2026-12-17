@@ -68,14 +68,16 @@ import {
   notificaModuloServizio,
   notificaSbloccoGruppo,
   notificaPropostaGruppo,
-  approvaCambioNickname
+  approvaCambioNickname,
+  inviaPushDiProva,
+  verificaDisponibilitaUtente
 } from "./services/pushSender";
 
 import {
   ascoltaNotificheInPrimoPiano,
   mostraNotificaInPrimoPiano,
   sincronizzaTokenPush,
-  verificaNotifichePush,
+  attivaNotifichePush,
   infoSupportoPush,
   rilevaBrowserInApp,
   apriNelBrowserEsterno
@@ -977,6 +979,98 @@ const [
   setPropostaTargetLike
 ] = useState(10);
 
+/*
+ * Email e nickname unici: l'email si confronta senza spazi e
+ * maiuscole. I domini scritti male (per esempio gmai.com) si
+ * bloccano subito, perche' non riceverebbero nessuna email.
+ */
+const normalizzaEmail = (valore) =>
+  String(valore || "").trim().toLowerCase();
+
+const DOMINI_EMAIL_COMUNI = [
+  "gmail.com",
+  "googlemail.com",
+  "hotmail.com",
+  "outlook.com",
+  "icloud.com",
+  "libero.it",
+  "virgilio.it",
+  "yahoo.it",
+  "yahoo.com",
+  "alice.it",
+  "tiscali.it",
+  "fastwebnet.it"
+];
+
+const DOMINI_EMAIL_TYPO = {
+  "gmai.com": "gmail.com",
+  "gmai.co": "gmail.com",
+  "gmal.com": "gmail.com",
+  "gmial.com": "gmail.com",
+  "gamil.com": "gmail.com",
+  "gmil.com": "gmail.com",
+  "gmaill.com": "gmail.com",
+  "gmail.co": "gmail.com",
+  "gmail.con": "gmail.com",
+  "gmail.cm": "gmail.com",
+  "gmail.comm": "gmail.com",
+  "gmailcom": "gmail.com",
+  "hotmial.com": "hotmail.com",
+  "hotmal.com": "hotmail.com",
+  "hotmail.co": "hotmail.com",
+  "outlok.com": "outlook.com",
+  "outloo.com": "outlook.com",
+  "outlook.co": "outlook.com",
+  "iclod.com": "icloud.com",
+  "icluod.com": "icloud.com",
+  "icloud.co": "icloud.com",
+  "virgilo.it": "virgilio.it",
+  "yaho.it": "yahoo.it"
+};
+
+const distanzaLettere = (prima, seconda) => {
+  const a = String(prima || "");
+  const b = String(seconda || "");
+  const riga = Array.from({ length: b.length + 1 }, (_, i) => i);
+
+  for (let i = 1; i <= a.length; i += 1) {
+    let precedente = riga[0];
+    riga[0] = i;
+
+    for (let j = 1; j <= b.length; j += 1) {
+      const attuale = riga[j];
+      const costo = a[i - 1] === b[j - 1] ? 0 : 1;
+      riga[j] = Math.min(
+        riga[j] + 1,
+        riga[j - 1] + 1,
+        precedente + costo
+      );
+      precedente = attuale;
+    }
+  }
+
+  return riga[b.length];
+};
+
+const suggerisciDominioEmail = (email) => {
+  const parti = String(email || "").split("@");
+  if (parti.length !== 2) return "";
+  const dominio = parti[1].toLowerCase();
+  if (!dominio || DOMINI_EMAIL_COMUNI.includes(dominio)) return "";
+  if (DOMINI_EMAIL_TYPO[dominio]) return DOMINI_EMAIL_TYPO[dominio];
+
+  for (const comune of DOMINI_EMAIL_COMUNI) {
+    if (
+      Math.abs(comune.length - dominio.length) <= 1 &&
+      distanzaLettere(dominio, comune) === 1
+    ) {
+      return comune;
+    }
+  }
+
+  return "";
+};
+
 const assicuraProfiloUtente = async (currentUser) => {
   const userRef = doc(db, "users", currentUser.uid);
   const creato = await runTransaction(db, async (transaction) => {
@@ -989,7 +1083,7 @@ const assicuraProfiloUtente = async (currentUser) => {
     transaction.set(userRef, {
       uid: currentUser.uid,
       name: currentUser.displayName || "",
-      email: currentUser.email || "",
+      email: normalizzaEmail(currentUser.email || ""),
       role: "user",
       nickname: "",
 
@@ -1056,6 +1150,36 @@ useEffect(() => {
 
   registraVisitaLogin();
 }, [ospiteConfermato, user]);
+
+/*
+ * Ritorno dal link di recupero password: il link riporta al sito con
+ * ?reset=1. Si apre l'accesso con il messaggio di conferma.
+ */
+useEffect(() => {
+  let parametri;
+
+  try {
+    parametri = new URLSearchParams(window.location.search);
+  } catch (errore) {
+    return;
+  }
+
+  if (parametri.get("reset") !== "1") return;
+
+  window.history.replaceState(
+    {},
+    "",
+    window.location.pathname + window.location.hash
+  );
+
+  setMetodoAccesso("email");
+  setModalitaEmail("login");
+  setErroreAccesso("");
+  setAvvisoAccesso(
+    "Password aggiornata. Ora accedi con la nuova password."
+  );
+  setMostraAccesso(true);
+}, []);
 
 /*
  * Misura in quale parte dell'app passa il tempo chi è connesso:
@@ -1205,6 +1329,20 @@ useEffect(() => {
             "Impossibile creare il profilo utente:",
             erroreProfilo
           );
+
+          if (erroreProfilo?.code === "already-exists") {
+            await signOut(auth);
+            setUser(null);
+            setErroreAccesso(
+              erroreProfilo.message ||
+                "Esiste già un account con questa email. Prova ad accedere."
+            );
+            setMetodoAccesso("email");
+            setModalitaEmail("login");
+            setAvvisoAccesso("");
+            setMostraAccesso(true);
+            return;
+          }
         }
       }
 
@@ -1290,6 +1428,21 @@ if (datiUtente.newsletter) {
   setNewsletter(
     datiUtente.newsletter
   );
+}
+
+/*
+ * Primo accesso non concluso: chi ha gia' il nickname ma non ha
+ * ancora scelto le notifiche, o le ha lasciate in attesa dal browser
+ * di Instagram, ritrova il passo delle notifiche al rientro.
+ */
+if (
+  datiUtente.nickname &&
+  (datiUtente.notificheImpostate !== true ||
+    (datiUtente.pushInAttesa === true &&
+      datiUtente.pushEnabled !== true &&
+      !rilevaBrowserInApp().inApp))
+) {
+  setPassoNotifiche(true);
 }
 
 }
@@ -1996,13 +2149,22 @@ const caricaPost = async () => {
 
     if (accessoInCorso) return;
 
-    const email = emailAccesso.trim();
+    const email = normalizzaEmail(emailAccesso);
 
     setErroreAccesso("");
     setAvvisoAccesso("");
 
     if (!email) {
       setErroreAccesso("Inserisci la tua email.");
+      return;
+    }
+
+    const dominioSuggerito = suggerisciDominioEmail(email);
+
+    if (dominioSuggerito) {
+      setErroreAccesso(
+        `Il dominio «${email.split("@")[1]}» sembra un errore di battitura. Intendevi «${dominioSuggerito}»? Correggi l'email e riprova.`
+      );
       return;
     }
 
@@ -2038,13 +2200,27 @@ const caricaPost = async () => {
 
     if (accessoInCorso) return;
 
-    const email = emailAccesso.trim();
+    const email = normalizzaEmail(emailAccesso);
 
     setErroreAccesso("");
     setAvvisoAccesso("");
 
     if (!email) {
       setErroreAccesso("Inserisci la tua email.");
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setErroreAccesso("Inserisci un indirizzo email valido.");
+      return;
+    }
+
+    const dominioSuggerito = suggerisciDominioEmail(email);
+
+    if (dominioSuggerito) {
+      setErroreAccesso(
+        `Il dominio «${email.split("@")[1]}» sembra un errore di battitura. Intendevi «${dominioSuggerito}»? Correggi l'email e riprova.`
+      );
       return;
     }
 
@@ -2058,6 +2234,28 @@ const caricaPost = async () => {
     setAccessoInCorso(true);
 
     try {
+      /*
+       * Controllo prima se l'email e' gia' usata da un altro account:
+       * cosi' non nascono due profili con la stessa email (per esempio
+       * uno con Google e uno con password).
+       */
+      try {
+        const disponibilita =
+          await verificaDisponibilitaUtente({ email });
+
+        if (disponibilita.emailDisponibile === false) {
+          setErroreAccesso(
+            "Esiste già un account con questa email. Prova ad accedere o recupera la password."
+          );
+          return;
+        }
+      } catch (erroreControllo) {
+        console.warn(
+          "Controllo email non riuscito:",
+          erroreControllo
+        );
+      }
+
       await createUserWithEmailAndPassword(
         auth,
         email,
@@ -2086,7 +2284,7 @@ const caricaPost = async () => {
 
     if (accessoInCorso) return;
 
-    const email = emailAccesso.trim();
+    const email = normalizzaEmail(emailAccesso);
 
     setErroreAccesso("");
     setAvvisoAccesso("");
@@ -2096,12 +2294,32 @@ const caricaPost = async () => {
       return;
     }
 
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setErroreAccesso("Inserisci un indirizzo email valido.");
+      return;
+    }
+
+    const dominioSuggerito = suggerisciDominioEmail(email);
+
+    if (dominioSuggerito) {
+      setErroreAccesso(
+        `Il dominio «${email.split("@")[1]}» sembra un errore di battitura: nessuna email può arrivare a questo indirizzo. Intendevi «${dominioSuggerito}»? Correggi l'email e riprova.`
+      );
+      return;
+    }
+
     setAccessoInCorso(true);
 
     try {
-      await sendPasswordResetEmail(auth, email);
+      /*
+       * Dopo il cambio password il link riporta sul sito, dove compare
+       * il messaggio di conferma e l'accesso con la nuova password.
+       */
+      await sendPasswordResetEmail(auth, email, {
+        url: `${window.location.origin}/?reset=1`
+      });
       setAvvisoAccesso(
-        "Ti abbiamo inviato un'email con il link per reimpostare la password. Controlla anche lo spam."
+        "Se l'indirizzo è registrato con email e password, riceverai a breve un'email con il link per reimpostare la password. Controlla anche lo spam. Se entri con Google, non ti serve una password: usa «Continua con Google»."
       );
     } catch (errore) {
       console.error(errore);
@@ -2109,7 +2327,7 @@ const caricaPost = async () => {
       if (errore?.code === "auth/user-not-found") {
         // Non riveliamo se l'indirizzo esiste o meno.
         setAvvisoAccesso(
-          "Se l'indirizzo è registrato, riceverai a breve un'email con il link per reimpostare la password."
+          "Se l'indirizzo è registrato con email e password, riceverai a breve un'email con il link per reimpostare la password. Controlla anche lo spam. Se entri con Google, non ti serve una password: usa «Continua con Google»."
         );
       } else {
         setErroreAccesso(messaggioErroreAccesso(errore));
@@ -2146,8 +2364,26 @@ const caricaPost = async () => {
       let userSnap = await getDoc(userRef);
 
       if (!userSnap.exists()) {
-        await assicuraProfiloUtente(currentUser);
-        userSnap = await getDoc(userRef);
+        try {
+          await assicuraProfiloUtente(currentUser);
+          userSnap = await getDoc(userRef);
+        } catch (erroreProfilo) {
+          console.error(
+            "Profilo Google non creato:",
+            erroreProfilo
+          );
+
+          if (erroreProfilo?.code === "already-exists") {
+            await signOut(auth);
+            setErroreAccesso(
+              erroreProfilo.message ||
+                "Esiste già un account con questa email. Prova ad accedere con email e password."
+            );
+            return false;
+          }
+
+          throw erroreProfilo;
+        }
       }
 
       if (userSnap.exists()) {
@@ -2184,9 +2420,11 @@ const datiUtente = userSnap.data();
  * ricompare, con il pulsante che funziona.
  */
 if (
-  datiUtente.pushInAttesa === true &&
-  datiUtente.pushEnabled !== true &&
-  !rilevaBrowserInApp().inApp
+  datiUtente.nickname &&
+  (datiUtente.notificheImpostate !== true ||
+    (datiUtente.pushInAttesa === true &&
+      datiUtente.pushEnabled !== true &&
+      !rilevaBrowserInApp().inApp))
 ) {
   setPassoNotifiche(true);
 }
@@ -2304,6 +2542,29 @@ const salvaNickname = async () => {
   setSalvataggioNickname(true);
 
   try {
+    /*
+     * Il nickname deve essere unico: si controlla prima di salvare.
+     * Il Worker ripete il controllo anche al salvataggio.
+     */
+    try {
+      const disponibilita =
+        await verificaDisponibilitaUtente({
+          nickname: nicknamePulito
+        });
+
+      if (disponibilita.nicknameDisponibile === false) {
+        setErroreNickname(
+          "Questo nickname è già in uso. Scegline un altro."
+        );
+        return;
+      }
+    } catch (erroreControllo) {
+      console.warn(
+        "Controllo nickname non riuscito:",
+        erroreControllo
+      );
+    }
+
     // Crea il profilo se manca e salva il nickname. Tutto il blocco e'
     // sotto timeout: se Firestore e' bloccato (adblock, rete, regole)
     // le operazioni non terminano mai e il bottone sembrerebbe morto.
@@ -2340,6 +2601,11 @@ const salvaNickname = async () => {
       setErroreNickname(
         "Permesso negato da Firestore (controlla le regole su users/{uid})."
       );
+    } else if (error?.code === "already-exists") {
+      setErroreNickname(
+        error.message ||
+          "Questo nickname è già in uso. Scegline un altro."
+      );
     } else if (error?.message === "timeout-salvataggio") {
       setErroreNickname(
         "Nessuna risposta dal server. Controlla la connessione o disattiva eventuali blocchi pubblicità e riprova."
@@ -2355,85 +2621,122 @@ const salvaNickname = async () => {
 };
 
 /*
- * Chiude il passo delle notifiche salvando la frequenza scelta. Lo
- * stesso clic attiva le push (con la richiesta di permesso del browser)
- * e invia subito la notifica di prova, qualunque riepilogo sia stato
- * scelto: anche chi sceglie “Mai” riceve cosi' le notifiche degli
- * spotted che segue. Il fallimento non deve bloccare l'ingresso
- * nell'app: le preferenze restano modificabili dal profilo e un secondo
- * tocco su Continua entra senza push.
+ * Salva la scelta del riepilogo e lo stato delle push. pushInAttesa
+ * resta true quando il passo non e' ancora concluso (browser di
+ * Instagram): cosi' riappare nel browser vero.
  */
-const confermaOnboardingNotifiche = async () => {
-  const provaPush = !pushOnboardingFallita;
+const salvaPreferenzeOnboarding = async (pushInAttesa) => {
+  try {
+    if (user) {
+      await setDoc(
+        doc(db, "users", user.uid),
+        {
+          newsletter,
+          notificheImpostate: true,
+          pushInAttesa
+        },
+        { merge: true }
+      );
+    }
+  } catch (errore) {
+    console.warn(
+      "Preferenze notifiche non salvate:",
+      errore
+    );
+  }
+};
+
+/*
+ * Dal browser di Instagram/Facebook/TikTok le push non possono
+ * partire: si salva la scelta e si apre il sito nel browser vero,
+ * dove il passo ricompare e “Continua” attiva davvero le notifiche.
+ */
+const apriBrowserPerPush = async () => {
+  if (salvataggioNotifiche) return;
 
   setSalvataggioNotifiche(true);
   setMessaggioPushOnboarding("");
 
-  const salvaPreferenze = async () => {
-    try {
-      if (user) {
-        await setDoc(
-          doc(db, "users", user.uid),
-          {
-            newsletter,
-            notificheImpostate: true,
+  await salvaPreferenzeOnboarding(true);
 
-            /*
-             * Dal browser di Instagram le push non partono: il passo
-             * resta in attesa, cosi' riappare quando il sito si apre
-             * in Chrome o Safari.
-             */
-            pushInAttesa:
-              rilevaBrowserInApp().inApp
-          },
-          { merge: true }
-        );
-      }
-    } catch (errore) {
-      console.warn(
-        "Preferenze notifiche non salvate:",
-        errore
-      );
-    }
-  };
+  setSalvataggioNotifiche(false);
 
-  /*
-   * La richiesta di permesso parte subito dopo il clic, prima di ogni
-   * altra attesa: alcuni browser la accettano solo mentre il tocco e'
-   * ancora “fresco”. verificaNotifichePush attiva il token del
-   * dispositivo e chiede al Worker la push di prova, che arriva con il
-   * messaggio “Le notifiche sono attive!”.
-   */
-  if (provaPush) {
+  const aperto = apriNelBrowserEsterno();
+
+  if (!aperto) {
     setMessaggioPushOnboarding(
-      "🔔 Consenti le notifiche nel messaggio del browser."
+      "Apri Spotted Bologna nel browser (tocca ⋯ in alto a destra e scegli «Apri nel browser»), poi tocca di nuovo Continua."
     );
+  }
+};
 
-    try {
-      await verificaNotifichePush();
+/*
+ * Chiude il passo delle notifiche. Nel browser vero “Continua” chiede
+ * subito il permesso e attiva le push; dal browser di Instagram apre
+ * invece il browser esterno, dove il passo ricompare. La notifica di
+ * prova non blocca l'ingresso se non parte.
+ */
+const confermaOnboardingNotifiche = async () => {
+  if (salvataggioNotifiche) return;
 
-      setPushOnboardingFallita(false);
-    } catch (errore) {
-      console.warn(
-        "Push dal primo accesso non attivate:",
-        errore
-      );
+  setMessaggioPushOnboarding("");
 
-      /* La frequenza scelta non va persa anche se le push falliscono. */
-      await salvaPreferenze();
-
-      setPushOnboardingFallita(true);
-      setSalvataggioNotifiche(false);
-      setMessaggioPushOnboarding(
-        `❌ ${errore.message}`
-      );
-
-      return;
-    }
+  if (rilevaBrowserInApp().inApp) {
+    await apriBrowserPerPush();
+    return;
   }
 
-  await salvaPreferenze();
+  setSalvataggioNotifiche(true);
+  setMessaggioPushOnboarding(
+    "🔔 Consenti le notifiche nel messaggio del browser."
+  );
 
+  try {
+    await attivaNotifichePush();
+  } catch (errore) {
+    console.warn(
+      "Push dal primo accesso non attivate:",
+      errore
+    );
+
+    /* La frequenza scelta non va persa anche se le push falliscono. */
+    await salvaPreferenzeOnboarding(false);
+
+    setPushOnboardingFallita(true);
+    setSalvataggioNotifiche(false);
+    setMessaggioPushOnboarding(
+      `❌ ${errore.message}`
+    );
+
+    return;
+  }
+
+  try {
+    await inviaPushDiProva();
+  } catch (erroreProva) {
+    console.warn(
+      "Notifica di prova non inviata:",
+      erroreProva
+    );
+  }
+
+  await salvaPreferenzeOnboarding(false);
+
+  setPushOnboardingFallita(false);
+  setSalvataggioNotifiche(false);
+  setPassoNotifiche(false);
+};
+
+/*
+ * Chi non puo' ricevere le push (per esempio ha bloccato le
+ * notifiche nel browser) puo' comunque entrare: le push restano
+ * attivabili dal profilo.
+ */
+const continuaSenzaPush = async () => {
+  if (salvataggioNotifiche) return;
+
+  setSalvataggioNotifiche(true);
+  await salvaPreferenzeOnboarding(false);
   setSalvataggioNotifiche(false);
   setPassoNotifiche(false);
 };
@@ -4382,6 +4685,10 @@ const logout = async () => {
 
   setIsAdmin(false);
 
+  setPassoNotifiche(false);
+  setMessaggioPushOnboarding("");
+  setPushOnboardingFallita(false);
+
 };
 const toggleBan = async (
   uid,
@@ -5472,6 +5779,25 @@ const richiediCambioNickname = async (
     };
   }
 
+  try {
+    const disponibilita =
+      await verificaDisponibilitaUtente({
+        nickname: pulito
+      });
+
+    if (disponibilita.nicknameDisponibile === false) {
+      return {
+        error:
+          "Questo nickname è già in uso. Scegline un altro."
+      };
+    }
+  } catch (erroreControllo) {
+    console.warn(
+      "Controllo nickname non riuscito:",
+      erroreControllo
+    );
+  }
+
   setRichiestaNicknameInCorso(true);
 
   try {
@@ -6463,24 +6789,29 @@ return (
           Qui le notifiche push non funzionano.
         </p>
 
-        {browserInAppOnboarding.android ? (
-          <button
-            type="button"
-            onClick={() => apriNelBrowserEsterno()}
-          >
-            🌐 Apri nel browser
-          </button>
-        ) : (
+        <p className="push-notifications-message">
+          Tocca “Continua”: ti apriamo Spotted Bologna nel browser
+          vero, dove potrai attivare le notifiche push.
+        </p>
+
+        <button
+          type="button"
+          onClick={apriBrowserPerPush}
+          disabled={salvataggioNotifiche}
+        >
+          🌐 Apri nel browser
+        </button>
+
+        {!browserInAppOnboarding.android && (
           <p className="push-notifications-message">
-            Tocca ⋯ in alto a destra, scegli “Apri nel
-            browser” e attiva le notifiche da li'.
+            Se il pulsante non apre il browser, tocca ⋯ in alto a
+            destra e scegli “Apri nel browser”.
           </p>
         )}
 
         <p className="push-notifications-message">
-          Dopo l'apertura nel browser scegli di nuovo il
-          riepilogo e premi Continua: la notifica di prova
-          arriva subito.
+          Nel browser scegli di nuovo il riepilogo e tocca Continua:
+          la notifica di prova arriva subito.
         </p>
       </div>
     )}
@@ -6507,12 +6838,27 @@ return (
         disabled={salvataggioNotifiche}
       >
         {salvataggioNotifiche
-          ? "Attivazione notifiche..."
-          : pushOnboardingFallita ||
-            browserInAppOnboarding.inApp
-          ? "Continua senza notifiche push"
+          ? browserInAppOnboarding.inApp
+            ? "Apertura del browser..."
+            : "Attivazione notifiche..."
+          : browserInAppOnboarding.inApp
+          ? "🌐 Continua nel browser"
+          : pushOnboardingFallita
+          ? "Riprova ad attivare le notifiche"
           : "Continua"}
       </button>
+
+      {pushOnboardingFallita &&
+        !browserInAppOnboarding.inApp && (
+          <button
+            type="button"
+            className="accesso-link"
+            onClick={continuaSenzaPush}
+            disabled={salvataggioNotifiche}
+          >
+            Continua senza notifiche push
+          </button>
+        )}
     </div>
 
   </div>

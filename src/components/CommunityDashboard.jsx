@@ -99,6 +99,8 @@ const ATTIVITA_VUOTA = Object.freeze({
   follows: 0
 });
 
+const FORMATO_NUMERO = new Intl.NumberFormat("it-IT");
+
 const COLORI_AVATAR = [
   "#f4c542",
   "#4fc3f7",
@@ -232,6 +234,58 @@ const totaleAttivita = (attivita) =>
   attivita.comments +
   attivita.likes +
   attivita.follows;
+
+function DonutChart({ segmenti, totale, centro }) {
+  let offset = 0;
+
+  return (
+    <div className="community-donut-wrap">
+      <svg
+        className="community-donut"
+        viewBox="0 0 42 42"
+        role="img"
+        aria-label={`${totale} utenti divisi per frequenza dei riepiloghi`}
+      >
+        <circle
+          className="community-donut-bg"
+          cx="21"
+          cy="21"
+          r="15.9155"
+        />
+
+        {segmenti.map((segmento) => {
+          const percentuale = totale
+            ? (segmento.valore / totale) * 100
+            : 0;
+
+          const cerchio = (
+            <circle
+              key={segmento.key}
+              cx="21"
+              cy="21"
+              r="15.9155"
+              fill="none"
+              stroke={segmento.colore}
+              strokeWidth="5"
+              strokeDasharray={`${percentuale} ${100 - percentuale}`}
+              strokeDashoffset={-offset}
+              transform="rotate(-90 21 21)"
+            />
+          );
+
+          offset += percentuale;
+
+          return cerchio;
+        })}
+      </svg>
+
+      <div className="community-donut-center" aria-hidden="true">
+        <strong>{FORMATO_NUMERO.format(totale)}</strong>
+        <span>{centro}</span>
+      </div>
+    </div>
+  );
+}
 
 const valoreLeggibile = (valore) => {
   if (valore === null || valore === undefined) return "—";
@@ -746,6 +800,33 @@ function CommunityDashboard({
     await eliminaUtente(chiaveUtente(utente));
   };
 
+  const conteggiNewsletter = useMemo(() => {
+    const conteggi = {};
+
+    NEWSLETTER_OPTIONS.forEach((opzione) => {
+      conteggi[opzione.key] = 0;
+    });
+
+    utenti.forEach((utente) => {
+      const chiave = valoreNewsletter(utente.newsletter);
+      conteggi[chiave] = (conteggi[chiave] || 0) + 1;
+    });
+
+    return conteggi;
+  }, [utenti]);
+
+  const segmentiNewsletter = NEWSLETTER_OPTIONS.map((opzione) => ({
+    ...opzione,
+    valore: conteggiNewsletter[opzione.key] || 0,
+    percentuale: utenti.length
+      ? Math.round(
+          ((conteggiNewsletter[opzione.key] || 0) /
+            utenti.length) *
+            100
+        )
+      : 0
+  }));
+
   return (
     <div className="community-dashboard">
       <div className="community-dashboard-head">
@@ -818,6 +899,56 @@ function CommunityDashboard({
       )}
 
       {sezione === "utenti" && (
+        <>
+        <section className="community-card community-chart-card community-newsletter-card">
+          <div className="community-card-head">
+            <div>
+              <h3>Riepiloghi</h3>
+              <span>Come gli iscritti vogliono essere aggiornati</span>
+            </div>
+
+            <span className="community-card-badge">
+              {utenti.length} utenti
+            </span>
+          </div>
+
+          <div className="community-donut-layout">
+            <DonutChart
+              segmenti={segmentiNewsletter}
+              totale={utenti.length}
+              centro="iscritti"
+            />
+
+            <div className="community-legend">
+              {segmentiNewsletter.map((segmento) => (
+                <div
+                  className="community-legend-row"
+                  key={segmento.key}
+                >
+                  <span
+                    className="community-dot"
+                    style={{
+                      background: segmento.colore
+                    }}
+                  />
+                  <span className="community-legend-label">
+                    {segmento.etichetta}
+                  </span>
+                  <strong>{segmento.valore}</strong>
+                  <span className="community-legend-percent">
+                    {segmento.percentuale}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <p className="community-chart-note">
+            “Immediata” riceve una push a ogni nuovo spotted;
+            le altre frequenze ricevono il riepilogo scelto.
+          </p>
+        </section>
+
         <section className="community-card community-users-card">
           <div className="community-users-head">
             <div>
@@ -1163,6 +1294,7 @@ function CommunityDashboard({
             </>
           )}
         </section>
+        </>
       )}
 
       {sezione === "regole" && (

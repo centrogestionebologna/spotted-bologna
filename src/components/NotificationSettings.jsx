@@ -193,17 +193,18 @@ function NotificationSettings({
               Qui le notifiche push non funzionano.
             </p>
 
-            {browserInApp.android ? (
-              <button
-                type="button"
-                onClick={() => apriNelBrowserEsterno()}
-              >
-                🌐 Apri nel browser
-              </button>
-            ) : (
+            <button
+              type="button"
+              onClick={() => apriNelBrowserEsterno()}
+            >
+              🌐 Apri nel browser
+            </button>
+
+            {!browserInApp.android && (
               <p className="push-notifications-message">
-                Tocca ⋯ in alto a destra, scegli “Apri nel
-                browser” e attiva le notifiche da li'.
+                Se il pulsante non apre il browser, tocca ⋯ in alto a
+                destra, scegli “Apri nel browser” e attiva le notifiche
+                da li'.
               </p>
             )}
 

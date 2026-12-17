@@ -78,25 +78,37 @@ export const rilevaBrowserInApp = () => {
 
 /**
  * Prova ad aprire la pagina nel browser esterno del telefono.
- * Funziona su Android; su iPhone il browser non si puo' aprire da
- * codice, quindi resta l'istruzione nel pannello.
+ * Su Android usa l'intent verso Chrome; su iPhone prova lo schema
+ * x-safari-https, che apre Safari dai browser interni delle app.
+ * Se il telefono non lo permette resta l'istruzione nel pannello.
  */
 export const apriNelBrowserEsterno = () => {
   const href = window.location.href;
-  const { android } = rilevaBrowserInApp();
+  const { android, iOS } = rilevaBrowserInApp();
 
-  if (!android) return false;
+  if (android) {
+    const senzaSchema = href.replace(/^https?:\/\//, "");
 
-  const senzaSchema = href.replace(/^https?:\/\//, "");
+    window.location.href =
+      `intent://${senzaSchema}#Intent;scheme=https;` +
+      `package=com.android.chrome;` +
+      `S.browser_fallback_url=${encodeURIComponent(
+        href
+      )};end`;
 
-  window.location.href =
-    `intent://${senzaSchema}#Intent;scheme=https;` +
-    `package=com.android.chrome;` +
-    `S.browser_fallback_url=${encodeURIComponent(
-      href
-    )};end`;
+    return true;
+  }
 
-  return true;
+  if (iOS) {
+    window.location.href = href.replace(
+      /^https?:\/\//,
+      "x-safari-https://"
+    );
+
+    return true;
+  }
+
+  return false;
 };
 
 /**
@@ -465,25 +477,35 @@ export const attivaNotifichePush = async () => {
     );
   }
 
-  const messaging = await messagingPromise;
+  /*
+   * Il permesso si chiede subito, prima di ogni attesa: Safari e
+   * Chrome accettano la richiesta solo se parte dal tocco
+   * dell'utente. Aspettare Firebase Messaging faceva sparire il
+   * messaggio e le notifiche restavano spente.
+   */
+  let permesso = Notification.permission;
 
-  if (!messaging) {
-    throw new Error(
-      "Firebase Messaging non è supportato da questo browser."
-    );
+  if (permesso !== "granted") {
+    permesso = await Notification.requestPermission();
   }
-
-  const permesso = await Notification.requestPermission();
 
   if (permesso === "denied") {
     throw new Error(
-      "Le notifiche sono state bloccate. Riattivale dalle impostazioni del browser."
+      "Le notifiche sono state bloccate. Riattivale dalle impostazioni del browser (icona del lucchetto) e riprova."
     );
   }
 
   if (permesso !== "granted") {
     throw new Error(
-      "Il permesso per le notifiche non è stato concesso."
+      "Il permesso per le notifiche non è stato concesso. Tocca «Consenti» quando il browser lo chiede."
+    );
+  }
+
+  const messaging = await messagingPromise;
+
+  if (!messaging) {
+    throw new Error(
+      "Firebase Messaging non è supportato da questo browser."
     );
   }
 
