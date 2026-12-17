@@ -9594,13 +9594,13 @@ function promptEventiGmail({ categorie, oggi }) {
     "Sei l'assistente che trova eventi nelle newsletter ricevute dalla casella di Spotted Bologna (Bologna e provincia).",
     `Oggi è il ${oggi}.`,
     "Leggi il testo dell'email e rispondi solo con un oggetto JSON valido, senza altro testo:",
-    '{"eventi":[{"titolo":"...","categoria":"...","data":"AAAA-MM-GG","ora":"HH:MM","luogo":"...","descrizione":"...","link":"https://...","ripetizioni":[]}]}',
+    '{"eventi":[{"titolo":"...","categoria":"...","data":"AAAA-MM-GG","ora":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
     "Regole:",
     "- Metti un evento solo se l'email annuncia un evento reale con una data o una cadenza chiara (es. ogni giovedì).",
     "- data: formato AAAA-MM-GG. Se manca l'anno, usa l'anno di oggi oppure il prossimo se la data è già passata.",
     "- ora: formato HH:MM se indicata, altrimenti stringa vuota.",
     `- categoria: scegli tra queste: ${elenco}. Se nessuna va bene, scrivi un nome breve in italiano.`,
-    "- descrizione: massimo due frasi. luogo: più preciso possibile. link: il link dell'evento o della newsletter, altrimenti stringa vuota.",
+    "- descrizione: massimo due frasi. luogo: più preciso possibile, con via e numero civico se ci sono.",
     '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
     "- Ignora pubblicità, offerte, sondaggi, saluti e testi senza eventi.",
     '- Se non trovi eventi, rispondi {"eventi":[]}. Massimo 10 eventi.'
@@ -10078,13 +10078,6 @@ function normalizzaEventoGrezzo(grezzo) {
       }`
     : "";
 
-  const linkGrezzo = String(grezzo.link || "")
-    .trim()
-    .slice(0, 300);
-  const link = /^https?:\/\//i.test(linkGrezzo)
-    ? linkGrezzo
-    : "";
-
   const ripetizioni = (
     Array.isArray(grezzo.ripetizioni)
       ? grezzo.ripetizioni
@@ -10169,7 +10162,6 @@ function normalizzaEventoGrezzo(grezzo) {
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 600),
-    link,
     ripetizioni
   };
 }
@@ -10641,7 +10633,6 @@ async function importaEventiGmail({
           descrizione: {
             stringValue: evento.descrizione
           },
-          link: { stringValue: evento.link },
           ripetizioni: campiRipetizioniFirestore(
             evento.ripetizioni
           ),

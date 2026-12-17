@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState
 } from "react";
 
@@ -22,7 +23,6 @@ import {
   formattaDataIso,
   GIORNI_SETTIMANA,
   giornoSettimana,
-  linkSicuro,
   nuovaRipetizione,
   oggiIso,
   prossimeOccorrenze,
@@ -85,10 +85,296 @@ const eventoVuoto = (categoria) => ({
   data: oggiIso(),
   ora: "",
   luogo: "",
+  luogoLat: null,
+  luogoLon: null,
+  luogoVerificato: false,
   descrizione: "",
-  link: "",
   ripetizioni: []
 });
+
+const numeroCoordinate = (valore) => {
+  if (valore === null || valore === undefined || valore === "") {
+    return null;
+  }
+
+  const numero = Number(valore);
+  return Number.isFinite(numero) ? numero : null;
+};
+
+/*
+ * Indirizzi: si cercano su Photon (OpenStreetMap), senza chiave e con
+ * i risultati vicini a Bologna in cima. Si salva solo un indirizzo
+ * scelto dall'elenco, con le sue coordinate.
+ */
+const PHOTON_URL = "https://photon.komoot.io/api/";
+const BOLOGNA_CENTRO = { lat: 44.4949, lon: 11.3426 };
+
+const formattaIndirizzoPhoton = (feature) => {
+  const p = feature?.properties || {};
+  const via = [p.street, p.housenumber]
+    .map((valore) => String(valore || "").trim())
+    .filter(Boolean)
+    .join(" ");
+  const nome = String(p.name || "").trim();
+  const citta = String(p.city || p.county || "").trim();
+  const parti = [];
+
+  if (
+    nome &&
+    nome.toLowerCase() !== via.toLowerCase() &&
+    nome.toLowerCase() !== citta.toLowerCase()
+  ) {
+    parti.push(nome);
+  }
+
+  if (via) parti.push(via);
+  if (parti.length === 0) parti.push(nome || citta || "Indirizzo");
+
+  const localita = [String(p.postcode || "").trim(), citta]
+    .filter(Boolean)
+    .join(" ");
+
+  if (localita) parti.push(localita);
+
+  return parti.join(", ").slice(0, 120);
+};
+
+const cercaIndirizzi = async (testo, numeroRichiesta, richiestaCorrente) => {
+  const parametri = new URLSearchParams({
+    q: testo,
+    limit: "6",
+    lat: String(BOLOGNA_CENTRO.lat),
+    lon: String(BOLOGNA_CENTRO.lon)
+  });
+  const risposta = await fetch(`${PHOTON_URL}?${parametri}`);
+
+  if (!risposta.ok) {
+    throw new Error(`Errore ${risposta.status}`);
+  }
+
+  const dati = await risposta.json();
+
+  if (numeroRichiesta !== richiestaCorrente.current) return [];
+
+  const visti = new Set();
+
+  return (Array.isArray(dati?.features) ? dati.features : [])
+    .map((feature) => {
+      const coordinate = feature?.geometry?.coordinates || [];
+
+      return {
+        etichetta: formattaIndirizzoPhoton(feature),
+        lat: Number(coordinate[1]),
+        lon: Number(coordinate[0]),
+        chiave: `${feature?.properties?.osm_type || ""}/${
+          feature?.properties?.osm_id || ""
+        }`
+      };
+    })
+    .filter(
+      (voce) =>
+        voce.etichetta &&
+        Number.isFinite(voce.lat) &&
+        Number.isFinite(voce.lon)
+    )
+    .filter((voce) => {
+      const chiave = voce.etichetta.toLowerCase();
+      if (visti.has(chiave)) return false;
+      visti.add(chiave);
+      return true;
+    });
+};
+
+function CampoIndirizzo({
+  valore,
+  verificato,
+  onCambia,
+  onSeleziona
+}) {
+  const [suggerimenti, setSuggerimenti] = useState([]);
+  const [cercando, setCercando] = useState(false);
+  const [aperto, setAperto] = useState(false);
+  const [evidenziato, setEvidenziato] = useState(-1);
+  const [erroreRicerca, setErroreRicerca] = useState("");
+  const richiestaCorrente = useRef(0);
+
+  useEffect(() => {
+    const testo = String(valore || "").trim();
+
+    if (testo.length < 3 || verificato) {
+      richiestaCorrente.current += 1;
+      setSuggerimenti([]);
+      setCercando(false);
+      setAperto(false);
+      setEvidenziato(-1);
+      setErroreRicerca("");
+      return undefined;
+    }
+
+    const numeroRichiesta = richiestaCorrente.current + 1;
+    richiestaCorrente.current = numeroRichiesta;
+    setCercando(true);
+    setErroreRicerca("");
+    setSuggerimenti([]);
+    setAperto(false);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const risultati = await cercaIndirizzi(
+          testo,
+          numeroRichiesta,
+          richiestaCorrente
+        );
+
+        if (numeroRichiesta !== richiestaCorrente.current) return;
+
+        setSuggerimenti(risultati);
+        setAperto(true);
+        setEvidenziato(-1);
+      } catch (errore) {
+        if (numeroRichiesta !== richiestaCorrente.current) return;
+
+        console.warn("Ricerca indirizzo non riuscita:", errore);
+        setSuggerimenti([]);
+        setErroreRicerca(
+          "Ricerca indirizzo non disponibile. Controlla la connessione e riprova."
+        );
+        setAperto(true);
+      } finally {
+        if (numeroRichiesta === richiestaCorrente.current) {
+          setCercando(false);
+        }
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [valore, verificato]);
+
+  const scegli = (voce) => {
+    setSuggerimenti([]);
+    setAperto(false);
+    setEvidenziato(-1);
+    onSeleziona(voce);
+  };
+
+  const gestisciTasto = (evento) => {
+    if (!aperto || suggerimenti.length === 0) return;
+
+    if (evento.key === "ArrowDown") {
+      evento.preventDefault();
+      setEvidenziato(
+        (indice) => (indice + 1) % suggerimenti.length
+      );
+    } else if (evento.key === "ArrowUp") {
+      evento.preventDefault();
+      setEvidenziato((indice) =>
+        indice <= 0 ? suggerimenti.length - 1 : indice - 1
+      );
+    } else if (evento.key === "Enter") {
+      const scelta = suggerimenti[evidenziato] || suggerimenti[0];
+
+      if (scelta) {
+        evento.preventDefault();
+        scegli(scelta);
+      }
+    } else if (evento.key === "Escape") {
+      setAperto(false);
+    }
+  };
+
+  const testo = String(valore || "").trim();
+  const mostraElenco =
+    aperto &&
+    (suggerimenti.length > 0 ||
+      erroreRicerca ||
+      (!cercando && testo.length >= 3));
+
+  return (
+    <div className="eventi-campo eventi-campo-indirizzo is-largo">
+      <label htmlFor="evento-luogo">Luogo</label>
+
+      <div className="eventi-indirizzo-box">
+        <input
+          id="evento-luogo"
+          type="text"
+          value={valore}
+          onChange={(evento) => onCambia(evento.target.value)}
+          onFocus={() => {
+            if (suggerimenti.length > 0 && !verificato) {
+              setAperto(true);
+            }
+          }}
+          onBlur={() =>
+            window.setTimeout(() => setAperto(false), 150)
+          }
+          onKeyDown={gestisciTasto}
+          placeholder="Scrivi via e numero civico, es. Via Indipendenza 1, Bologna"
+          maxLength={120}
+          autoComplete="off"
+          role="combobox"
+          aria-expanded={mostraElenco}
+          aria-autocomplete="list"
+          aria-controls="evento-luogo-suggerimenti"
+        />
+
+        {cercando && (
+          <span className="eventi-indirizzo-cerca">
+            Cerco...
+          </span>
+        )}
+
+        {mostraElenco && (
+          <div
+            id="evento-luogo-suggerimenti"
+            className="eventi-indirizzo-suggerimenti"
+            role="listbox"
+          >
+            {erroreRicerca && (
+              <p className="eventi-indirizzo-vuoto">
+                {erroreRicerca}
+              </p>
+            )}
+
+            {!erroreRicerca && suggerimenti.length === 0 && (
+              <p className="eventi-indirizzo-vuoto">
+                Nessun indirizzo trovato. Aggiungi il comune, per
+                esempio «Via Indipendenza 1, Bologna».
+              </p>
+            )}
+
+            {suggerimenti.map((voce, indice) => (
+              <button
+                key={`${voce.chiave}-${indice}`}
+                type="button"
+                role="option"
+                aria-selected={indice === evidenziato}
+                className={`eventi-indirizzo-opzione${
+                  indice === evidenziato ? " is-evidenziata" : ""
+                }`}
+                onMouseDown={(evento) => {
+                  evento.preventDefault();
+                  scegli(voce);
+                }}
+              >
+                📍 {voce.etichetta}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {verificato ? (
+        <span className="eventi-indirizzo-ok">
+          ✓ Indirizzo verificato
+        </span>
+      ) : testo ? (
+        <span className="eventi-indirizzo-avviso">
+          Scegli un indirizzo dall'elenco per verificarlo.
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
 function CentroEventi({ onClose }) {
   const [eventi, setEventi] = useState([]);
@@ -300,14 +586,21 @@ function CentroEventi({ onClose }) {
   };
 
   const apriModifica = (evento) => {
+    const luogoLat = numeroCoordinate(evento.luogoLat);
+    const luogoLon = numeroCoordinate(evento.luogoLon);
+
     setForm({
       titolo: evento.titolo || "",
       categoria: evento.categoria || categorie[0]?.id || "",
       data: evento.data || oggiIso(),
       ora: evento.ora || "",
       luogo: evento.luogo || "",
+      luogoLat,
+      luogoLon,
+      luogoVerificato: Boolean(
+        evento.luogo && luogoLat !== null && luogoLon !== null
+      ),
       descrizione: evento.descrizione || "",
-      link: evento.link || "",
       ripetizioni: Array.isArray(evento.ripetizioni)
         ? evento.ripetizioni.map((regola) => ({
             tipo: regola.tipo || "giornaliera",
@@ -333,6 +626,26 @@ function CentroEventi({ onClose }) {
     setForm((precedente) => ({
       ...precedente,
       [campo]: valore
+    }));
+  };
+
+  const cambiaLuogo = (testo) => {
+    setForm((precedente) => ({
+      ...precedente,
+      luogo: testo,
+      luogoLat: null,
+      luogoLon: null,
+      luogoVerificato: false
+    }));
+  };
+
+  const selezionaLuogo = (voce) => {
+    setForm((precedente) => ({
+      ...precedente,
+      luogo: voce.etichetta,
+      luogoLat: voce.lat,
+      luogoLon: voce.lon,
+      luogoVerificato: true
     }));
   };
 
@@ -409,6 +722,20 @@ function CentroEventi({ onClose }) {
       return;
     }
 
+    if (!form.luogo.trim()) {
+      setErroreForm(
+        "Scrivi e scegli l'indirizzo del luogo dell'evento."
+      );
+      return;
+    }
+
+    if (!form.luogoVerificato) {
+      setErroreForm(
+        "Scegli l'indirizzo dall'elenco dei suggerimenti per verificarlo."
+      );
+      return;
+    }
+
     const senzaGiorni = form.ripetizioni.find(
       (regola) =>
         regola.tipo === "settimanale" &&
@@ -439,8 +766,9 @@ function CentroEventi({ onClose }) {
       data: form.data,
       ora: form.ora || "",
       luogo: form.luogo.trim(),
+      luogoLat: form.luogoLat,
+      luogoLon: form.luogoLon,
       descrizione: form.descrizione.trim(),
-      link: linkSicuro(form.link),
       ripetizioni: form.ripetizioni.map((regola) => ({
         tipo: regola.tipo,
         ogni: Math.max(
@@ -1082,21 +1410,12 @@ function CentroEventi({ onClose }) {
                 />
               </label>
 
-              <label className="eventi-campo">
-                Luogo
-                <input
-                  type="text"
-                  value={form.luogo}
-                  onChange={(evento) =>
-                    cambiaCampo(
-                      "luogo",
-                      evento.target.value
-                    )
-                  }
-                  placeholder="Es. Parco Europa, Bologna"
-                  maxLength={120}
-                />
-              </label>
+              <CampoIndirizzo
+                valore={form.luogo}
+                verificato={form.luogoVerificato}
+                onCambia={cambiaLuogo}
+                onSeleziona={selezionaLuogo}
+              />
 
               <label className="eventi-campo is-largo">
                 Descrizione
@@ -1110,19 +1429,6 @@ function CentroEventi({ onClose }) {
                   }
                   placeholder="Due righe per raccontare l'evento"
                   maxLength={600}
-                />
-              </label>
-
-              <label className="eventi-campo is-largo">
-                Link
-                <input
-                  type="text"
-                  value={form.link}
-                  onChange={(evento) =>
-                    cambiaCampo("link", evento.target.value)
-                  }
-                  placeholder="Instagram, modulo o sito (facoltativo)"
-                  maxLength={300}
                 />
               </label>
             </div>
@@ -1437,15 +1743,6 @@ function CentroEventi({ onClose }) {
                   </p>
                 )}
 
-              {evento.link && (
-                <a
-                  href={linkSicuro(evento.link)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  🔗 Apri il link dell'evento
-                </a>
-              )}
             </article>
           ))}
       </section>

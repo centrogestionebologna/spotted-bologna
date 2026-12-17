@@ -93,13 +93,6 @@ export const slugCategoria = (nome) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
-export const linkSicuro = (valore) => {
-  const testo = String(valore || "").trim();
-  if (!testo) return "";
-  if (/^https?:\/\//i.test(testo)) return testo;
-  return `https://${testo}`;
-};
-
 export const nuovaRipetizione = (dataInizio = "") => ({
   tipo: "settimanale",
   ogni: 1,
