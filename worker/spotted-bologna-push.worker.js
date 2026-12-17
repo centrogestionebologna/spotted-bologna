@@ -9278,7 +9278,9 @@ const GMAIL_MESSAGGI_VISTI_MASSIMI = 400;
 const GMAIL_CARATTERI_MASSIMI = 14000;
 const EVENTI_MASSIMI_PER_MAIL = 10;
 const GIORNI_CONTROLLO_GMAIL = 7;
-const ORE_INTERVALLO_GMAIL = 20;
+const ORE_INTERVALLO_GMAIL = 23;
+const EVENTI_MASSIMI_DRIVE = 25;
+const DRIVE_IMPRONTE_MASSIME = 50;
 const TIMEOUT_IA_EVENTI_MS = 45000;
 
 const CATEGORIE_EVENTI_PREDEFINITE = [
@@ -9536,6 +9538,36 @@ async function leggiConfigGmailEventi({
     messaggiVisti = [];
   }
 
+  let driveImpronte = {};
+
+  try {
+    const letto = JSON.parse(
+      String(
+        valoreFirestore(campi.driveImpronte) || "{}"
+      )
+    );
+
+    if (
+      letto &&
+      typeof letto === "object" &&
+      !Array.isArray(letto)
+    ) {
+      driveImpronte = Object.fromEntries(
+        Object.entries(letto)
+          .filter(
+            ([chiave, valore]) =>
+              typeof chiave === "string" &&
+              chiave &&
+              typeof valore === "string" &&
+              valore
+          )
+          .slice(-DRIVE_IMPRONTE_MASSIME)
+      );
+    }
+  } catch (errore) {
+    driveImpronte = {};
+  }
+
   return {
     mittenti: String(
       valoreFirestore(campi.mittenti) || ""
@@ -9546,6 +9578,16 @@ async function leggiConfigGmailEventi({
     ),
     ultimoEsito: String(
       valoreFirestore(campi.ultimoEsito) || ""
+    ),
+    cartellaDrive: String(
+      valoreFirestore(campi.cartellaDrive) || ""
+    ).trim(),
+    driveImpronte,
+    ultimoControlloDrive: String(
+      valoreFirestore(campi.ultimoControlloDrive) || ""
+    ),
+    ultimoEsitoDrive: String(
+      valoreFirestore(campi.ultimoEsitoDrive) || ""
     )
   };
 }
@@ -9573,6 +9615,27 @@ async function salvaConfigGmailEventi({
       stringValue: String(
         configurazione.ultimoEsito || ""
       ).slice(0, 300)
+    },
+    cartellaDrive: {
+      stringValue: configurazione.cartellaDrive || ""
+    },
+    driveImpronte: {
+      stringValue: JSON.stringify(
+        Object.fromEntries(
+          Object.entries(
+            configurazione.driveImpronte || {}
+          ).slice(-DRIVE_IMPRONTE_MASSIME)
+        )
+      )
+    },
+    ultimoControlloDrive: {
+      stringValue:
+        configurazione.ultimoControlloDrive || ""
+    },
+    ultimoEsitoDrive: {
+      stringValue: String(
+        configurazione.ultimoEsitoDrive || ""
+      ).slice(0, 300)
     }
   };
 
@@ -9585,7 +9648,11 @@ async function salvaConfigGmailEventi({
   });
 }
 
-function promptEventiGmail({ categorie, oggi }) {
+function promptEventiGmail({
+  categorie,
+  oggi,
+  massimoEventi = 10
+}) {
   const elenco = categorie
     .map((categoria) => categoria.nome)
     .join(", ");
@@ -9603,7 +9670,7 @@ function promptEventiGmail({ categorie, oggi }) {
     "- descrizione: massimo due frasi. luogo: più preciso possibile, con via e numero civico se ci sono.",
     '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
     "- Ignora pubblicità, offerte, sondaggi, saluti e testi senza eventi.",
-    '- Se non trovi eventi, rispondi {"eventi":[]}. Massimo 10 eventi.'
+    `- Se non trovi eventi, rispondi {"eventi":[]}. Massimo ${massimoEventi} eventi.`
   ].join("\n");
 }
 
@@ -10429,6 +10496,50 @@ function pulisciUrlEvento(valore) {
   }
 
   return url;
+}
+
+function pulisciLinkCartellaDrive(valore) {
+  const testo = String(valore || "").trim();
+
+  if (!testo) {
+    throw erroreImportBrowser(
+      "Incolla il link della cartella Google Drive.",
+      400
+    );
+  }
+
+  let url;
+
+  try {
+    url = pulisciUrlEvento(testo);
+  } catch (errore) {
+    throw erroreImportBrowser(errore.message, 400);
+  }
+
+  const info = analizzaLinkGoogleDrive(url);
+
+  if (!info || info.tipo !== "cartella") {
+    throw erroreImportBrowser(
+      "Questo link non è una cartella Google Drive. Incolla il link di una cartella.",
+      400
+    );
+  }
+
+  return `https://drive.google.com/drive/folders/${info.id}`;
+}
+
+async function improntaTestoEventi(testo) {
+  const bytes = new TextEncoder().encode(
+    String(testo || "")
+  );
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    bytes
+  );
+
+  return [...new Uint8Array(hash)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 async function scaricaHtmlEventi(url, userAgent) {
@@ -11381,9 +11492,12 @@ async function contenutoDaLinkGoogleDrive(url, info) {
       );
     }
 
+    const testo = parti.join("\n").slice(0, 20000);
+
     return {
       tipo: "google-drive",
-      testo: parti.join("\n").slice(0, 14000)
+      testo,
+      impronta: await improntaTestoEventi(testo)
     };
   }
 
@@ -11391,13 +11505,15 @@ async function contenutoDaLinkGoogleDrive(url, info) {
     url.href,
     info
   );
+  const testo = `Google Drive (${info.tipo})\n\n${contenuto.testo}`.slice(
+    0,
+    14000
+  );
 
   return {
     tipo: "google-drive",
-    testo: `Google Drive (${info.tipo})\n\n${contenuto.testo}`.slice(
-      0,
-      14000
-    )
+    testo,
+    impronta: await improntaTestoEventi(testo)
   };
 }
 
@@ -11563,14 +11679,195 @@ async function contenutoDaLinkEventi(url) {
   return { tipo: "pagina", testo: contenuto.slice(0, 14000) };
 }
 
-async function importaEventiDaBrowser({
+const PAROLE_EVENTO_GENERICHE = new Set([
+  "dalle",
+  "alle",
+  "one",
+  "all",
+  "the",
+  "and",
+  "for",
+  "per",
+  "con",
+  "del",
+  "dal",
+  "nel",
+  "sul",
+  "tra",
+  "fra",
+  "gli",
+  "dei",
+  "che",
+  "non",
+  "una",
+  "uno",
+  "della",
+  "dello",
+  "degli",
+  "delle",
+  "nella",
+  "nelle",
+  "presso",
+  "circa",
+  "gratis",
+  "gratuito",
+  "gratuita",
+  "evento",
+  "eventi",
+  "capodanno",
+  "natale",
+  "bologna",
+  "bolognese",
+  "provincia",
+  "comune",
+  "club",
+  "live",
+  "djset",
+  "serata",
+  "serate",
+  "festa",
+  "feste",
+  "party",
+  "night",
+  "new",
+  "year",
+  "eve",
+  "2025",
+  "2026",
+  "2027",
+  "2028",
+  "ingresso",
+  "libero",
+  "libera",
+  "prevendita",
+  "tessera",
+  "posto",
+  "concerto",
+  "concerti",
+  "spettacolo",
+  "rassegna"
+]);
+
+function normalizzaTestoConfronto(valore) {
+  return String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function paroleEventoDistintive(valore) {
+  const parole = normalizzaTestoConfronto(valore)
+    .split(" ")
+    .filter(
+      (parola) =>
+        parola.length >= 3 &&
+        !PAROLE_EVENTO_GENERICHE.has(parola)
+    );
+
+  return new Set(parole);
+}
+
+function eventoGiaPresente(evento, eventiEsistenti) {
+  const titoloCandidato = normalizzaTestoConfronto(
+    evento.titolo
+  );
+
+  if (!titoloCandidato) return false;
+
+  const titoloCandidatoParole = paroleEventoDistintive(
+    evento.titolo
+  );
+  const luogoCandidatoParole = paroleEventoDistintive(
+    evento.luogo
+  );
+
+  for (const esistente of eventiEsistenti) {
+    if (
+      String(esistente.data || "") !==
+      String(evento.data || "")
+    ) {
+      continue;
+    }
+
+    const titoloEsistente = normalizzaTestoConfronto(
+      esistente.titolo
+    );
+
+    if (titoloEsistente === titoloCandidato) return true;
+
+    if (
+      titoloCandidato.length >= 12 &&
+      titoloEsistente.length >= 12 &&
+      (titoloCandidato.includes(titoloEsistente) ||
+        titoloEsistente.includes(titoloCandidato))
+    ) {
+      return true;
+    }
+
+    const titoloEsistenteParole = paroleEventoDistintive(
+      esistente.titolo
+    );
+
+    for (const parola of titoloCandidatoParole) {
+      if (titoloEsistenteParole.has(parola)) return true;
+    }
+
+    const luogoEsistenteParole = paroleEventoDistintive(
+      esistente.luogo
+    );
+    let stessoLuogo = false;
+
+    for (const parola of luogoCandidatoParole) {
+      if (luogoEsistenteParole.has(parola)) {
+        stessoLuogo = true;
+        break;
+      }
+    }
+
+    if (stessoLuogo) {
+      const oraCandidato = String(
+        evento.ora || ""
+      ).trim();
+      const oraEsistente = String(
+        esistente.ora || ""
+      ).trim();
+
+      if (
+        oraCandidato &&
+        oraCandidato === oraEsistente
+      ) {
+        return true;
+      }
+    }
+
+    if (
+      stessoLuogo &&
+      (titoloCandidatoParole.size === 0 ||
+        titoloEsistenteParole.size === 0)
+    ) {
+      for (const parola of titoloEsistenteParole) {
+        if (luogoCandidatoParole.has(parola)) return true;
+      }
+
+      for (const parola of titoloCandidatoParole) {
+        if (luogoEsistenteParole.has(parola)) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+async function creaEventiDaContenuto({
   env,
   accessToken,
-  url
+  contenuto,
+  origine = "browser",
+  messaggioVuoto = "Nessun evento trovato in questa pagina.",
+  massimoEventi = 10
 }) {
-  const urlPulita = pulisciUrlEvento(url);
-  const contenuto = await contenutoDaLinkEventi(urlPulita);
-
   const configurazioneIA =
     await leggiConfigurazioneModerazione({
       env,
@@ -11620,7 +11917,7 @@ async function importaEventiDaBrowser({
     );
   }
 
-  const chiaviEsistenti = new Set();
+  const eventiEsistenti = [];
 
   try {
     const documentiEventi =
@@ -11631,18 +11928,20 @@ async function importaEventiDaBrowser({
       });
 
     documentiEventi.forEach((documento) => {
-      const titolo = String(
-        valoreFirestore(documento.fields?.titolo) || ""
-      )
-        .trim()
-        .toLowerCase();
-      const data = String(
-        valoreFirestore(documento.fields?.data) || ""
-      ).trim();
-
-      if (titolo && data) {
-        chiaviEsistenti.add(`${titolo}|${data}`);
-      }
+      eventiEsistenti.push({
+        titolo: String(
+          valoreFirestore(documento.fields?.titolo) || ""
+        ).trim(),
+        data: String(
+          valoreFirestore(documento.fields?.data) || ""
+        ).trim(),
+        luogo: String(
+          valoreFirestore(documento.fields?.luogo) || ""
+        ).trim(),
+        ora: String(
+          valoreFirestore(documento.fields?.ora) || ""
+        ).trim()
+      });
     });
   } catch (errore) {
     console.warn(
@@ -11654,7 +11953,8 @@ async function importaEventiDaBrowser({
   const oggi = dataChiaveItalia(new Date());
   const sistema = promptEventiGmail({
     categorie: [...predefinite, ...personalizzate],
-    oggi
+    oggi,
+    massimoEventi
   });
   const rispostaIA = await generaEventiConIA({
     env,
@@ -11669,7 +11969,6 @@ async function importaEventiDaBrowser({
   const esito = {
     ok: true,
     tipo: contenuto.tipo,
-    url: urlPulita.href,
     trovati: eventiGrezzi.length,
     eventi: 0,
     duplicati: 0,
@@ -11677,7 +11976,10 @@ async function importaEventiDaBrowser({
     creati: []
   };
 
-  for (const grezzo of eventiGrezzi.slice(0, 10)) {
+  for (const grezzo of eventiGrezzi.slice(
+    0,
+    massimoEventi
+  )) {
     const evento = normalizzaEventoGrezzo(grezzo);
 
     if (!evento) {
@@ -11685,15 +11987,17 @@ async function importaEventiDaBrowser({
       continue;
     }
 
-    const chiave =
-      `${evento.titolo.toLowerCase()}|${evento.data}`;
-
-    if (chiaviEsistenti.has(chiave)) {
+    if (eventoGiaPresente(evento, eventiEsistenti)) {
       esito.duplicati += 1;
       continue;
     }
 
-    chiaviEsistenti.add(chiave);
+    eventiEsistenti.push({
+      titolo: evento.titolo,
+      data: evento.data,
+      luogo: evento.luogo,
+      ora: evento.ora
+    });
 
     let categoriaId = "";
 
@@ -11715,12 +12019,18 @@ async function importaEventiDaBrowser({
                   risolta.id
                 )}`,
               fields: {
-                nome: { stringValue: risolta.nome },
+                nome: {
+                  stringValue: risolta.nome
+                },
                 createdAt: {
-                  stringValue: new Date().toISOString()
+                  stringValue:
+                    new Date().toISOString()
                 }
               },
-              campiAggiornati: ["nome", "createdAt"]
+              campiAggiornati: [
+                "nome",
+                "createdAt"
+              ]
             });
 
             personalizzate.push({
@@ -11758,7 +12068,7 @@ async function importaEventiDaBrowser({
           evento.ripetizioni
         ),
         stato: { stringValue: "inAttesa" },
-        origine: { stringValue: "browser" },
+        origine: { stringValue: origine },
         createdAt: { stringValue: adesso }
       }
     });
@@ -11780,10 +12090,154 @@ async function importaEventiDaBrowser({
         }.`
       : esito.duplicati > 0
       ? `Nessun evento nuovo: ${esito.duplicati} erano già presenti.`
-      : "Nessun evento trovato in questa pagina.";
+      : messaggioVuoto;
 
   return esito;
 }
+
+async function importaEventiDaBrowser({
+  env,
+  accessToken,
+  url
+}) {
+  const urlPulita = pulisciUrlEvento(url);
+  const contenuto = await contenutoDaLinkEventi(urlPulita);
+  const esito = await creaEventiDaContenuto({
+    env,
+    accessToken,
+    contenuto,
+    origine: "browser"
+  });
+
+  return {
+    ...esito,
+    ok: true,
+    tipo: contenuto.tipo,
+    url: urlPulita.href
+  };
+}
+
+/*
+ * Controllo della cartella Google Drive salvata: se il contenuto non
+ * e' cambiato non chiama l'IA, se e' cambiato crea solo gli eventi
+ * nuovi con stato "inAttesa".
+ */
+async function importaEventiDrive({
+  env,
+  accessToken,
+  cartella,
+  forza = true
+}) {
+  const configGmail = await leggiConfigGmailEventi({
+    env,
+    accessToken
+  });
+  const link =
+    cartella !== undefined
+      ? pulisciLinkCartellaDrive(cartella)
+      : configGmail.cartellaDrive;
+
+  if (!link) {
+    throw erroreImportBrowser(
+      "Incolla e salva il link della cartella Google Drive.",
+      400
+    );
+  }
+
+  const url = new URL(link);
+  const info = analizzaLinkGoogleDrive(url);
+  const chiave = info?.id || link;
+  const adesso = new Date().toISOString();
+
+  try {
+    const contenuto = await contenutoDaLinkGoogleDrive(
+      url,
+      info
+    );
+    const impronta =
+      contenuto.impronta ||
+      (await improntaTestoEventi(contenuto.testo));
+    let esito;
+
+    if (
+      !forza &&
+      configGmail.driveImpronte?.[chiave] === impronta
+    ) {
+      esito = {
+        ok: true,
+        tipo: "google-drive",
+        url: link,
+        trovati: 0,
+        eventi: 0,
+        duplicati: 0,
+        saltati: 0,
+        creati: [],
+        nessunaNovita: true,
+        messaggio:
+          "Nessuna novità nella cartella Google Drive."
+      };
+    } else {
+      esito = await creaEventiDaContenuto({
+        env,
+        accessToken,
+        contenuto,
+        origine: "drive",
+        messaggioVuoto:
+          "Nessun evento trovato nei file della cartella.",
+        massimoEventi: EVENTI_MASSIMI_DRIVE
+      });
+      esito.tipo = "google-drive";
+      esito.url = link;
+      configGmail.driveImpronte = Object.fromEntries(
+        Object.entries({
+          ...(configGmail.driveImpronte || {}),
+          [chiave]: impronta
+        }).slice(-DRIVE_IMPRONTE_MASSIME)
+      );
+    }
+
+    configGmail.cartellaDrive = link;
+    configGmail.ultimoControlloDrive = adesso;
+    configGmail.ultimoEsitoDrive = esito.messaggio;
+
+    try {
+      await salvaConfigGmailEventi({
+        env,
+        accessToken,
+        configurazione: configGmail
+      });
+    } catch (errore) {
+      console.warn(
+        "Stato controllo Drive non salvato:",
+        errore.message
+      );
+    }
+
+    esito.ultimoControllo = adesso;
+    return esito;
+  } catch (errore) {
+    configGmail.ultimoControlloDrive = adesso;
+    configGmail.ultimoEsitoDrive = `Errore: ${
+      errore.message || "controllo non riuscito"
+    }`.slice(0, 300);
+
+    try {
+      await salvaConfigGmailEventi({
+        env,
+        accessToken,
+        configurazione: configGmail
+      });
+    } catch (erroreSalvataggio) {
+      console.warn(
+        "Stato controllo Drive non salvato:",
+        erroreSalvataggio.message
+      );
+    }
+
+    throw errore;
+  }
+}
+
 
 /*
  * Legge le newsletter recenti e crea gli eventi trovati con stato
@@ -12305,6 +12759,82 @@ async function importaEventiGmailAutomatica(env) {
   });
 }
 
+/* Controllo automatico della cartella Drive: circa una volta al giorno. */
+async function importaEventiDriveAutomatica(env) {
+  const serviceAccount = JSON.parse(
+    env.FIREBASE_SERVICE_ACCOUNT
+  );
+  const accessToken = await ottieniAccessToken(
+    serviceAccount
+  );
+  const configGmail = await leggiConfigGmailEventi({
+    env,
+    accessToken
+  });
+
+  if (!configGmail.cartellaDrive) return;
+
+  if (configGmail.ultimoControlloDrive) {
+    const ultimo = Date.parse(
+      configGmail.ultimoControlloDrive
+    );
+
+    if (
+      Number.isFinite(ultimo) &&
+      Date.now() - ultimo <
+        ORE_INTERVALLO_GMAIL * 60 * 60 * 1000
+    ) {
+      return;
+    }
+  }
+
+  const configurazioneIA =
+    await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
+
+  if (
+    !moderazioneDisponibile({
+      env,
+      configurazione: configurazioneIA
+    })
+  ) {
+    return;
+  }
+
+  await importaEventiDrive({
+    env,
+    accessToken,
+    forza: false
+  });
+}
+
+/*
+ * Controllo giornaliero di Gmail e Google Drive. I due controlli
+ * girano uno dopo l'altro perche' salvano lo stesso documento di
+ * configurazione.
+ */
+async function eseguiControlliAutomaticiEventi(env) {
+  try {
+    await importaEventiGmailAutomatica(env);
+  } catch (errore) {
+    console.error(
+      "Errore controllo automatico Gmail:",
+      errore
+    );
+  }
+
+  try {
+    await importaEventiDriveAutomatica(env);
+  } catch (errore) {
+    console.error(
+      "Errore controllo automatico Drive:",
+      errore
+    );
+  }
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -12378,14 +12908,14 @@ export default {
       );
 
     /*
-     * Una volta al giorno, se c'è Gmail, cerca eventi nelle
-     * newsletter nuove e li salva come "inAttesa".
+     * Una volta al giorno cerca eventi nelle newsletter Gmail e
+     * nella cartella Google Drive, e li salva come "inAttesa".
      */
-    const importEventiGmail =
-      importaEventiGmailAutomatica(env).catch(
+    const controlliEventi =
+      eseguiControlliAutomaticiEventi(env).catch(
         (errore) => {
           console.error(
-            "Errore import eventi Gmail:",
+            "Errore controlli automatici eventi:",
             errore
           );
         }
@@ -12397,14 +12927,14 @@ export default {
       ctx.waitUntil(analisiInstagram);
       ctx.waitUntil(recuperoNotifiche);
       ctx.waitUntil(verificaModerazione);
-      ctx.waitUntil(importEventiGmail);
+      ctx.waitUntil(controlliEventi);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
       await analisiInstagram;
       await recuperoNotifiche;
       await verificaModerazione;
-      await importEventiGmail;
+      await controlliEventi;
     }
   },
 
@@ -12781,7 +13311,13 @@ export default {
               ultimoControllo:
                 configGmail.ultimoControllo,
               ultimoEsito: configGmail.ultimoEsito,
-              gmailCollegato: gmailConfigurato(env)
+              gmailCollegato: gmailConfigurato(env),
+              cartellaDrive:
+                configGmail.cartellaDrive,
+              ultimoControlloDrive:
+                configGmail.ultimoControlloDrive,
+              ultimoEsitoDrive:
+                configGmail.ultimoEsitoDrive
             },
             200,
             origin,
@@ -12793,9 +13329,30 @@ export default {
           .json()
           .catch(() => ({}));
 
-        configGmail.mittenti = ripulisciMittenti(
-          corpo.mittenti
-        );
+        if (corpo.mittenti !== undefined) {
+          configGmail.mittenti = ripulisciMittenti(
+            corpo.mittenti
+          );
+        }
+
+        if (corpo.cartellaDrive !== undefined) {
+          try {
+            configGmail.cartellaDrive =
+              pulisciLinkCartellaDrive(
+                corpo.cartellaDrive
+              );
+          } catch (erroreCartella) {
+            return rispostaJson(
+              {
+                success: false,
+                error: erroreCartella.message
+              },
+              400,
+              origin,
+              env
+            );
+          }
+        }
 
         await salvaConfigGmailEventi({
           env,
@@ -12808,7 +13365,9 @@ export default {
             success: true,
             mittenti: elencoMittenti(
               configGmail.mittenti
-            )
+            ),
+            cartellaDrive:
+              configGmail.cartellaDrive
           },
           200,
           origin,
@@ -12904,6 +13463,82 @@ export default {
             error:
               errore.message ||
               "Import eventi da Gmail non riuscito."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Controllo eventi dalla cartella Google Drive salvata (solo
+     * admin). Aggiorna lo stato mostrato nella card Controlli
+     * automatici e crea gli eventi nuovi come "inAttesa".
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/drive"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const esito = await importaEventiDrive({
+          env,
+          accessToken,
+          ...(corpo.url !== undefined
+            ? { cartella: corpo.url }
+            : {}),
+          forza: corpo.forza !== false
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...esito
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/drive:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Controllo eventi da Google Drive non riuscito."
           },
           errore.stato || 500,
           origin,

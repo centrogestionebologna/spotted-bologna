@@ -400,6 +400,21 @@ function CentroEventi() {
     useState("");
   const [ultimoEsitoGmail, setUltimoEsitoGmail] =
     useState("");
+  const [gmailCollegato, setGmailCollegato] = useState(null);
+
+  const [cartellaDrive, setCartellaDrive] = useState("");
+  const [salvandoCartella, setSalvandoCartella] =
+    useState(false);
+  const [esitoCartella, setEsitoCartella] = useState("");
+  const [erroreCartella, setErroreCartella] = useState("");
+  const [controllandoDrive, setControllandoDrive] =
+    useState(false);
+  const [esitoDrive, setEsitoDrive] = useState("");
+  const [erroreDrive, setErroreDrive] = useState("");
+  const [ultimoControlloDrive, setUltimoControlloDrive] =
+    useState("");
+  const [ultimoEsitoDrive, setUltimoEsitoDrive] =
+    useState("");
 
   const [categoriaAttiva, setCategoriaAttiva] =
     useState("tutte");
@@ -485,6 +500,16 @@ function CentroEventi() {
       );
       setUltimoControlloGmail(dati.ultimoControllo || "");
       setUltimoEsitoGmail(dati.ultimoEsito || "");
+      setGmailCollegato(
+        typeof dati.gmailCollegato === "boolean"
+          ? dati.gmailCollegato
+          : null
+      );
+      setCartellaDrive(dati.cartellaDrive || "");
+      setUltimoControlloDrive(
+        dati.ultimoControlloDrive || ""
+      );
+      setUltimoEsitoDrive(dati.ultimoEsitoDrive || "");
     } catch (erroreConfig) {
       console.warn(
         "Configurazione Gmail non letta:",
@@ -955,6 +980,99 @@ function CentroEventi() {
     }
   };
 
+  const salvaCartellaDrive = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    setEsitoCartella("");
+    setErroreCartella("");
+
+    const link = cartellaDrive.trim();
+
+    if (!link) {
+      setErroreCartella(
+        "Incolla il link della cartella Google Drive."
+      );
+      return;
+    }
+
+    setSalvandoCartella(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail/config",
+        {
+          method: "POST",
+          body: JSON.stringify({ cartellaDrive: link })
+        }
+      );
+
+      setCartellaDrive(dati?.cartellaDrive || link);
+      setEsitoCartella(
+        "Cartella salvata. Il controllo automatico parte ogni giorno."
+      );
+    } catch (erroreCartellaSalvataggio) {
+      console.error(
+        "Errore nel salvataggio della cartella Drive:",
+        erroreCartellaSalvataggio
+      );
+      setErroreCartella(
+        erroreCartellaSalvataggio.message ||
+          "Non è stato possibile salvare la cartella."
+      );
+    } finally {
+      setSalvandoCartella(false);
+    }
+  };
+
+  const controllaDrive = async () => {
+    setEsitoDrive("");
+    setErroreDrive("");
+
+    const link = cartellaDrive.trim();
+
+    if (!link) {
+      setErroreDrive(
+        "Incolla e salva il link della cartella Google Drive."
+      );
+      return;
+    }
+
+    setControllandoDrive(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/drive",
+        {
+          method: "POST",
+          body: JSON.stringify({ url: link })
+        }
+      );
+
+      setEsitoDrive(dati?.messaggio || "Controllo completato.");
+
+      if (dati?.ultimoControllo) {
+        setUltimoControlloDrive(dati.ultimoControllo);
+      }
+
+      if (dati?.messaggio) {
+        setUltimoEsitoDrive(dati.messaggio);
+      }
+
+      await caricaDati();
+    } catch (erroreControlloDrive) {
+      console.error(
+        "Errore nel controllo della cartella Drive:",
+        erroreControlloDrive
+      );
+      setErroreDrive(
+        erroreControlloDrive.message ||
+          "Non è stato possibile controllare la cartella Drive."
+      );
+      await caricaConfigGmail();
+    } finally {
+      setControllandoDrive(false);
+    }
+  };
+
   const importaDalBrowser = async (eventoModulo) => {
     eventoModulo.preventDefault();
 
@@ -1135,6 +1253,136 @@ function CentroEventi() {
         </p>
       )}
 
+      <section className="eventi-sezione eventi-auto">
+        <div className="eventi-sezione-testa">
+          <h2>CONTROLLI AUTOMATICI</h2>
+          <span className="eventi-auto-ogni">Ogni giorno</span>
+        </div>
+
+        <p className="eventi-aiuto">
+          Ogni giorno il Worker controlla da solo le newsletter in
+          Gmail e i file della cartella Google Drive. Gli eventi
+          trovati arrivano tra gli eventi con l'etichetta «Da
+          controllare».
+        </p>
+
+        <div className="eventi-auto-riga">
+          <div className="eventi-auto-testo">
+            <strong>Gmail</strong>
+            <p className="eventi-aiuto">
+              {gmailCollegato === true
+                ? "Collegato in lettura."
+                : gmailCollegato === false
+                ? "Non collegato: mancano i segreti Gmail nel Worker."
+                : "Stato non letto."}{" "}
+              {ultimoControlloGmail
+                ? `Ultimo controllo: ${formattaControlloGmail(
+                    ultimoControlloGmail
+                  )}.`
+                : "Nessun controllo ancora."}{" "}
+              {ultimoEsitoGmail}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="eventi-btn"
+            onClick={importaGmail}
+            disabled={importando || salvandoMittente}
+          >
+            {importando ? "Controllo..." : "Controlla ora"}
+          </button>
+        </div>
+
+        {esitoImport && (
+          <p className="eventi-import-esito" role="status">
+            {esitoImport}
+          </p>
+        )}
+
+        {erroreImport && (
+          <p className="eventi-errore" role="alert">
+            {erroreImport}
+          </p>
+        )}
+
+        <div className="eventi-auto-riga">
+          <div className="eventi-auto-testo">
+            <strong>Google Drive</strong>
+            <p className="eventi-aiuto">
+              {ultimoControlloDrive
+                ? `Ultimo controllo: ${formattaControlloGmail(
+                    ultimoControlloDrive
+                  )}.`
+                : "Nessun controllo ancora."}{" "}
+              {ultimoEsitoDrive}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="eventi-btn"
+            onClick={controllaDrive}
+            disabled={controllandoDrive || salvandoCartella}
+          >
+            {controllandoDrive
+              ? "Controllo..."
+              : "Controlla ora"}
+          </button>
+        </div>
+
+        <form
+          className="eventi-mittente-form"
+          onSubmit={salvaCartellaDrive}
+        >
+          <input
+            type="text"
+            inputMode="url"
+            value={cartellaDrive}
+            onChange={(evento) =>
+              setCartellaDrive(evento.target.value)
+            }
+            placeholder="https://drive.google.com/drive/folders/..."
+            aria-label="Link della cartella Google Drive da controllare ogni giorno"
+            maxLength={500}
+            disabled={salvandoCartella || controllandoDrive}
+          />
+          <button
+            type="submit"
+            className="eventi-btn"
+            disabled={salvandoCartella || controllandoDrive}
+          >
+            {salvandoCartella
+              ? "Salvataggio..."
+              : "Salva cartella"}
+          </button>
+        </form>
+
+        {esitoCartella && (
+          <p className="eventi-import-esito" role="status">
+            {esitoCartella}
+          </p>
+        )}
+
+        {erroreCartella && (
+          <p className="eventi-errore" role="alert">
+            {erroreCartella}
+          </p>
+        )}
+
+        {esitoDrive && (
+          <p className="eventi-import-esito" role="status">
+            {esitoDrive}
+          </p>
+        )}
+
+        {erroreDrive && (
+          <p className="eventi-errore" role="alert">
+            {erroreDrive}
+          </p>
+        )}
+      </section>
+
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Categorie</h2>
@@ -1239,18 +1487,7 @@ function CentroEventi() {
 
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
-          <h2>Importa da Gmail</h2>
-
-          <button
-            type="button"
-            className="eventi-btn eventi-btn-principale"
-            onClick={importaGmail}
-            disabled={importando || salvandoMittente}
-          >
-            {importando
-              ? "Controllo newsletter..."
-              : "📥 Controlla newsletter"}
-          </button>
+          <h2>Mittenti Gmail</h2>
         </div>
 
         <p className="eventi-aiuto">
@@ -1324,30 +1561,6 @@ function CentroEventi() {
           </label>
         </div>
 
-        {ultimoControlloGmail && (
-          <p className="eventi-aiuto">
-            Ultimo controllo:{" "}
-            {formattaControlloGmail(ultimoControlloGmail)}
-            {ultimoEsitoGmail
-              ? ` · ${ultimoEsitoGmail}`
-              : ""}
-          </p>
-        )}
-
-        {esitoImport && (
-          <p
-            className="eventi-import-esito"
-            role="status"
-          >
-            {esitoImport}
-          </p>
-        )}
-
-        {erroreImport && (
-          <p className="eventi-errore" role="alert">
-            {erroreImport}
-          </p>
-        )}
       </section>
 
       <section className="eventi-sezione">

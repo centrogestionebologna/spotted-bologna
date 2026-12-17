@@ -11228,6 +11228,47 @@ details summary {
   font-size: 15px;
 }
 
+.eventi-auto-ogni {
+  flex: 0 0 auto;
+
+  padding: 3px 9px;
+
+  border-radius: 999px;
+  background: rgba(244, 197, 66, 0.14);
+
+  color: #f4d77a;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.eventi-auto-riga {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+
+  margin: 10px 0 0;
+  padding-top: 10px;
+
+  border-top: 1px solid #23232a;
+}
+
+.eventi-auto-testo {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.eventi-auto-testo strong {
+  color: #f2f2f2;
+  font-size: 13px;
+}
+
+.eventi-auto-testo .eventi-aiuto {
+  margin: 3px 0 0;
+}
+
 .eventi-btn {
   flex: 0 0 auto;
 
