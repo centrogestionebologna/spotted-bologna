@@ -18,6 +18,7 @@ import QuestionBox from "./components/QuestionBox";
 import RiverChat from "./components/RiverChat";
 import DirectChats from "./components/DirectChats";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
+import CentroEventi from "./components/CentroEventi";
 import { creaImmagineSpotted } from "./utils/immagineSpotted";
 import { esportaJpeg } from "./utils/esportaJpeg";
 import { creaCaptionInstagram } from "./utils/captionInstagram";
@@ -597,6 +598,14 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     useState(false);
   const [chatTemporaneaAperta, setChatTemporaneaAperta] =
     useState(false);
+
+  /*
+   * Centro eventi: per ora solo admin. Si apre con uno swipe verso
+   * sinistra ancora una volta dalla schermata Direct (chat e gruppi)
+   * e si chiude con uno swipe verso destra.
+   */
+  const [paginaEventiAperta, setPaginaEventiAperta] =
+    useState(false);
   const swipePagina = useRef(null);
 
   /* Il primo accesso (nickname e notifiche) viene prima di tutto. */
@@ -708,12 +717,27 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     /* Verso sinistra: dal feed si apre il Direct, solo con l'accesso. */
     if (dx < 0) {
-      if (schermataDirect || adminHubAperto) return;
+      if (adminHubAperto || paginaEventiAperta) return;
+
+      if (schermataDirect) {
+        /* Ancora a sinistra dal Direct: centro eventi, solo admin. */
+        if (isAdmin) {
+          setPaginaEventiAperta(true);
+        }
+
+        return;
+      }
 
       if (user && savedNickname && !onboardingInCorso) {
         setSchermataDirect(true);
       }
 
+      return;
+    }
+
+    /* Verso destra: dal centro eventi si torna al Direct. */
+    if (paginaEventiAperta) {
+      setPaginaEventiAperta(false);
       return;
     }
 
@@ -849,6 +873,13 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       document.body.style.overflow = precedente;
     };
   }, [adminHubAperto]);
+
+  /* Il centro eventi vive solo dentro il Direct e solo per gli admin. */
+  useEffect(() => {
+    if (!schermataDirect || !isAdmin) {
+      setPaginaEventiAperta(false);
+    }
+  }, [schermataDirect, isAdmin]);
 
   /*
    * Manutenzione: quando è attiva il sito risponde solo agli admin.
@@ -7897,7 +7928,11 @@ setRicercaSpotted(e.target.value)
 
       <div className="direct-testa-testi">
         <h1>Direct</h1>
-        <p>Chat dei gruppi e chat temporanea</p>
+        <p>
+          Chat dei gruppi e chat temporanea
+          {isAdmin &&
+            " · swipe a sinistra per il centro eventi"}
+        </p>
       </div>
 
       <button
@@ -8201,6 +8236,13 @@ setRicercaSpotted(e.target.value)
 )}
 
   </div>
+)}
+
+{/* Centro eventi: solo admin, sopra il Direct. */}
+{isAdmin && schermataDirect && paginaEventiAperta && (
+  <CentroEventi
+    onClose={() => setPaginaEventiAperta(false)}
+  />
 )}
 
 {/* Controllo dello spotted in corso: evita invii ripetuti. */}

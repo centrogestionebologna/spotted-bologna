@@ -1,0 +1,1107 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState
+} from "react";
+
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  setDoc,
+  updateDoc
+} from "../datiSql";
+import { db } from "../firebase";
+import {
+  CATEGORIE_PREDEFINITE,
+  dataDaIso,
+  descriviRipetizione,
+  formattaDataIso,
+  GIORNI_SETTIMANA,
+  giornoSettimana,
+  linkSicuro,
+  nuovaRipetizione,
+  oggiIso,
+  prossimeOccorrenze,
+  slugCategoria
+} from "../utils/eventi";
+
+/*
+ * Centro di selezione eventi: per ora si apre solo agli admin, con uno
+ * swipe verso sinistra dalla schermata Direct (chat e gruppi). Gli
+ * eventi si organizzano per categorie e possono avere piu' ripetizioni
+ * personalizzate.
+ */
+
+const eventoVuoto = (categoria) => ({
+  titolo: "",
+  categoria: categoria || "",
+  data: oggiIso(),
+  ora: "",
+  luogo: "",
+  descrizione: "",
+  link: "",
+  ripetizioni: []
+});
+
+function CentroEventi({ onClose }) {
+  const [eventi, setEventi] = useState([]);
+  const [categorieCustom, setCategorieCustom] = useState([]);
+  const [caricamento, setCaricamento] = useState(true);
+  const [errore, setErrore] = useState("");
+
+  const [categoriaAttiva, setCategoriaAttiva] =
+    useState("tutte");
+  const [mostraNuovaCategoria, setMostraNuovaCategoria] =
+    useState(false);
+  const [nuovaCategoria, setNuovaCategoria] = useState("");
+  const [erroreCategoria, setErroreCategoria] =
+    useState("");
+
+  const [eventoInModifica, setEventoInModifica] =
+    useState(null);
+  const [form, setForm] = useState(eventoVuoto(""));
+  const [erroreForm, setErroreForm] = useState("");
+  const [salvataggio, setSalvataggio] = useState(false);
+
+  const caricaDati = useCallback(async () => {
+    setCaricamento(true);
+
+    try {
+      const [categorieSnap, eventiSnap] = await Promise.all([
+        getDocs(collection(db, "eventiCategorie")),
+        getDocs(collection(db, "eventi"))
+      ]);
+
+      const listaCategorie = [];
+
+      categorieSnap.forEach((documento) => {
+        const dati = documento.data() || {};
+
+        if (dati.nome) {
+          listaCategorie.push({
+            id: documento.id,
+            nome: String(dati.nome),
+            createdAt: dati.createdAt || ""
+          });
+        }
+      });
+
+      listaCategorie.sort(
+        (a, b) =>
+          String(a.createdAt).localeCompare(
+            String(b.createdAt)
+          ) || a.nome.localeCompare(b.nome, "it")
+      );
+
+      const listaEventi = [];
+
+      eventiSnap.forEach((documento) => {
+        listaEventi.push({
+          id: documento.id,
+          ...(documento.data() || {})
+        });
+      });
+
+      setCategorieCustom(listaCategorie);
+      setEventi(listaEventi);
+      setErrore("");
+    } catch (erroreCaricamento) {
+      console.error(
+        "Errore nel caricamento del centro eventi:",
+        erroreCaricamento
+      );
+      setErrore(
+        "Non è stato possibile caricare gli eventi. Controlla la connessione e riprova."
+      );
+    } finally {
+      setCaricamento(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    caricaDati();
+  }, [caricaDati]);
+
+  const categorie = useMemo(() => {
+    const elenco = CATEGORIE_PREDEFINITE.map((categoria) => ({
+      ...categoria,
+      predefinita: true
+    }));
+
+    categorieCustom.forEach((categoria) => {
+      elenco.push({
+        id: categoria.id,
+        nome: categoria.nome,
+        predefinita: false
+      });
+    });
+
+    return elenco;
+  }, [categorieCustom]);
+
+  const nomiCategorie = useMemo(() => {
+    const mappa = new Map();
+    categorie.forEach((categoria) => {
+      mappa.set(categoria.id, categoria.nome);
+    });
+    return mappa;
+  }, [categorie]);
+
+  const nomeCategoria = useCallback(
+    (id) => nomiCategorie.get(id) || "Senza categoria",
+    [nomiCategorie]
+  );
+
+  const conteggioPerCategoria = useMemo(() => {
+    const conteggi = new Map();
+
+    eventi.forEach((evento) => {
+      const chiave = evento.categoria || "";
+      conteggi.set(chiave, (conteggi.get(chiave) || 0) + 1);
+    });
+
+    return conteggi;
+  }, [eventi]);
+
+  const eventiFiltrati = useMemo(() => {
+    const oggi = oggiIso();
+
+    return eventi
+      .filter(
+        (evento) =>
+          categoriaAttiva === "tutte" ||
+          evento.categoria === categoriaAttiva
+      )
+      .map((evento) => ({
+        ...evento,
+        prossime: prossimeOccorrenze(evento, oggi, 6)
+      }))
+      .sort((a, b) => {
+        const dataA = a.prossime[0] || "9999-12-31";
+        const dataB = b.prossime[0] || "9999-12-31";
+
+        if (dataA !== dataB) return dataA.localeCompare(dataB);
+
+        return String(a.titolo || "").localeCompare(
+          String(b.titolo || ""),
+          "it"
+        );
+      });
+  }, [eventi, categoriaAttiva]);
+
+  const anteprimaDate = useMemo(() => {
+    if (!eventoInModifica || !dataDaIso(form.data)) return [];
+
+    return prossimeOccorrenze(
+      { data: form.data, ripetizioni: form.ripetizioni },
+      form.data,
+      8
+    );
+  }, [eventoInModifica, form.data, form.ripetizioni]);
+
+  const apriNuovoEvento = () => {
+    const iniziale =
+      categoriaAttiva !== "tutte"
+        ? categoriaAttiva
+        : categorie[0]?.id || "";
+
+    setForm(eventoVuoto(iniziale));
+    setErroreForm("");
+    setEventoInModifica("nuovo");
+  };
+
+  const apriModifica = (evento) => {
+    setForm({
+      titolo: evento.titolo || "",
+      categoria: evento.categoria || categorie[0]?.id || "",
+      data: evento.data || oggiIso(),
+      ora: evento.ora || "",
+      luogo: evento.luogo || "",
+      descrizione: evento.descrizione || "",
+      link: evento.link || "",
+      ripetizioni: Array.isArray(evento.ripetizioni)
+        ? evento.ripetizioni.map((regola) => ({
+            tipo: regola.tipo || "giornaliera",
+            ogni: Math.max(1, Number(regola.ogni) || 1),
+            giorni: Array.isArray(regola.giorni)
+              ? regola.giorni.map(Number)
+              : [],
+            fine: regola.fine || "",
+            volte: Math.max(0, Number(regola.volte) || 0)
+          }))
+        : []
+    });
+    setErroreForm("");
+    setEventoInModifica(evento.id);
+  };
+
+  const chiudiForm = () => {
+    setEventoInModifica(null);
+    setErroreForm("");
+  };
+
+  const cambiaCampo = (campo, valore) => {
+    setForm((precedente) => ({
+      ...precedente,
+      [campo]: valore
+    }));
+  };
+
+  const aggiungiRipetizione = () => {
+    setForm((precedente) => ({
+      ...precedente,
+      ripetizioni: [
+        ...precedente.ripetizioni,
+        nuovaRipetizione(precedente.data)
+      ]
+    }));
+  };
+
+  const aggiornaRipetizione = (indice, modifiche) => {
+    setForm((precedente) => ({
+      ...precedente,
+      ripetizioni: precedente.ripetizioni.map((regola, i) =>
+        i === indice ? { ...regola, ...modifiche } : regola
+      )
+    }));
+  };
+
+  const rimuoviRipetizione = (indice) => {
+    setForm((precedente) => ({
+      ...precedente,
+      ripetizioni: precedente.ripetizioni.filter(
+        (regola, i) => i !== indice
+      )
+    }));
+  };
+
+  const alternaGiorno = (indice, giorno) => {
+    setForm((precedente) => ({
+      ...precedente,
+      ripetizioni: precedente.ripetizioni.map((regola, i) => {
+        if (i !== indice) return regola;
+
+        const giorni = new Set(
+          (regola.giorni || []).map(Number)
+        );
+
+        if (giorni.has(giorno)) {
+          giorni.delete(giorno);
+        } else {
+          giorni.add(giorno);
+        }
+
+        return {
+          ...regola,
+          giorni: [...giorni].sort((a, b) => a - b)
+        };
+      })
+    }));
+  };
+
+  const salvaEvento = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    setErroreForm("");
+
+    const titolo = form.titolo.trim();
+
+    if (!titolo) {
+      setErroreForm("Scrivi il titolo dell'evento.");
+      return;
+    }
+
+    if (!form.categoria) {
+      setErroreForm("Scegli una categoria.");
+      return;
+    }
+
+    if (!dataDaIso(form.data)) {
+      setErroreForm("Scegli una data valida.");
+      return;
+    }
+
+    const senzaGiorni = form.ripetizioni.find(
+      (regola) =>
+        regola.tipo === "settimanale" &&
+        (!regola.giorni || regola.giorni.length === 0)
+    );
+
+    if (senzaGiorni) {
+      setErroreForm(
+        "Scegli almeno un giorno per ogni ripetizione settimanale."
+      );
+      return;
+    }
+
+    const fineNonValida = form.ripetizioni.find(
+      (regola) => regola.fine && regola.fine < form.data
+    );
+
+    if (fineNonValida) {
+      setErroreForm(
+        "La data finale di una ripetizione non può venire prima della data dell'evento."
+      );
+      return;
+    }
+
+    const dati = {
+      titolo,
+      categoria: form.categoria,
+      data: form.data,
+      ora: form.ora || "",
+      luogo: form.luogo.trim(),
+      descrizione: form.descrizione.trim(),
+      link: linkSicuro(form.link),
+      ripetizioni: form.ripetizioni.map((regola) => ({
+        tipo: regola.tipo,
+        ogni: Math.max(
+          1,
+          Math.trunc(Number(regola.ogni) || 1)
+        ),
+        giorni:
+          regola.tipo === "settimanale"
+            ? [...(regola.giorni || [])]
+                .map(Number)
+                .sort((a, b) => a - b)
+            : [],
+        fine: regola.fine || "",
+        volte: Math.max(
+          0,
+          Math.trunc(Number(regola.volte) || 0)
+        )
+      }))
+    };
+
+    setSalvataggio(true);
+
+    try {
+      if (eventoInModifica === "nuovo") {
+        await addDoc(collection(db, "eventi"), {
+          ...dati,
+          createdAt: new Date().toISOString()
+        });
+      } else {
+        await updateDoc(doc(db, "eventi", eventoInModifica), {
+          ...dati,
+          updatedAt: new Date().toISOString()
+        });
+      }
+
+      setEventoInModifica(null);
+      await caricaDati();
+    } catch (erroreSalvataggio) {
+      console.error(
+        "Errore nel salvataggio dell'evento:",
+        erroreSalvataggio
+      );
+      setErroreForm(
+        "Non è stato possibile salvare l'evento. Riprova."
+      );
+    } finally {
+      setSalvataggio(false);
+    }
+  };
+
+  const eliminaEvento = async (evento) => {
+    if (
+      !window.confirm(
+        `Eliminare l'evento "${evento.titolo}"?`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      await deleteDoc(doc(db, "eventi", evento.id));
+
+      if (eventoInModifica === evento.id) {
+        setEventoInModifica(null);
+      }
+
+      await caricaDati();
+    } catch (erroreEliminazione) {
+      console.error(
+        "Errore nell'eliminazione dell'evento:",
+        erroreEliminazione
+      );
+      setErrore(
+        "Non è stato possibile eliminare l'evento."
+      );
+    }
+  };
+
+  const aggiungiCategoria = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    setErroreCategoria("");
+
+    const nome = nuovaCategoria.trim();
+
+    if (!nome) return;
+
+    const id = slugCategoria(nome);
+
+    if (!id) {
+      setErroreCategoria("Scrivi un nome valido.");
+      return;
+    }
+
+    const esisteGia = categorie.some(
+      (categoria) =>
+        categoria.id === id ||
+        categoria.nome.toLowerCase() === nome.toLowerCase()
+    );
+
+    if (esisteGia) {
+      setErroreCategoria("Questa categoria esiste già.");
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, "eventiCategorie", id), {
+        nome,
+        createdAt: new Date().toISOString()
+      });
+      setNuovaCategoria("");
+      setMostraNuovaCategoria(false);
+      await caricaDati();
+    } catch (erroreCategoria) {
+      console.error(
+        "Errore nell'aggiunta della categoria:",
+        erroreCategoria
+      );
+      setErroreCategoria(
+        "Non è stato possibile aggiungere la categoria."
+      );
+    }
+  };
+
+  const eliminaCategoria = async (categoria) => {
+    if (categoria.predefinita) return;
+
+    if (
+      !window.confirm(
+        `Rimuovere la categoria "${categoria.nome}"? Gli eventi restano, ma senza categoria.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      await deleteDoc(
+        doc(db, "eventiCategorie", categoria.id)
+      );
+
+      if (categoriaAttiva === categoria.id) {
+        setCategoriaAttiva("tutte");
+      }
+
+      await caricaDati();
+    } catch (erroreCategoria) {
+      console.error(
+        "Errore nella rimozione della categoria:",
+        erroreCategoria
+      );
+      setErroreCategoria(
+        "Non è stato possibile rimuovere la categoria."
+      );
+    }
+  };
+
+  const unitaRipetizione =
+    form.ripetizioni.length > 0
+      ? {
+          giornaliera: "giorni",
+          settimanale: "settimane",
+          mensile: "mesi"
+        }
+      : {};
+
+  return (
+    <div
+      className="eventi-pagina"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Centro eventi"
+    >
+      <div className="eventi-testa">
+        <button
+          type="button"
+          className="eventi-indietro"
+          aria-label="Torna alle chat"
+          onClick={onClose}
+        >
+          ←
+        </button>
+
+        <div className="eventi-testa-testi">
+          <span className="eventi-eyebrow">Solo admin</span>
+          <h1>Centro eventi</h1>
+          <p>Swipe a destra per tornare alle chat</p>
+        </div>
+
+        <button
+          type="button"
+          className="eventi-chiudi"
+          aria-label="Chiudi il centro eventi"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+
+      {errore && (
+        <p className="eventi-errore" role="alert">
+          {errore}
+        </p>
+      )}
+
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>Categorie</h2>
+
+          <button
+            type="button"
+            className="eventi-btn"
+            onClick={() => {
+              setMostraNuovaCategoria((valore) => !valore);
+              setErroreCategoria("");
+            }}
+          >
+            {mostraNuovaCategoria
+              ? "Annulla"
+              : "+ Nuova categoria"}
+          </button>
+        </div>
+
+        <div className="eventi-categorie">
+          <button
+            type="button"
+            className={`eventi-categoria${
+              categoriaAttiva === "tutte"
+                ? " is-attiva"
+                : ""
+            }`}
+            onClick={() => setCategoriaAttiva("tutte")}
+          >
+            Tutte
+            <span>{eventi.length}</span>
+          </button>
+
+          {categorie.map((categoria) => (
+            <span
+              key={categoria.id}
+              className="eventi-categoria-wrap"
+            >
+              <button
+                type="button"
+                className={`eventi-categoria${
+                  categoriaAttiva === categoria.id
+                    ? " is-attiva"
+                    : ""
+                }`}
+                onClick={() =>
+                  setCategoriaAttiva(categoria.id)
+                }
+              >
+                {categoria.nome}
+                <span>
+                  {conteggioPerCategoria.get(categoria.id) ||
+                    0}
+                </span>
+              </button>
+
+              {!categoria.predefinita && (
+                <button
+                  type="button"
+                  className="eventi-categoria-rimuovi"
+                  aria-label={`Rimuovi categoria ${categoria.nome}`}
+                  onClick={() =>
+                    eliminaCategoria(categoria)
+                  }
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+
+        {mostraNuovaCategoria && (
+          <form
+            className="eventi-nuova-categoria"
+            onSubmit={aggiungiCategoria}
+          >
+            <input
+              type="text"
+              value={nuovaCategoria}
+              onChange={(evento) =>
+                setNuovaCategoria(evento.target.value)
+              }
+              placeholder="Nome della categoria"
+              aria-label="Nome della nuova categoria"
+              maxLength={40}
+            />
+            <button
+              type="submit"
+              className="eventi-btn eventi-btn-principale"
+            >
+              Aggiungi
+            </button>
+          </form>
+        )}
+
+        {erroreCategoria && (
+          <p className="eventi-errore-categoria">
+            {erroreCategoria}
+          </p>
+        )}
+      </section>
+
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>
+            Eventi
+            {categoriaAttiva !== "tutte" &&
+              ` · ${nomeCategoria(categoriaAttiva)}`}
+          </h2>
+
+          <button
+            type="button"
+            className="eventi-btn eventi-btn-principale"
+            onClick={apriNuovoEvento}
+          >
+            + Nuovo evento
+          </button>
+        </div>
+
+        {eventoInModifica && (
+          <form
+            className="eventi-form"
+            onSubmit={salvaEvento}
+          >
+            <h3>
+              {eventoInModifica === "nuovo"
+                ? "Nuovo evento"
+                : "Modifica evento"}
+            </h3>
+
+            <div className="eventi-campi">
+              <label className="eventi-campo is-largo">
+                Titolo
+                <input
+                  type="text"
+                  value={form.titolo}
+                  onChange={(evento) =>
+                    cambiaCampo(
+                      "titolo",
+                      evento.target.value
+                    )
+                  }
+                  placeholder="Es. Corsa al parco"
+                  maxLength={120}
+                />
+              </label>
+
+              <label className="eventi-campo">
+                Categoria
+                <select
+                  value={form.categoria}
+                  onChange={(evento) =>
+                    cambiaCampo(
+                      "categoria",
+                      evento.target.value
+                    )
+                  }
+                >
+                  {categorie.map((categoria) => (
+                    <option
+                      key={categoria.id}
+                      value={categoria.id}
+                    >
+                      {categoria.nome}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="eventi-campo">
+                Data del primo evento
+                <input
+                  type="date"
+                  value={form.data}
+                  onChange={(evento) =>
+                    cambiaCampo(
+                      "data",
+                      evento.target.value
+                    )
+                  }
+                />
+              </label>
+
+              <label className="eventi-campo">
+                Ora
+                <input
+                  type="time"
+                  value={form.ora}
+                  onChange={(evento) =>
+                    cambiaCampo("ora", evento.target.value)
+                  }
+                />
+              </label>
+
+              <label className="eventi-campo">
+                Luogo
+                <input
+                  type="text"
+                  value={form.luogo}
+                  onChange={(evento) =>
+                    cambiaCampo(
+                      "luogo",
+                      evento.target.value
+                    )
+                  }
+                  placeholder="Es. Parco Europa, Bologna"
+                  maxLength={120}
+                />
+              </label>
+
+              <label className="eventi-campo is-largo">
+                Descrizione
+                <textarea
+                  value={form.descrizione}
+                  onChange={(evento) =>
+                    cambiaCampo(
+                      "descrizione",
+                      evento.target.value
+                    )
+                  }
+                  placeholder="Due righe per raccontare l'evento"
+                  maxLength={600}
+                />
+              </label>
+
+              <label className="eventi-campo is-largo">
+                Link
+                <input
+                  type="text"
+                  value={form.link}
+                  onChange={(evento) =>
+                    cambiaCampo("link", evento.target.value)
+                  }
+                  placeholder="Instagram, modulo o sito (facoltativo)"
+                  maxLength={300}
+                />
+              </label>
+            </div>
+
+            <div className="eventi-ripetizioni">
+              <div className="eventi-ripetizioni-testa">
+                <h3>🔁 Ripetizioni</h3>
+
+                <button
+                  type="button"
+                  className="eventi-btn"
+                  onClick={aggiungiRipetizione}
+                >
+                  + Aggiungi ripetizione
+                </button>
+              </div>
+
+              {form.ripetizioni.length === 0 && (
+                <p className="eventi-aiuto">
+                  L'evento si svolge una volta sola. Aggiungi
+                  una ripetizione per ripeterlo.
+                </p>
+              )}
+
+              {form.ripetizioni.map((regola, indice) => (
+                <div
+                  key={indice}
+                  className="eventi-ripetizione-riga"
+                >
+                  <div className="eventi-ripetizione-campi">
+                    <label className="eventi-campo">
+                      Ripetizione
+                      <select
+                        value={regola.tipo}
+                        onChange={(evento) => {
+                          const tipo = evento.target.value;
+
+                          aggiornaRipetizione(indice, {
+                            tipo,
+                            ...(tipo === "settimanale" &&
+                            (!regola.giorni ||
+                              regola.giorni.length === 0)
+                              ? {
+                                  giorni: [
+                                    giornoSettimana(
+                                      form.data
+                                    )
+                                  ]
+                                }
+                              : {})
+                          });
+                        }}
+                      >
+                        <option value="giornaliera">
+                          Ogni giorno
+                        </option>
+                        <option value="settimanale">
+                          Ogni settimana
+                        </option>
+                        <option value="mensile">
+                          Ogni mese
+                        </option>
+                      </select>
+                    </label>
+
+                    <label className="eventi-campo">
+                      Ogni
+                      <input
+                        type="number"
+                        min="1"
+                        max="52"
+                        value={regola.ogni}
+                        onChange={(evento) =>
+                          aggiornaRipetizione(indice, {
+                            ogni: evento.target.value
+                          })
+                        }
+                      />
+                    </label>
+
+                    <span className="eventi-unita">
+                      {unitaRipetizione[regola.tipo] || ""}
+                    </span>
+                  </div>
+
+                  {regola.tipo === "settimanale" && (
+                    <div
+                      className="eventi-giorni"
+                      role="group"
+                      aria-label="Giorni della settimana"
+                    >
+                      {GIORNI_SETTIMANA.map((giorno) => {
+                        const attivo = (
+                          regola.giorni || []
+                        )
+                          .map(Number)
+                          .includes(giorno.valore);
+
+                        return (
+                          <button
+                            key={giorno.valore}
+                            type="button"
+                            className={`eventi-giorno${
+                              attivo ? " is-attivo" : ""
+                            }`}
+                            aria-pressed={attivo}
+                            aria-label={giorno.nome}
+                            onClick={() =>
+                              alternaGiorno(
+                                indice,
+                                giorno.valore
+                              )
+                            }
+                          >
+                            {giorno.breve}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="eventi-ripetizione-campi">
+                    <label className="eventi-campo">
+                      Fino al (facoltativo)
+                      <input
+                        type="date"
+                        value={regola.fine}
+                        min={form.data}
+                        onChange={(evento) =>
+                          aggiornaRipetizione(indice, {
+                            fine: evento.target.value
+                          })
+                        }
+                      />
+                    </label>
+
+                    <label className="eventi-campo">
+                      Numero di volte (0 = senza limite)
+                      <input
+                        type="number"
+                        min="0"
+                        max="999"
+                        value={regola.volte}
+                        onChange={(evento) =>
+                          aggiornaRipetizione(indice, {
+                            volte: evento.target.value
+                          })
+                        }
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      className="eventi-btn eventi-rimuovi"
+                      onClick={() =>
+                        rimuoviRipetizione(indice)
+                      }
+                    >
+                      Rimuovi
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              <div className="eventi-anteprima">
+                <strong>Prossime date:</strong>{" "}
+                {anteprimaDate.length > 0 ? (
+                  anteprimaDate.map((iso) => (
+                    <span
+                      key={iso}
+                      className="eventi-data-pill"
+                    >
+                      {formattaDataIso(iso, true)}
+                      {form.ora ? ` · ${form.ora}` : ""}
+                    </span>
+                  ))
+                ) : (
+                  <span>Nessuna data</span>
+                )}
+              </div>
+            </div>
+
+            {erroreForm && (
+              <p className="eventi-errore" role="alert">
+                {erroreForm}
+              </p>
+            )}
+
+            <div className="eventi-form-azioni">
+              <button
+                type="submit"
+                className="eventi-salva"
+                disabled={salvataggio}
+              >
+                {salvataggio
+                  ? "Salvataggio..."
+                  : eventoInModifica === "nuovo"
+                  ? "Salva evento"
+                  : "Salva modifiche"}
+              </button>
+
+              <button
+                type="button"
+                className="eventi-btn"
+                onClick={chiudiForm}
+                disabled={salvataggio}
+              >
+                Annulla
+              </button>
+            </div>
+          </form>
+        )}
+
+        {caricamento && (
+          <p className="eventi-vuoto">
+            Caricamento degli eventi...
+          </p>
+        )}
+
+        {!caricamento && eventiFiltrati.length === 0 && (
+          <p className="eventi-vuoto">
+            Nessun evento in questa categoria. Tocca «+ Nuovo
+            evento» per aggiungerne uno.
+          </p>
+        )}
+
+        {!caricamento &&
+          eventiFiltrati.map((evento) => (
+            <article
+              key={evento.id}
+              className={`evento-card${
+                evento.prossime.length === 0
+                  ? " is-concluso"
+                  : ""
+              }`}
+            >
+              <div className="evento-card-testa">
+                <span className="evento-card-categoria">
+                  {nomeCategoria(evento.categoria)}
+                </span>
+
+                <div className="evento-card-azioni">
+                  <button
+                    type="button"
+                    onClick={() => apriModifica(evento)}
+                  >
+                    ✏️ Modifica
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => eliminaEvento(evento)}
+                  >
+                    🗑 Elimina
+                  </button>
+                </div>
+              </div>
+
+              <h3>{evento.titolo}</h3>
+
+              {evento.luogo && (
+                <p className="evento-card-luogo">
+                  📍 {evento.luogo}
+                </p>
+              )}
+
+              {evento.descrizione && (
+                <p>{evento.descrizione}</p>
+              )}
+
+              <p className="evento-card-date">
+                <strong>Prossime date:</strong>{" "}
+                {evento.prossime.length > 0
+                  ? evento.prossime
+                      .map(
+                        (iso) =>
+                          formattaDataIso(iso, true) +
+                          (evento.ora
+                            ? ` · ${evento.ora}`
+                            : "")
+                      )
+                      .join(" · ")
+                  : "Nessuna data futura"}
+              </p>
+
+              {Array.isArray(evento.ripetizioni) &&
+                evento.ripetizioni.length > 0 && (
+                  <p className="evento-card-ripetizioni">
+                    🔁{" "}
+                    {evento.ripetizioni
+                      .map(descriviRipetizione)
+                      .join(" / ")}
+                  </p>
+                )}
+
+              {evento.link && (
+                <a
+                  href={linkSicuro(evento.link)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  🔗 Apri il link dell'evento
+                </a>
+              )}
+            </article>
+          ))}
+      </section>
+    </div>
+  );
+}
+
+export default CentroEventi;
