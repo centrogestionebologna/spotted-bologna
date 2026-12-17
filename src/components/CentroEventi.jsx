@@ -1359,7 +1359,9 @@ function CentroEventi() {
           Incolla il link di una pagina web, di un post Instagram
           pubblico (o reel) oppure di un file o una cartella Google
           Drive condivisi con «Chiunque abbia il link». Leggo il testo
-          e creo gli eventi da controllare, come per le newsletter.
+          di documenti, fogli, presentazioni, file di testo, Word
+          (.docx) e PDF e creo gli eventi da controllare, come per le
+          newsletter.
         </p>
 
         <form

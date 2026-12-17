@@ -10546,7 +10546,554 @@ function estraiVociCartellaDrive(html) {
   return voci;
 }
 
-async function scaricaTestoGoogleDrive(url, info) {
+function bytesInStringaBinaria(bytes) {
+  let testo = "";
+  const passo = 8192;
+
+  for (let i = 0; i < bytes.length; i += passo) {
+    const pezzo = bytes.subarray(i, i + passo);
+    let riga = "";
+
+    for (let j = 0; j < pezzo.length; j += 1) {
+      riga += String.fromCharCode(pezzo[j]);
+    }
+
+    testo += riga;
+  }
+
+  return testo;
+}
+
+async function decomprimiBytes(bytes, formato) {
+  const flusso = new Blob([bytes])
+    .stream()
+    .pipeThrough(new DecompressionStream(formato));
+
+  return new Uint8Array(
+    await new Response(flusso).arrayBuffer()
+  );
+}
+
+function nomeFileDaDisposizione(valore) {
+  const intestazione = String(valore || "");
+  const esteso = /filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i.exec(
+    intestazione
+  );
+
+  if (esteso) {
+    try {
+      return decodeURIComponent(esteso[1].trim().replace(/^"|"$/g, ""));
+    } catch (errore) {
+      return esteso[1].trim().replace(/^"|"$/g, "");
+    }
+  }
+
+  const semplice = /filename\s*=\s*("([^"]+)"|[^;]+)/i.exec(
+    intestazione
+  );
+
+  return semplice
+    ? String(semplice[2] || semplice[1] || "")
+        .trim()
+        .replace(/^"|"$/g, "")
+    : "";
+}
+
+function testoDaBytesText(bytes) {
+  if (!bytes || bytes.length === 0) return "";
+
+  const campione = Math.min(bytes.length, 4096);
+  let nulli = 0;
+  let controllo = 0;
+
+  for (let i = 0; i < campione; i += 1) {
+    const b = bytes[i];
+
+    if (b === 0) {
+      nulli += 1;
+    } else if (b < 9 || (b > 13 && b < 32) || b === 127) {
+      controllo += 1;
+    }
+  }
+
+  if (nulli > 0 || controllo / campione > 0.05) {
+    return null;
+  }
+
+  let testo;
+
+  try {
+    testo = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (errore) {
+    testo = new TextDecoder("windows-1252").decode(bytes);
+  }
+
+  return testo
+    .replace(/^\uFEFF/, "")
+    .replace(/\u0000/g, "")
+    .trim();
+}
+
+function testoDaRtf(testo) {
+  const decodificatore = new TextDecoder("windows-1252");
+
+  return String(testo || "")
+    .replace(/\\'([0-9a-fA-F]{2})/g, (_, esadecimale) =>
+      decodificatore.decode(
+        new Uint8Array([parseInt(esadecimale, 16)])
+      )
+    )
+    .replace(/\\u(-?\d+)\??/g, (_, numero) => {
+      const codice = Number(numero);
+      return String.fromCharCode(codice < 0 ? codice + 65536 : codice);
+    })
+    .replace(/\\par[d]?/gi, "\n")
+    .replace(/\\line/gi, "\n")
+    .replace(/\\tab/gi, "\t")
+    .replace(/\\[a-zA-Z]+-?\d* ?/g, "")
+    .replace(/[{}]/g, "")
+    .replace(/\r/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function decodificaStringaPdf(grezzo) {
+  const bytes = [];
+
+  for (let i = 0; i < grezzo.length; i += 1) {
+    const carattere = grezzo[i];
+
+    if (carattere !== "\\") {
+      bytes.push(carattere.charCodeAt(0) & 255);
+      continue;
+    }
+
+    i += 1;
+
+    if (i >= grezzo.length) break;
+
+    const codice = grezzo[i];
+
+    if (codice === "n") bytes.push(10);
+    else if (codice === "r") bytes.push(13);
+    else if (codice === "t") bytes.push(9);
+    else if (codice === "b") bytes.push(8);
+    else if (codice === "f") bytes.push(12);
+    else if (
+      codice === "(" ||
+      codice === ")" ||
+      codice === "\\"
+    ) {
+      bytes.push(codice.charCodeAt(0));
+    } else if (codice === "\r") {
+      if (grezzo[i + 1] === "\n") i += 1;
+    } else if (codice === "\n") {
+      // Continuazione di riga: non aggiunge nulla.
+    } else if (codice >= "0" && codice <= "7") {
+      let ottale = codice;
+
+      while (
+        ottale.length < 3 &&
+        i + 1 < grezzo.length &&
+        grezzo[i + 1] >= "0" &&
+        grezzo[i + 1] <= "7"
+      ) {
+        i += 1;
+        ottale += grezzo[i];
+      }
+
+      bytes.push(parseInt(ottale, 8) & 255);
+    } else {
+      bytes.push(codice.charCodeAt(0) & 255);
+    }
+  }
+
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    try {
+      return new TextDecoder("utf-16be").decode(
+        new Uint8Array(bytes.slice(2))
+      );
+    } catch (errore) {
+      return "";
+    }
+  }
+
+  return new TextDecoder("windows-1252").decode(
+    new Uint8Array(bytes)
+  );
+}
+
+function decodificaHexPdf(hex) {
+  const pulito = hex.replace(/[^0-9A-Fa-f]/g, "");
+  const pieno =
+    pulito.length % 2 === 1 ? `${pulito}0` : pulito;
+
+  if (!pieno) return "";
+
+  const bytes = new Uint8Array(pieno.length / 2);
+
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = parseInt(pieno.slice(i * 2, i * 2 + 2), 16);
+  }
+
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    try {
+      return new TextDecoder("utf-16be").decode(
+        bytes.subarray(2)
+      );
+    } catch (errore) {
+      return "";
+    }
+  }
+
+  return new TextDecoder("windows-1252").decode(bytes);
+}
+
+function estraiTestoDaContenutoPdf(contenuto) {
+  let risultato = "";
+  let ultimaStringa = "";
+  let inArray = false;
+  let arrayStringhe = [];
+  let i = 0;
+
+  while (i < contenuto.length) {
+    const carattere = contenuto[i];
+
+    if (carattere === "(") {
+      let livello = 1;
+      let j = i + 1;
+      let grezzo = "";
+
+      while (j < contenuto.length && livello > 0) {
+        const c = contenuto[j];
+
+        if (c === "\\") {
+          grezzo += c + (contenuto[j + 1] || "");
+          j += 2;
+          continue;
+        }
+
+        if (c === "(") {
+          livello += 1;
+          grezzo += c;
+          j += 1;
+          continue;
+        }
+
+        if (c === ")") {
+          livello -= 1;
+
+          if (livello === 0) {
+            j += 1;
+            break;
+          }
+
+          grezzo += c;
+          j += 1;
+          continue;
+        }
+
+        grezzo += c;
+        j += 1;
+      }
+
+      ultimaStringa = decodificaStringaPdf(grezzo);
+
+      if (inArray) arrayStringhe.push(ultimaStringa);
+
+      i = j;
+      continue;
+    }
+
+    if (carattere === "<" && contenuto[i + 1] !== "<") {
+      const fine = contenuto.indexOf(">", i + 1);
+
+      if (fine > 0) {
+        ultimaStringa = decodificaHexPdf(
+          contenuto.slice(i + 1, fine)
+        );
+
+        if (inArray) arrayStringhe.push(ultimaStringa);
+
+        i = fine + 1;
+        continue;
+      }
+    }
+
+    if (carattere === "[") {
+      inArray = true;
+      arrayStringhe = [];
+      i += 1;
+      continue;
+    }
+
+    if (carattere === "]") {
+      inArray = false;
+      i += 1;
+      continue;
+    }
+
+    if (carattere === "T" || carattere === "'" || carattere === '"') {
+      const operatore = contenuto.slice(i, i + 2);
+
+      if (operatore === "Tj") {
+        risultato += ultimaStringa;
+        ultimaStringa = "";
+        i += 2;
+        continue;
+      }
+
+      if (operatore === "TJ") {
+        risultato += arrayStringhe.join("");
+        arrayStringhe = [];
+        i += 2;
+        continue;
+      }
+
+      if (
+        operatore === "Td" ||
+        operatore === "TD" ||
+        operatore === "T*" ||
+        operatore === "Tm" ||
+        operatore === "BT" ||
+        operatore === "ET"
+      ) {
+        risultato += "\n";
+        i += 2;
+        continue;
+      }
+
+      if (carattere === "'" || carattere === '"') {
+        risultato += `${ultimaStringa}\n`;
+        ultimaStringa = "";
+        i += 1;
+        continue;
+      }
+    }
+
+    i += 1;
+  }
+
+  return risultato
+    .replace(/\u0000/g, "")
+    .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F]/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function estraiTestoPdf(bytes) {
+  const binario = bytesInStringaBinaria(bytes);
+  const parti = [];
+  let posizione = 0;
+
+  while (posizione < binario.length) {
+    const inizio = binario.indexOf("stream", posizione);
+
+    if (inizio < 0) break;
+
+    if (binario.slice(inizio - 3, inizio) === "end") {
+      posizione = inizio + 6;
+      continue;
+    }
+
+    let datiInizio = inizio + 6;
+
+    if (binario[datiInizio] === "\r") datiInizio += 1;
+    if (binario[datiInizio] === "\n") datiInizio += 1;
+
+    const fine = binario.indexOf("endstream", datiInizio);
+
+    if (fine < 0) break;
+
+    posizione = fine + 9;
+
+    const dizionario = binario.slice(
+      Math.max(0, inizio - 800),
+      inizio
+    );
+
+    if (
+      /\/Subtype\s*\/Image|\/DCTDecode|\/JPXDecode|\/JBIG2Decode|\/CCITTFaxDecode/.test(
+        dizionario
+      )
+    ) {
+      continue;
+    }
+
+    let dati = bytes.subarray(datiInizio, fine);
+
+    while (
+      dati.length > 0 &&
+      (dati[dati.length - 1] === 10 ||
+        dati[dati.length - 1] === 13)
+    ) {
+      dati = dati.subarray(0, dati.length - 1);
+    }
+
+    if (/\/FlateDecode/.test(dizionario)) {
+      try {
+        dati = await decomprimiBytes(dati, "deflate");
+      } catch (errore) {
+        try {
+          dati = await decomprimiBytes(dati, "deflate-raw");
+        } catch (errore2) {
+          continue;
+        }
+      }
+    } else if (/\/Filter/.test(dizionario)) {
+      continue;
+    }
+
+    const contenuto = bytesInStringaBinaria(dati);
+
+    if (!/\bBT\b/.test(contenuto)) continue;
+
+    const testo = estraiTestoDaContenutoPdf(contenuto);
+
+    if (testo) parti.push(testo);
+  }
+
+  const risultato = parti
+    .join("\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  if (
+    !risultato ||
+    risultato.replace(/[^A-Za-zÀ-ÿ]/g, "").length < 30
+  ) {
+    return "";
+  }
+
+  return risultato;
+}
+
+async function estraiTestoDocx(bytes) {
+  const vista = new DataView(
+    bytes.buffer,
+    bytes.byteOffset,
+    bytes.byteLength
+  );
+  let fineDirectory = -1;
+
+  for (
+    let i = bytes.length - 22;
+    i >= Math.max(0, bytes.length - 65557);
+    i -= 1
+  ) {
+    if (vista.getUint32(i, true) === 0x06054b50) {
+      fineDirectory = i;
+      break;
+    }
+  }
+
+  if (fineDirectory < 0) return "";
+
+  const numeroVoci = vista.getUint16(fineDirectory + 10, true);
+  const inizioDirectory = vista.getUint32(
+    fineDirectory + 16,
+    true
+  );
+  let posizione = inizioDirectory;
+  let voce = null;
+
+  for (let k = 0; k < numeroVoci; k += 1) {
+    if (
+      posizione + 46 > bytes.length ||
+      vista.getUint32(posizione, true) !== 0x02014b50
+    ) {
+      break;
+    }
+
+    const metodo = vista.getUint16(posizione + 10, true);
+    const dimensioneCompressa = vista.getUint32(
+      posizione + 20,
+      true
+    );
+    const lunghezzaNome = vista.getUint16(posizione + 28, true);
+    const lunghezzaExtra = vista.getUint16(posizione + 30, true);
+    const lunghezzaCommento = vista.getUint16(posizione + 32, true);
+    const offsetLocale = vista.getUint32(posizione + 42, true);
+    const nome = new TextDecoder().decode(
+      bytes.subarray(
+        posizione + 46,
+        posizione + 46 + lunghezzaNome
+      )
+    );
+
+    if (nome === "word/document.xml") {
+      voce = {
+        metodo,
+        dimensioneCompressa,
+        offsetLocale
+      };
+      break;
+    }
+
+    posizione +=
+      46 + lunghezzaNome + lunghezzaExtra + lunghezzaCommento;
+  }
+
+  if (
+    !voce ||
+    voce.offsetLocale + 30 > bytes.length ||
+    vista.getUint32(voce.offsetLocale, true) !== 0x04034b50
+  ) {
+    return "";
+  }
+
+  const lunghezzaNomeLocale = vista.getUint16(
+    voce.offsetLocale + 26,
+    true
+  );
+  const lunghezzaExtraLocale = vista.getUint16(
+    voce.offsetLocale + 28,
+    true
+  );
+  const inizioDati =
+    voce.offsetLocale +
+    30 +
+    lunghezzaNomeLocale +
+    lunghezzaExtraLocale;
+  let dati = bytes.subarray(
+    inizioDati,
+    inizioDati + voce.dimensioneCompressa
+  );
+
+  if (voce.metodo === 8) {
+    try {
+      dati = await decomprimiBytes(dati, "deflate-raw");
+    } catch (errore) {
+      return "";
+    }
+  } else if (voce.metodo !== 0) {
+    return "";
+  }
+
+  let xml = new TextDecoder("utf-8").decode(dati);
+
+  xml = xml
+    .replace(/<w:instrText[\s\S]*?<\/w:instrText>/gi, "")
+    .replace(/<w:delText[\s\S]*?<\/w:delText>/gi, "")
+    .replace(/<w:tab[^>]*\/>/gi, "\t")
+    .replace(/<w:br[^>]*\/>/gi, "\n")
+    .replace(/<\/w:p>/gi, "\n")
+    .replace(/<\/w:tr>/gi, "\n")
+    .replace(/<\/w:tc>/gi, "\t")
+    .replace(/<[^>]+>/g, "");
+
+  return decodificaEntitaHtml(xml)
+    .replace(/\r/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function scaricaTestoGoogleDrive(url, info, nomeFile) {
   const candidati = [];
 
   if (info.tipo === "documento") {
@@ -10572,10 +11119,16 @@ async function scaricaTestoGoogleDrive(url, info) {
         info.id
       )}`
     );
+    candidati.push(
+      `https://drive.google.com/uc?id=${encodeURIComponent(
+        info.id
+      )}&export=download`
+    );
   }
 
   let ultimoErrore = "";
   let nonPubblico = false;
+  let formatoNonSupportato = false;
 
   for (const candidato of candidati) {
     let risposta;
@@ -10630,21 +11183,109 @@ async function scaricaTestoGoogleDrive(url, info) {
       continue;
     }
 
+    const dimensione = Number(
+      risposta.headers.get("content-length") || 0
+    );
+
+    if (dimensione > 12 * 1024 * 1024) {
+      ultimoErrore =
+        "Il file Google Drive è troppo grande: il limite è 12 MB.";
+      formatoNonSupportato = true;
+      continue;
+    }
+
+    const bytes = new Uint8Array(await risposta.arrayBuffer());
+
+    if (bytes.length === 0) {
+      ultimoErrore = "Il file Google Drive è vuoto.";
+      continue;
+    }
+
+    const nome =
+      nomeFile ||
+      nomeFileDaDisposizione(risposta.headers.get("content-disposition"));
+    const estensione = /\.([A-Za-z0-9]{1,6})$/.exec(
+      String(nome || "").trim()
+    );
+    const est = estensione ? estensione[1].toLowerCase() : "";
+    const inizioPdf =
+      bytes.length >= 5 &&
+      bytes[0] === 0x25 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x44 &&
+      bytes[3] === 0x46 &&
+      bytes[4] === 0x2d;
+    let inizioZip = false;
+
     if (
-      tipoContenuto.startsWith("text/") ||
-      tipoContenuto.includes("json") ||
-      tipoContenuto.includes("csv") ||
-      tipoContenuto.includes("xml")
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      bytes[2] === 0x03 &&
+      bytes[3] === 0x04
     ) {
-      const testo = (await risposta.text())
-        .replace(/^\uFEFF/, "")
-        .trim();
+      inizioZip = true;
+    }
+
+    if (inizioPdf || est === "pdf" || tipoContenuto.includes("pdf")) {
+      const testo = await estraiTestoPdf(bytes);
 
       if (testo) return { testo, tipoContenuto };
-    } else {
+
       ultimoErrore =
-        "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni o file di testo.";
+        "Non riesco a leggere il testo di questo PDF: forse è una scansione o un'immagine. Prova a caricarlo come Documento Google o a incollare il testo.";
+      formatoNonSupportato = true;
+      continue;
     }
+
+    if (
+      inizioZip &&
+      (est === "docx" ||
+        tipoContenuto.includes("wordprocessingml"))
+    ) {
+      const testo = await estraiTestoDocx(bytes);
+
+      if (testo) return { testo, tipoContenuto };
+
+      ultimoErrore =
+        "Non riesco a leggere questo file Word. Prova a caricarlo come Documento Google.";
+      formatoNonSupportato = true;
+      continue;
+    }
+
+    let testo = testoDaBytesText(bytes);
+
+    if (
+      testo &&
+      /^\{\\rtf/i.test(testo)
+    ) {
+      testo = testoDaRtf(testo);
+    }
+
+    if (testo && testo.length > 0) {
+      return { testo, tipoContenuto };
+    }
+
+    if (
+      est &&
+      ["txt", "md", "markdown", "csv", "tsv", "json", "xml", "ics", "rtf", "text"].includes(
+        est
+      ) &&
+      bytes.length > 0
+    ) {
+      const testoForzato = new TextDecoder("windows-1252")
+        .decode(bytes)
+        .replace(/\u0000/g, "")
+        .trim();
+
+      if (testoForzato) {
+        return { testo: testoForzato, tipoContenuto };
+      }
+    }
+
+    formatoNonSupportato = true;
+    ultimoErrore =
+      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx) o PDF.";
   }
 
   if (nonPubblico) {
@@ -10652,6 +11293,11 @@ async function scaricaTestoGoogleDrive(url, info) {
       "Il file Google Drive non è pubblico. Aprilo e tocca Condividi, imposta «Chiunque abbia il link» come lettore, poi riprova.",
       422
     );
+  }
+
+  if (formatoNonSupportato && !ultimoErrore) {
+    ultimoErrore =
+      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx) o PDF.";
   }
 
   throw erroreImportBrowser(
@@ -10710,7 +11356,8 @@ async function contenutoDaLinkGoogleDrive(url, info) {
       try {
         const contenuto = await scaricaTestoGoogleDrive(
           voce.href,
-          infoFile
+          infoFile,
+          voce.titolo
         );
 
         parti.push(
