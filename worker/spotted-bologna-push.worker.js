@@ -10230,6 +10230,607 @@ function campiRipetizioniFirestore(ripetizioni) {
 }
 
 /*
+ * Import eventi da un link incollato dall'admin (pagina web o post
+ * Instagram pubblico). Scarica il testo, lo passa all'IA e crea gli
+ * eventi in "eventi" con stato "inAttesa".
+ */
+const UA_BROWSER_EVENTI =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const UA_INSTAGRAM_EVENTI =
+  "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
+
+function erroreImportBrowser(messaggio, stato) {
+  const errore = new Error(messaggio);
+  errore.stato = stato;
+  return errore;
+}
+
+function decodificaEntitaHtml(testo) {
+  return String(testo || "")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      try {
+        return String.fromCodePoint(parseInt(hex, 16));
+      } catch (errore) {
+        return "";
+      }
+    })
+    .replace(/&#(\d+);/g, (_, decimale) => {
+      try {
+        return String.fromCodePoint(Number(decimale));
+      } catch (errore) {
+        return "";
+      }
+    });
+}
+
+function leggiMetaHtml(html) {
+  const testo = String(html || "");
+  const meta = {};
+  const regexMeta = /<meta\b[^>]*>/gi;
+  let trovato;
+
+  while ((trovato = regexMeta.exec(testo))) {
+    const tag = trovato[0];
+    const chiave = /(?:property|name)\s*=\s*["']([^"']+)["']/i.exec(
+      tag
+    );
+    const contenuto = /content\s*=\s*["']([^"']*)["']/i.exec(
+      tag
+    );
+
+    if (chiave && contenuto) {
+      const nome = chiave[1].trim().toLowerCase();
+
+      if (!meta[nome]) {
+        meta[nome] = decodificaEntitaHtml(contenuto[1]);
+      }
+    }
+  }
+
+  const titolo = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(testo);
+
+  return {
+    titolo:
+      meta["og:title"] ||
+      (titolo
+        ? decodificaEntitaHtml(titolo[1])
+            .replace(/\s+/g, " ")
+            .trim()
+        : ""),
+    descrizione:
+      meta["og:description"] || meta["description"] || ""
+  };
+}
+
+function estraiEventiJsonLd(html) {
+  const eventi = [];
+  const regex =
+    /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let trovato;
+
+  while ((trovato = regex.exec(String(html || "")))) {
+    const grezzo = trovato[1].trim();
+
+    if (!grezzo) continue;
+
+    try {
+      const dati = JSON.parse(grezzo);
+      const elenco = Array.isArray(dati) ? dati : [dati];
+
+      elenco.forEach((voce) => {
+        if (!voce || typeof voce !== "object") return;
+
+        const tipo = String(voce["@type"] || "").toLowerCase();
+
+        if (
+          !tipo.includes("event") &&
+          !voce.startDate &&
+          !voce.location
+        ) {
+          return;
+        }
+
+        const luogo =
+          typeof voce.location === "string"
+            ? voce.location
+            : voce.location?.name ||
+              voce.location?.address ||
+              "";
+
+        eventi.push({
+          titolo: String(voce.name || ""),
+          data: String(voce.startDate || ""),
+          luogo:
+            typeof luogo === "string"
+              ? luogo
+              : JSON.stringify(luogo),
+          descrizione: String(voce.description || "")
+        });
+      });
+    } catch (errore) {
+      /* un blocco JSON-LD non valido si ignora */
+    }
+  }
+
+  return eventi;
+}
+
+function testoVisibileDaHtml(html) {
+  let testo = String(html || "");
+
+  testo = testo.replace(/<!--[\s\S]*?-->/g, " ");
+  testo = testo.replace(
+    /<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    " "
+  );
+  testo = testo.replace(
+    /<\/(p|div|br|li|h[1-6]|tr|section|article)>/gi,
+    "\n"
+  );
+  testo = testo.replace(/<br\s*\/?>/gi, "\n");
+  testo = testo.replace(/<[^>]+>/g, " ");
+  testo = decodificaEntitaHtml(testo);
+
+  return testo
+    .replace(/[ \t\r\f\v]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+}
+
+function pulisciUrlEvento(valore) {
+  let testo = String(valore || "").trim();
+
+  if (!testo) {
+    throw erroreImportBrowser(
+      "Incolla il link di una pagina web o di un post Instagram.",
+      400
+    );
+  }
+
+  if (!/^https?:\/\//i.test(testo)) {
+    testo = `https://${testo}`;
+  }
+
+  let url;
+
+  try {
+    url = new URL(testo);
+  } catch (errore) {
+    throw erroreImportBrowser("Il link non è valido.", 400);
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw erroreImportBrowser(
+      "Posso leggere solo link http o https.",
+      400
+    );
+  }
+
+  const host = url.hostname.toLowerCase();
+
+  if (
+    host === "localhost" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|::1$|\[::1\]?$)/.test(
+      host
+    )
+  ) {
+    throw erroreImportBrowser(
+      "Questo indirizzo non è pubblico e non posso leggerlo.",
+      400
+    );
+  }
+
+  return url;
+}
+
+async function scaricaHtmlEventi(url, userAgent) {
+  let risposta;
+
+  try {
+    risposta = await fetch(url, {
+      headers: {
+        "User-Agent": userAgent,
+        Accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "it-IT,it;q=0.9,en;q=0.7"
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch (errore) {
+    throw erroreImportBrowser(
+      "Il sito non ha risposto. Controlla il link e riprova.",
+      422
+    );
+  }
+
+  if (!risposta.ok) {
+    throw erroreImportBrowser(
+      `Il sito ha risposto ${risposta.status}.`,
+      422
+    );
+  }
+
+  return {
+    html: await risposta.text(),
+    urlFinale: risposta.url || url
+  };
+}
+
+async function contenutoDaLinkEventi(url) {
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  const isInstagram =
+    host === "instagram.com" ||
+    host === "instagr.am" ||
+    host.endsWith(".instagram.com") ||
+    host.endsWith(".instagr.am");
+
+  if (isInstagram) {
+    if (!/^\/(p|reel|reels|tv)\/[A-Za-z0-9_-]+/i.test(url.pathname)) {
+      throw erroreImportBrowser(
+        "I profili Instagram non si possono leggere senza login. Incolla il link di un post o reel pubblico.",
+        422
+      );
+    }
+
+    const dati = await scaricaHtmlEventi(
+      url.href,
+      UA_INSTAGRAM_EVENTI
+    );
+
+    if (/\/accounts\/login/i.test(dati.urlFinale || "")) {
+      throw erroreImportBrowser(
+        "Instagram chiede il login per questo link: usa il link di un post o reel pubblico.",
+        422
+      );
+    }
+
+    const meta = leggiMetaHtml(dati.html);
+    const descrizione = String(
+      meta.descrizione || ""
+    ).trim();
+
+    if (
+      !descrizione ||
+      /accedi per|log in to|login to/i.test(descrizione)
+    ) {
+      throw erroreImportBrowser(
+        "Non riesco a leggere questo post Instagram: forse è privato o non è pubblico. Incolla il testo del post in un altro modo oppure usa un link di una pagina web.",
+        422
+      );
+    }
+
+    return {
+      tipo: "instagram",
+      testo: `Post Instagram\n\n${descrizione}`.slice(0, 12000)
+    };
+  }
+
+  let html = "";
+  let erroreDiretto = "";
+
+  try {
+    const diretto = await scaricaHtmlEventi(
+      url.href,
+      UA_BROWSER_EVENTI
+    );
+    html = diretto.html || "";
+  } catch (errore) {
+    erroreDiretto = errore.message;
+  }
+
+  let contenuto = "";
+
+  if (html && html.length > 200) {
+    const meta = leggiMetaHtml(html);
+    const eventiJsonLd = estraiEventiJsonLd(html);
+    const corpo = testoVisibileDaHtml(html);
+    const parti = [`Pagina: ${url.href}`];
+
+    if (meta.titolo) {
+      parti.push(`Titolo: ${meta.titolo.slice(0, 200)}`);
+    }
+
+    if (meta.descrizione && meta.descrizione !== meta.titolo) {
+      parti.push(`Descrizione: ${meta.descrizione.slice(0, 800)}`);
+    }
+
+    if (eventiJsonLd.length > 0) {
+      parti.push("Dati evento della pagina:");
+
+      eventiJsonLd.slice(0, 10).forEach((evento) => {
+        const riga = [
+          evento.titolo,
+          evento.data,
+          evento.luogo,
+          evento.descrizione.slice(0, 300)
+        ]
+          .filter(Boolean)
+          .join(" | ");
+
+        if (riga) parti.push(`- ${riga}`);
+      });
+    }
+
+    if (corpo) {
+      parti.push(`Testo:\n${corpo}`);
+    }
+
+    contenuto = parti.join("\n");
+  }
+
+  const soloTesto = contenuto
+    .replace(/^Pagina:[^\n]*\n?/i, "")
+    .trim();
+
+  if (soloTesto.length < 80) {
+    try {
+      const risposta = await fetch(
+        `https://r.jina.ai/${url.href}`,
+        {
+          headers: {
+            "User-Agent": UA_BROWSER_EVENTI,
+            "Accept-Language": "it-IT,it;q=0.9"
+          },
+          signal: AbortSignal.timeout(25000)
+        }
+      );
+      const testo = await risposta.text();
+
+      if (risposta.ok && testo && testo.trim().length >= 80) {
+        contenuto = `Pagina: ${url.href}\n\n${testo}`;
+      }
+    } catch (errore) {
+      console.warn(
+        "Lettura pagina evento non riuscita:",
+        errore.message
+      );
+    }
+  }
+
+  if (!contenuto || contenuto.trim().length < 80) {
+    throw erroreImportBrowser(
+      erroreDiretto
+        ? `Non riesco a leggere questa pagina (${erroreDiretto}).`
+        : "Non ho trovato testo in questa pagina: forse serve il login o il sito blocca la lettura.",
+      422
+    );
+  }
+
+  return { tipo: "pagina", testo: contenuto.slice(0, 14000) };
+}
+
+async function importaEventiDaBrowser({
+  env,
+  accessToken,
+  url
+}) {
+  const urlPulita = pulisciUrlEvento(url);
+  const contenuto = await contenutoDaLinkEventi(urlPulita);
+
+  const configurazioneIA =
+    await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
+
+  if (
+    !moderazioneDisponibile({
+      env,
+      configurazione: configurazioneIA
+    })
+  ) {
+    throw new Error(
+      "Nessun fornitore IA disponibile: configura una chiave nella Dashboard Community."
+    );
+  }
+
+  const predefinite = CATEGORIE_EVENTI_PREDEFINITE;
+  const personalizzate = [];
+
+  try {
+    const documentiCategorie =
+      await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso: "eventiCategorie"
+      });
+
+    documentiCategorie.forEach((documento) => {
+      const nome = String(
+        valoreFirestore(documento.fields?.nome) || ""
+      ).trim();
+
+      if (nome) {
+        personalizzate.push({
+          id: String(documento.name || "")
+            .split("/")
+            .pop(),
+          nome
+        });
+      }
+    });
+  } catch (errore) {
+    console.warn(
+      "Categorie eventi non lette:",
+      errore.message
+    );
+  }
+
+  const chiaviEsistenti = new Set();
+
+  try {
+    const documentiEventi =
+      await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso: "eventi"
+      });
+
+    documentiEventi.forEach((documento) => {
+      const titolo = String(
+        valoreFirestore(documento.fields?.titolo) || ""
+      )
+        .trim()
+        .toLowerCase();
+      const data = String(
+        valoreFirestore(documento.fields?.data) || ""
+      ).trim();
+
+      if (titolo && data) {
+        chiaviEsistenti.add(`${titolo}|${data}`);
+      }
+    });
+  } catch (errore) {
+    console.warn(
+      "Eventi esistenti non letti:",
+      errore.message
+    );
+  }
+
+  const oggi = dataChiaveItalia(new Date());
+  const sistema = promptEventiGmail({
+    categorie: [...predefinite, ...personalizzate],
+    oggi
+  });
+  const rispostaIA = await generaEventiConIA({
+    env,
+    configurazione: configurazioneIA,
+    sistema,
+    testo: contenuto.testo
+  });
+  const eventiGrezzi = leggiEventiJson(
+    rispostaIA.grezzo
+  );
+
+  const esito = {
+    ok: true,
+    tipo: contenuto.tipo,
+    url: urlPulita.href,
+    trovati: eventiGrezzi.length,
+    eventi: 0,
+    duplicati: 0,
+    saltati: 0,
+    creati: []
+  };
+
+  for (const grezzo of eventiGrezzi.slice(0, 10)) {
+    const evento = normalizzaEventoGrezzo(grezzo);
+
+    if (!evento) {
+      esito.saltati += 1;
+      continue;
+    }
+
+    const chiave =
+      `${evento.titolo.toLowerCase()}|${evento.data}`;
+
+    if (chiaviEsistenti.has(chiave)) {
+      esito.duplicati += 1;
+      continue;
+    }
+
+    chiaviEsistenti.add(chiave);
+
+    let categoriaId = "";
+
+    if (evento.categoria) {
+      const risolta = risolviCategoriaEvento({
+        nome: evento.categoria,
+        predefinite,
+        personalizzate
+      });
+
+      if (risolta) {
+        if (risolta.nuova) {
+          try {
+            await scriviDocumentoConServiceAccount({
+              env,
+              accessToken,
+              percorso:
+                `eventiCategorie/${encodeURIComponent(
+                  risolta.id
+                )}`,
+              fields: {
+                nome: { stringValue: risolta.nome },
+                createdAt: {
+                  stringValue: new Date().toISOString()
+                }
+              },
+              campiAggiornati: ["nome", "createdAt"]
+            });
+
+            personalizzate.push({
+              id: risolta.id,
+              nome: risolta.nome
+            });
+          } catch (erroreCategoria) {
+            console.warn(
+              "Categoria evento non creata:",
+              erroreCategoria.message
+            );
+          }
+        }
+
+        categoriaId = risolta.id;
+      }
+    }
+
+    const adesso = new Date().toISOString();
+
+    await creaDocumentoConServiceAccount({
+      env,
+      accessToken,
+      collectionId: "eventi",
+      fields: {
+        titolo: { stringValue: evento.titolo },
+        categoria: { stringValue: categoriaId },
+        data: { stringValue: evento.data },
+        ora: { stringValue: evento.ora },
+        luogo: { stringValue: evento.luogo },
+        descrizione: {
+          stringValue: evento.descrizione
+        },
+        ripetizioni: campiRipetizioniFirestore(
+          evento.ripetizioni
+        ),
+        stato: { stringValue: "inAttesa" },
+        origine: { stringValue: "browser" },
+        createdAt: { stringValue: adesso }
+      }
+    });
+
+    esito.eventi += 1;
+    esito.creati.push({
+      titolo: evento.titolo,
+      data: evento.data,
+      ora: evento.ora
+    });
+  }
+
+  esito.messaggio =
+    esito.eventi > 0
+      ? `Trovati ${esito.eventi} nuovi eventi da controllare${
+          esito.duplicati
+            ? ` (${esito.duplicati} già presenti)`
+            : ""
+        }.`
+      : esito.duplicati > 0
+      ? `Nessun evento nuovo: ${esito.duplicati} erano già presenti.`
+      : "Nessun evento trovato in questa pagina.";
+
+  return esito;
+}
+
+/*
  * Legge le newsletter recenti e crea gli eventi trovati con stato
  * "inAttesa". Restituisce un riepilogo per la pagina Centro eventi.
  */
@@ -11348,6 +11949,79 @@ export default {
             error:
               errore.message ||
               "Import eventi da Gmail non riuscito."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Import eventi da un link incollato (pagina web o post Instagram
+     * pubblico), solo admin. Crea gli eventi in "eventi" con stato
+     * "inAttesa" per la revisione.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/browser"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+
+        const accessToken =
+          await ottieniAccessToken(serviceAccount);
+
+        const esito = await importaEventiDaBrowser({
+          env,
+          accessToken,
+          url: corpo.url
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            ...esito
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/browser:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Import eventi dal browser non riuscito."
           },
           errore.stato || 500,
           origin,

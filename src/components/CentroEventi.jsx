@@ -386,6 +386,11 @@ function CentroEventi() {
   const [esitoImport, setEsitoImport] = useState("");
   const [erroreImport, setErroreImport] = useState("");
 
+  const [urlBrowser, setUrlBrowser] = useState("");
+  const [importandoBrowser, setImportandoBrowser] = useState(false);
+  const [esitoBrowser, setEsitoBrowser] = useState("");
+  const [erroreBrowser, setErroreBrowser] = useState("");
+
   const [mittenti, setMittenti] = useState([]);
   const [nuovoMittente, setNuovoMittente] = useState("");
   const [salvandoMittente, setSalvandoMittente] =
@@ -950,6 +955,51 @@ function CentroEventi() {
     }
   };
 
+  const importaDalBrowser = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+
+    const link = urlBrowser.trim();
+
+    setEsitoBrowser("");
+    setErroreBrowser("");
+
+    if (!link) {
+      setErroreBrowser(
+        "Incolla il link di una pagina web o di un post Instagram."
+      );
+      return;
+    }
+
+    setImportandoBrowser(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/browser",
+        {
+          method: "POST",
+          body: JSON.stringify({ url: link })
+        }
+      );
+
+      setEsitoBrowser(
+        dati?.messaggio || "Controllo completato."
+      );
+      setUrlBrowser("");
+      await caricaDati();
+    } catch (erroreImportBrowser) {
+      console.error(
+        "Errore nell'import dal browser:",
+        erroreImportBrowser
+      );
+      setErroreBrowser(
+        erroreImportBrowser.message ||
+          "Non è stato possibile leggere questo link."
+      );
+    } finally {
+      setImportandoBrowser(false);
+    }
+  };
+
   const eliminaEvento = async (evento) => {
     if (
       !window.confirm(
@@ -1296,6 +1346,57 @@ function CentroEventi() {
         {erroreImport && (
           <p className="eventi-errore" role="alert">
             {erroreImport}
+          </p>
+        )}
+      </section>
+
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>Importa dal browser</h2>
+        </div>
+
+        <p className="eventi-aiuto">
+          Incolla il link di una pagina web o di un post Instagram
+          pubblico (o reel). Leggo il testo e creo gli eventi da
+          controllare, come per le newsletter.
+        </p>
+
+        <form
+          className="eventi-mittente-form"
+          onSubmit={importaDalBrowser}
+        >
+          <input
+            type="text"
+            inputMode="url"
+            value={urlBrowser}
+            onChange={(evento) =>
+              setUrlBrowser(evento.target.value)
+            }
+            placeholder="https://... oppure https://www.instagram.com/p/..."
+            aria-label="Link della pagina da cui importare gli eventi"
+            maxLength={500}
+            disabled={importandoBrowser}
+          />
+          <button
+            type="submit"
+            className="eventi-btn eventi-btn-principale"
+            disabled={importandoBrowser}
+          >
+            {importandoBrowser
+              ? "Analisi del link..."
+              : "🌐 Importa dal browser"}
+          </button>
+        </form>
+
+        {esitoBrowser && (
+          <p className="eventi-import-esito" role="status">
+            {esitoBrowser}
+          </p>
+        )}
+
+        {erroreBrowser && (
+          <p className="eventi-errore" role="alert">
+            {erroreBrowser}
           </p>
         )}
       </section>
