@@ -2705,7 +2705,7 @@ const confermaOnboardingNotifiche = async () => {
     setPushOnboardingFallita(true);
     setSalvataggioNotifiche(false);
     setMessaggioPushOnboarding(
-      `❌ ${errore.message}`
+      `${errore.message} Puoi attivarle quando vuoi dal profilo.`
     );
 
     return;
@@ -6834,7 +6834,11 @@ return (
     <div className="onboarding-notifiche-actions">
       <button
         type="button"
-        onClick={confermaOnboardingNotifiche}
+        onClick={
+          pushOnboardingFallita
+            ? continuaSenzaPush
+            : confermaOnboardingNotifiche
+        }
         disabled={salvataggioNotifiche}
       >
         {salvataggioNotifiche
@@ -6843,8 +6847,6 @@ return (
             : "Attivazione notifiche..."
           : browserInAppOnboarding.inApp
           ? "🌐 Continua nel browser"
-          : pushOnboardingFallita
-          ? "Riprova ad attivare le notifiche"
           : "Continua"}
       </button>
 
@@ -6853,10 +6855,10 @@ return (
           <button
             type="button"
             className="accesso-link"
-            onClick={continuaSenzaPush}
+            onClick={confermaOnboardingNotifiche}
             disabled={salvataggioNotifiche}
           >
-            Continua senza notifiche push
+            Riprova ad attivare le notifiche
           </button>
         )}
     </div>
