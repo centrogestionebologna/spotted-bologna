@@ -11816,6 +11816,29 @@ details summary {
   border-color: #f4c542;
 }
 
+.eventi-mittente-form .eventi-frase-link {
+  flex: 1.4 1 220px;
+}
+
+.community-role-select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+
+  border: 1px solid #2d2d36;
+  border-radius: 10px;
+  background: #17171c;
+
+  color: #f2f2f2;
+  font: inherit;
+  font-size: 13px;
+}
+
+.community-role-select:focus {
+  outline: none;
+  border-color: #f4c542;
+}
+
 .eventi-frasi-form {
   display: flex;
   flex-direction: column;

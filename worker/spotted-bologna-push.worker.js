@@ -446,9 +446,17 @@ async function recuperaUtenteFirestore(
     uid,
     role: ruolo,
     isAdmin: ruolo === "admin",
-    admin: ruolo === "admin"
+    admin: ruolo === "admin",
+    nickname: String(riga.data.nickname || "")
   };
 }
+
+const RUOLI_UTENTE = new Set([
+  "user",
+  "collaboratore",
+  "moderatore",
+  "admin"
+]);
 
 /*
  * Controlla se il profilo appartiene a un amministratore.
@@ -457,7 +465,24 @@ function utenteAmministratore(profilo) {
   // Solo role === "admin", coerente con isAdmin() delle regole Firestore.
   // I campi isAdmin/admin NON vanno considerati: un utente potrebbe
   // scriverli sul proprio profilo.
-  return profilo.role === "admin";
+  return profilo?.role === "admin";
+}
+
+/* Admin e moderatori: gestiscono pending, richieste e approvazioni. */
+function utenteModeratore(profilo) {
+  return (
+    profilo?.role === "admin" ||
+    profilo?.role === "moderatore"
+  );
+}
+
+/* Admin, moderatori e collaboratori: possono usare il Centro eventi. */
+function utenteEventi(profilo) {
+  return (
+    profilo?.role === "admin" ||
+    profilo?.role === "moderatore" ||
+    profilo?.role === "collaboratore"
+  );
 }
 
 /*
@@ -7720,6 +7745,49 @@ async function verificaAdminRichiesta(
   return { uid: identita.uid };
 }
 
+/*
+ * Verifica che chi chiama abbia uno dei ruoli indicati.
+ * Restituisce uid, profilo e idToken, oppure un errore pronto.
+ */
+async function verificaRuoloRichiesta(
+  request,
+  env,
+  ruoli,
+  messaggio = "Non hai i permessi per questa operazione."
+) {
+  const idToken = leggiBearerToken(request);
+
+  if (!idToken) {
+    return {
+      errore: {
+        messaggio: "Token Firebase Authentication mancante.",
+        stato: 401
+      }
+    };
+  }
+
+  const identita = await verificaFirebaseIdToken(
+    idToken,
+    env
+  );
+  const profilo = await recuperaUtenteFirestore(
+    identita.uid,
+    idToken,
+    env
+  );
+
+  if (!ruoli.includes(profilo?.role)) {
+    return {
+      errore: {
+        messaggio,
+        stato: 403
+      }
+    };
+  }
+
+  return { uid: identita.uid, profilo, idToken };
+}
+
 /* ------------------------------------------------------------------ *
  * Recupero delle notifiche non partite
  * ------------------------------------------------------------------ */
@@ -8731,12 +8799,14 @@ async function gestisciLetturaDati(request, env, urlRichiesta) {
       identita.uid
     );
     const amministratore = profilo?.role === "admin";
+    const puoLeggereTutti =
+      amministratore || profilo?.role === "moderatore";
     const righe = await supabaseLeggiRighe(
       env,
       "users",
       "select=id,data"
     );
-    let consentite = amministratore
+    let consentite = puoLeggereTutti
       ? righe
       : righe.filter((riga) => riga.id === identita.uid);
     if (idRichiesto) {
@@ -8902,8 +8972,29 @@ function erroreConflittoIndice(errore) {
 }
 
 function autorizzaScrittura(tabella, operazione, contesto) {
-  const { uid, amministratore, esistente, dati, id } = contesto;
+  const {
+    uid,
+    amministratore,
+    moderatore,
+    esistente,
+    dati,
+    id
+  } = contesto;
   if (amministratore) return true;
+
+  /*
+   * Il moderatore approva gli spotted in pending (li pubblica in posts)
+   * e, rifiutandoli, ripulisce commenti e like collegati.
+   */
+  if (moderatore) {
+    if (tabella === "posts") {
+      return operazione === "add" || operazione === "set";
+    }
+    if (tabella === "comments" || tabella === "likes") {
+      return operazione === "delete";
+    }
+  }
+
   const chiavi = Object.keys(dati || {});
   if (tabella === "posts") {
     if (operazione === "add") {
@@ -9051,6 +9142,8 @@ async function gestisciScritturaDati(request, env) {
     identita.uid
   );
   const amministratore = profilo?.role === "admin";
+  const moderatore =
+    amministratore || profilo?.role === "moderatore";
   let esistente = null;
   if (operazione !== "add") {
     esistente = await supabaseLeggiPerId(env, tabella, id);
@@ -9065,6 +9158,7 @@ async function gestisciScritturaDati(request, env) {
       {
         uid: identita.uid,
         amministratore,
+        moderatore,
         esistente: null,
         dati: datiRicevuti,
         id
@@ -9085,6 +9179,12 @@ async function gestisciScritturaDati(request, env) {
     }
     if (tabella === "users") {
       normalizzaDatiUtente(dati);
+      if (dati.role !== undefined && !RUOLI_UTENTE.has(dati.role)) {
+        return rispostaDati(
+          { ok: false, error: "Ruolo non valido." },
+          400
+        );
+      }
       const conflitto = await trovaConflittiUtente(env, {
         id,
         email: dati.email,
@@ -9108,7 +9208,7 @@ async function gestisciScritturaDati(request, env) {
       }
       throw errore;
     }
-    await segnaModifica(env, tabella, amministratore);
+    await segnaModifica(env, tabella, moderatore);
     return rispostaDati({ ok: true, id });
   }
 
@@ -9119,6 +9219,7 @@ async function gestisciScritturaDati(request, env) {
       {
         uid: identita.uid,
         amministratore,
+        moderatore,
         esistente: datiEsistenti,
         dati: {},
         id
@@ -9131,7 +9232,7 @@ async function gestisciScritturaDati(request, env) {
       );
     }
     await supabaseElimina(env, tabella, id);
-    await segnaModifica(env, tabella, amministratore);
+    await segnaModifica(env, tabella, moderatore);
     return rispostaDati({ ok: true, id });
   }
 
@@ -9146,6 +9247,7 @@ async function gestisciScritturaDati(request, env) {
       {
         uid: identita.uid,
         amministratore,
+        moderatore,
         esistente: datiEsistenti,
         dati: unisci ? datiRicevuti : datiNuovi,
         id
@@ -9179,6 +9281,15 @@ async function gestisciScritturaDati(request, env) {
     }
     if (tabella === "users") {
       normalizzaDatiUtente(datiNuovi);
+      if (
+        datiNuovi.role !== undefined &&
+        !RUOLI_UTENTE.has(datiNuovi.role)
+      ) {
+        return rispostaDati(
+          { ok: false, error: "Ruolo non valido." },
+          400
+        );
+      }
       const conflitto = await trovaConflittiUtente(env, {
         id,
         email: datiNuovi.email,
@@ -9202,7 +9313,7 @@ async function gestisciScritturaDati(request, env) {
       }
       throw errore;
     }
-    await segnaModifica(env, tabella, amministratore);
+    await segnaModifica(env, tabella, moderatore);
     return rispostaDati({ ok: true, id });
   }
 
@@ -9219,6 +9330,7 @@ async function gestisciScritturaDati(request, env) {
     {
       uid: identita.uid,
       amministratore,
+      moderatore,
       esistente: datiEsistenti,
       dati: datiRicevuti,
       id
@@ -9236,6 +9348,15 @@ async function gestisciScritturaDati(request, env) {
   );
   if (tabella === "users") {
     normalizzaDatiUtente(datiAggiornati);
+    if (
+      datiRicevuti.role !== undefined &&
+      !RUOLI_UTENTE.has(datiRicevuti.role)
+    ) {
+      return rispostaDati(
+        { ok: false, error: "Ruolo non valido." },
+        400
+      );
+    }
     const conflitto = await trovaConflittiUtente(env, {
       id,
       email: datiAggiornati.email,
@@ -9259,7 +9380,7 @@ async function gestisciScritturaDati(request, env) {
     }
     throw errore;
   }
-  await segnaModifica(env, tabella, amministratore);
+  await segnaModifica(env, tabella, moderatore);
   return rispostaDati({ ok: true, id });
 }
 
@@ -10352,6 +10473,135 @@ function campiRipetizioniFirestore(ripetizioni) {
         }
       }))
     }
+  };
+}
+
+/*
+ * Centro eventi: lettura e modifica passano dal Worker con il service
+ * account. Cosi' admin, moderatori e collaboratori hanno gli stessi
+ * permessi decisi qui, senza toccare le regole Firestore.
+ */
+function eventiDatiDaDocumento(documento) {
+  const dati = {};
+
+  Object.entries(documento?.fields || {}).forEach(
+    ([chiave, valore]) => {
+      dati[chiave] = leggiCampoFirestore(valore);
+    }
+  );
+
+  return dati;
+}
+
+function eventiDaDocumenti(documenti) {
+  return (Array.isArray(documenti) ? documenti : []).map(
+    (documento) => {
+      const id = String(documento?.name || "")
+        .split("/")
+        .pop();
+
+      return {
+        id,
+        ...eventiDatiDaDocumento(documento)
+      };
+    }
+  );
+}
+
+function numeroEventoFirestore(valore) {
+  if (
+    valore === null ||
+    valore === undefined ||
+    valore === ""
+  ) {
+    return { nullValue: null };
+  }
+
+  const numero = Number(valore);
+
+  if (!Number.isFinite(numero) || Math.abs(numero) > 180) {
+    return { nullValue: null };
+  }
+
+  return Number.isInteger(numero)
+    ? { integerValue: String(numero) }
+    : { doubleValue: numero };
+}
+
+function campiEventoDaCliente(evento) {
+  const ripetizioni = (
+    Array.isArray(evento?.ripetizioni)
+      ? evento.ripetizioni
+      : []
+  )
+    .slice(0, 20)
+    .map((regola) => ({
+      tipo: ["giornaliera", "settimanale", "mensile"].includes(
+        regola?.tipo
+      )
+        ? regola.tipo
+        : "giornaliera",
+      ogni: Math.max(
+        1,
+        Math.trunc(Number(regola?.ogni) || 1)
+      ),
+      giorni: Array.isArray(regola?.giorni)
+        ? [
+            ...new Set(
+              regola.giorni
+                .map(Number)
+                .filter(
+                  (giorno) =>
+                    Number.isInteger(giorno) &&
+                    giorno >= 0 &&
+                    giorno <= 6
+                )
+            )
+          ].sort((a, b) => a - b)
+        : [],
+      fine: String(regola?.fine || "")
+        .trim()
+        .slice(0, 10),
+      volte: Math.max(
+        0,
+        Math.trunc(Number(regola?.volte) || 0)
+      )
+    }));
+
+  return {
+    titolo: {
+      stringValue: String(evento?.titolo || "")
+        .trim()
+        .slice(0, 120)
+    },
+    categoria: {
+      stringValue: String(evento?.categoria || "")
+        .trim()
+        .slice(0, 80)
+    },
+    data: {
+      stringValue: String(evento?.data || "")
+        .trim()
+        .slice(0, 10)
+    },
+    ora: {
+      stringValue: String(evento?.ora || "")
+        .trim()
+        .slice(0, 5)
+    },
+    luogo: {
+      stringValue: String(evento?.luogo || "")
+        .trim()
+        .slice(0, 200)
+    },
+    luogoLat: numeroEventoFirestore(evento?.luogoLat),
+    luogoLon: numeroEventoFirestore(evento?.luogoLon),
+    descrizione: {
+      stringValue: String(evento?.descrizione || "")
+        .trim()
+        .slice(0, 600)
+    },
+    ripetizioni: campiRipetizioniFirestore(ripetizioni)
   };
 }
 
@@ -13726,6 +13976,634 @@ export default {
               "Errore del controllo automatico."
           },
           502,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Centro eventi: elenco di eventi e categorie per admin,
+     * moderatori e collaboratori.
+     */
+    if (
+      request.method === "GET" &&
+      urlRichiesta.pathname === "/eventi/dati"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore", "collaboratore"],
+          "Solo admin, moderatori e collaboratori possono vedere gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const [documentiEventi, documentiCategorie] =
+          await Promise.all([
+            leggiCollezioneConServiceAccount({
+              env,
+              accessToken,
+              percorso: "eventi"
+            }),
+            leggiCollezioneConServiceAccount({
+              env,
+              accessToken,
+              percorso: "eventiCategorie"
+            })
+          ]);
+
+        return rispostaJson(
+          {
+            success: true,
+            eventi: eventiDaDocumenti(documentiEventi),
+            categorie: eventiDaDocumenti(
+              documentiCategorie
+            )
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/dati:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile leggere gli eventi."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Salva un evento: admin per tutti, collaboratore solo per i
+     * propri eventi. I nuovi eventi del collaboratore vanno in
+     * "inAttesa" per l'approvazione.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/salva"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "collaboratore"],
+          "Solo admin e collaboratori possono salvare gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+        const evento =
+          corpo.evento &&
+          typeof corpo.evento === "object"
+            ? corpo.evento
+            : {};
+        const campi = campiEventoDaCliente(evento);
+
+        if (
+          !campi.titolo.stringValue ||
+          !campi.categoria.stringValue ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(campi.data.stringValue)
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Titolo, categoria e data sono obbligatori."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const amministratore =
+          controllo.profilo?.role === "admin";
+        const adesso = new Date().toISOString();
+
+        if (!id) {
+          if (!amministratore) {
+            campi.stato = { stringValue: "inAttesa" };
+            campi.origine = {
+              stringValue: "collaboratore"
+            };
+            campi.autoreId = {
+              stringValue: controllo.uid
+            };
+            campi.autoreNome = {
+              stringValue: String(
+                controllo.profilo?.nickname || ""
+              ).slice(0, 80)
+            };
+          }
+
+          campi.createdAt = { stringValue: adesso };
+          campi.updatedAt = { stringValue: adesso };
+
+          const creato = await creaDocumentoConServiceAccount(
+            {
+              env,
+              accessToken,
+              collectionId: "eventi",
+              fields: campi
+            }
+          );
+          const nuovoId = String(creato?.name || "")
+            .split("/")
+            .pop();
+
+          return rispostaJson(
+            { success: true, id: nuovoId },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`
+        });
+
+        if (!documento) {
+          return rispostaJson(
+            { success: false, error: "Evento non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const esistente = eventiDatiDaDocumento(documento);
+
+        if (
+          !amministratore &&
+          String(esistente.autoreId || "") !== controllo.uid
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Puoi modificare solo i tuoi eventi."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        campi.updatedAt = { stringValue: adesso };
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`,
+          fields: campi,
+          campiAggiornati: Object.keys(campi)
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/salva:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile salvare l'evento."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /* Elimina un evento: admin, oppure collaboratore per i propri. */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/elimina"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "collaboratore"],
+          "Solo admin e collaboratori possono eliminare gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+
+        if (!id) {
+          return rispostaJson(
+            { success: false, error: "Evento mancante." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`
+        });
+
+        if (!documento) {
+          return rispostaJson(
+            { success: false, error: "Evento non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const amministratore =
+          controllo.profilo?.role === "admin";
+        const esistente = eventiDatiDaDocumento(documento);
+
+        if (
+          !amministratore &&
+          String(esistente.autoreId || "") !== controllo.uid
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Puoi eliminare solo i tuoi eventi."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/elimina:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile eliminare l'evento."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /* Approva un evento in ingresso: admin e moderatori. */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/approva"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore"],
+          "Solo admin e moderatori possono approvare gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+
+        if (!id) {
+          return rispostaJson(
+            { success: false, error: "Evento mancante." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const adesso = new Date().toISOString();
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`,
+          fields: {
+            stato: { stringValue: "approvato" },
+            updatedAt: { stringValue: adesso }
+          },
+          campiAggiornati: ["stato", "updatedAt"]
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/approva:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile approvare l'evento."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /* Categorie eventi: crea o aggiorna (solo admin). */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/eventi/categorie/salva"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "")
+          .trim()
+          .toLowerCase();
+        const nome = String(corpo.nome || "")
+          .trim()
+          .slice(0, 40);
+
+        if (
+          !/^[a-z0-9][a-z0-9-]{0,59}$/.test(id) ||
+          !nome
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Nome o identificativo della categoria non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorie/${encodeURIComponent(
+            id
+          )}`,
+          fields: {
+            nome: { stringValue: nome },
+            createdAt: {
+              stringValue: new Date().toISOString()
+            }
+          },
+          campiAggiornati: ["nome", "createdAt"]
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/categorie/salva:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile salvare la categoria."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /* Categorie eventi: elimina (solo admin). */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/eventi/categorie/elimina"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+
+        if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(id)) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Categoria non valida."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorie/${encodeURIComponent(
+            id
+          )}`
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/categorie/elimina:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile eliminare la categoria."
+          },
+          500,
           origin,
           env
         );
@@ -17205,14 +18083,12 @@ if (
             env
           );
 
-        if (
-          !utenteAmministratore(profilo)
-        ) {
+        if (!utenteModeratore(profilo)) {
           return rispostaJson(
             {
               success: false,
               error:
-                "Solo gli amministratori possono approvare un cambio nickname."
+                "Solo gli amministratori e i moderatori possono approvare un cambio nickname."
             },
             403,
             origin,

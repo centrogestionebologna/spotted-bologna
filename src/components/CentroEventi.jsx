@@ -6,16 +6,7 @@ import {
   useState
 } from "react";
 
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  setDoc,
-  updateDoc
-} from "../datiSql";
-import { auth, db } from "../firebase";
+import { auth } from "../firebase";
 import {
   CATEGORIE_PREDEFINITE,
   dataDaIso,
@@ -376,7 +367,17 @@ function CampoIndirizzo({
   );
 }
 
-function CentroEventi() {
+function CentroEventi({ ruolo = "admin", utente = {} }) {
+  const isAdmin = ruolo === "admin";
+  const puoApprovare = isAdmin || ruolo === "moderatore";
+  const puoCollaborare = ruolo === "collaboratore";
+  const puoCreare = isAdmin || puoCollaborare;
+  const puoModificareEvento = (evento) =>
+    isAdmin ||
+    (puoCollaborare &&
+      Boolean(utente?.uid) &&
+      evento?.autoreId === utente.uid);
+
   const [eventi, setEventi] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
@@ -440,24 +441,18 @@ function CentroEventi() {
     setCaricamento(true);
 
     try {
-      const [categorieSnap, eventiSnap] = await Promise.all([
-        getDocs(collection(db, "eventiCategorie")),
-        getDocs(collection(db, "eventi"))
-      ]);
-
-      const listaCategorie = [];
-
-      categorieSnap.forEach((documento) => {
-        const dati = documento.data() || {};
-
-        if (dati.nome) {
-          listaCategorie.push({
-            id: documento.id,
-            nome: String(dati.nome),
-            createdAt: dati.createdAt || ""
-          });
-        }
-      });
+      const dati = await chiamaWorkerEventi(
+        "/eventi/dati"
+      );
+      const listaCategorie = (
+        Array.isArray(dati.categorie) ? dati.categorie : []
+      )
+        .filter((categoria) => categoria.nome)
+        .map((categoria) => ({
+          id: categoria.id,
+          nome: String(categoria.nome),
+          createdAt: categoria.createdAt || ""
+        }));
 
       listaCategorie.sort(
         (a, b) =>
@@ -466,14 +461,9 @@ function CentroEventi() {
           ) || a.nome.localeCompare(b.nome, "it")
       );
 
-      const listaEventi = [];
-
-      eventiSnap.forEach((documento) => {
-        listaEventi.push({
-          id: documento.id,
-          ...(documento.data() || {})
-        });
-      });
+      const listaEventi = (
+        Array.isArray(dati.eventi) ? dati.eventi : []
+      ).map((evento) => ({ ...evento }));
 
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
@@ -526,8 +516,8 @@ function CentroEventi() {
   }, []);
 
   useEffect(() => {
-    caricaConfigGmail();
-  }, [caricaConfigGmail]);
+    if (isAdmin) caricaConfigGmail();
+  }, [caricaConfigGmail, isAdmin]);
 
   const categorie = useMemo(() => {
     const elenco = CATEGORIE_PREDEFINITE.map((categoria) => ({
@@ -829,17 +819,16 @@ function CentroEventi() {
     setSalvataggio(true);
 
     try {
-      if (eventoInModifica === "nuovo") {
-        await addDoc(collection(db, "eventi"), {
-          ...dati,
-          createdAt: new Date().toISOString()
-        });
-      } else {
-        await updateDoc(doc(db, "eventi", eventoInModifica), {
-          ...dati,
-          updatedAt: new Date().toISOString()
-        });
-      }
+      await chiamaWorkerEventi("/eventi/salva", {
+        method: "POST",
+        body: JSON.stringify({
+          id:
+            eventoInModifica === "nuovo"
+              ? ""
+              : eventoInModifica,
+          evento: dati
+        })
+      });
 
       setEventoInModifica(null);
       await caricaDati();
@@ -858,9 +847,9 @@ function CentroEventi() {
 
   const approvaEvento = async (evento) => {
     try {
-      await updateDoc(doc(db, "eventi", evento.id), {
-        stato: "approvato",
-        updatedAt: new Date().toISOString()
+      await chiamaWorkerEventi("/eventi/approva", {
+        method: "POST",
+        body: JSON.stringify({ id: evento.id })
       });
       await caricaDati();
     } catch (erroreApprovazione) {
@@ -1176,7 +1165,10 @@ function CentroEventi() {
     }
 
     try {
-      await deleteDoc(doc(db, "eventi", evento.id));
+      await chiamaWorkerEventi("/eventi/elimina", {
+        method: "POST",
+        body: JSON.stringify({ id: evento.id })
+      });
 
       if (eventoInModifica === evento.id) {
         setEventoInModifica(null);
@@ -1221,10 +1213,13 @@ function CentroEventi() {
     }
 
     try {
-      await setDoc(doc(db, "eventiCategorie", id), {
-        nome,
-        createdAt: new Date().toISOString()
-      });
+      await chiamaWorkerEventi(
+        "/eventi/categorie/salva",
+        {
+          method: "POST",
+          body: JSON.stringify({ id, nome })
+        }
+      );
       setNuovaCategoria("");
       setMostraNuovaCategoria(false);
       await caricaDati();
@@ -1251,8 +1246,12 @@ function CentroEventi() {
     }
 
     try {
-      await deleteDoc(
-        doc(db, "eventiCategorie", categoria.id)
+      await chiamaWorkerEventi(
+        "/eventi/categorie/elimina",
+        {
+          method: "POST",
+          body: JSON.stringify({ id: categoria.id })
+        }
       );
 
       if (categoriaAttiva === categoria.id) {
@@ -1289,7 +1288,13 @@ function CentroEventi() {
     >
       <div className="eventi-testa">
         <div className="eventi-testa-testi">
-          <span className="eventi-eyebrow">Solo admin</span>
+          <span className="eventi-eyebrow">
+            {isAdmin
+              ? "Solo admin"
+              : ruolo === "moderatore"
+              ? "Moderatore"
+              : "Collaboratore"}
+          </span>
           <h1>Centro eventi</h1>
           <p>Swipe a destra per tornare alle chat</p>
         </div>
@@ -1301,6 +1306,7 @@ function CentroEventi() {
         </p>
       )}
 
+      {isAdmin && (
       <section className="eventi-sezione eventi-auto">
         <div className="eventi-sezione-testa">
           <h2>CONTROLLI AUTOMATICI</h2>
@@ -1430,7 +1436,9 @@ function CentroEventi() {
           </p>
         )}
       </section>
+      )}
 
+      {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Frasi per l'IA</h2>
@@ -1484,23 +1492,28 @@ function CentroEventi() {
           </p>
         )}
       </section>
+      )}
 
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Categorie</h2>
 
-          <button
-            type="button"
-            className="eventi-btn"
-            onClick={() => {
-              setMostraNuovaCategoria((valore) => !valore);
-              setErroreCategoria("");
-            }}
-          >
-            {mostraNuovaCategoria
-              ? "Annulla"
-              : "+ Nuova categoria"}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className="eventi-btn"
+              onClick={() => {
+                setMostraNuovaCategoria(
+                  (valore) => !valore
+                );
+                setErroreCategoria("");
+              }}
+            >
+              {mostraNuovaCategoria
+                ? "Annulla"
+                : "+ Nuova categoria"}
+            </button>
+          )}
         </div>
 
         <div className="eventi-categorie">
@@ -1540,7 +1553,7 @@ function CentroEventi() {
                 </span>
               </button>
 
-              {!categoria.predefinita && (
+              {isAdmin && !categoria.predefinita && (
                 <button
                   type="button"
                   className="eventi-categoria-rimuovi"
@@ -1556,7 +1569,7 @@ function CentroEventi() {
           ))}
         </div>
 
-        {mostraNuovaCategoria && (
+        {isAdmin && mostraNuovaCategoria && (
           <form
             className="eventi-nuova-categoria"
             onSubmit={aggiungiCategoria}
@@ -1587,6 +1600,7 @@ function CentroEventi() {
         )}
       </section>
 
+      {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Mittenti Gmail</h2>
@@ -1664,7 +1678,9 @@ function CentroEventi() {
         </div>
 
       </section>
+      )}
 
+      {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Importa dal browser o da Google Drive</h2>
@@ -1736,6 +1752,7 @@ function CentroEventi() {
           </p>
         )}
       </section>
+      )}
 
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
@@ -1745,13 +1762,15 @@ function CentroEventi() {
               ` · ${nomeCategoria(categoriaAttiva)}`}
           </h2>
 
-          <button
-            type="button"
-            className="eventi-btn eventi-btn-principale"
-            onClick={apriNuovoEvento}
-          >
-            + Nuovo evento
-          </button>
+          {puoCreare && (
+            <button
+              type="button"
+              className="eventi-btn eventi-btn-principale"
+              onClick={apriNuovoEvento}
+            >
+              + Nuovo evento
+            </button>
+          )}
         </div>
 
         {eventoInModifica && (
@@ -1764,6 +1783,14 @@ function CentroEventi() {
                 ? "Nuovo evento"
                 : "Modifica evento"}
             </h3>
+
+            {!isAdmin && (
+              <p className="eventi-aiuto">
+                Il nuovo evento va in «Da controllare» finché
+                un admin o un moderatore non lo approva. Puoi
+                modificare ed eliminare solo i tuoi eventi.
+              </p>
+            )}
 
             <div className="eventi-campi">
               <label className="eventi-campo is-largo">
@@ -2102,7 +2129,8 @@ function CentroEventi() {
                 </div>
 
                 <div className="evento-card-azioni">
-                  {evento.stato === "inAttesa" && (
+                  {evento.stato === "inAttesa" &&
+                    puoApprovare && (
                     <button
                       type="button"
                       onClick={() => approvaEvento(evento)}
@@ -2110,18 +2138,23 @@ function CentroEventi() {
                       ✓ Approva
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => apriModifica(evento)}
-                  >
-                    ✏️ Modifica
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => eliminaEvento(evento)}
-                  >
-                    🗑 Elimina
-                  </button>
+
+                  {puoModificareEvento(evento) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => apriModifica(evento)}
+                      >
+                        ✏️ Modifica
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => eliminaEvento(evento)}
+                      >
+                        🗑 Elimina
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
