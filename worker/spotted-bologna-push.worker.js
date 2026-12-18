@@ -7899,6 +7899,32 @@ async function leggiDopoData({
     }));
 }
 
+/*
+ * Descrizione leggibile di un nuovo iscritto per gli admin:
+ * nickname, nome ed email, quando ci sono.
+ */
+function descrizioneNuovoIscritto(fields) {
+  const nickname = String(
+    valoreFirestore(fields?.nickname) || ""
+  ).trim();
+  const nome = String(
+    valoreFirestore(fields?.name) || ""
+  ).trim();
+  const email = String(
+    valoreFirestore(fields?.email) || ""
+  ).trim();
+  const parti = [];
+
+  if (nickname) parti.push(nickname);
+  if (nome && nome !== nickname) parti.push(nome);
+  if (email) parti.push(email);
+
+  return (parti.join(" · ") || "Un nuovo utente").slice(
+    0,
+    140
+  );
+}
+
 async function recuperaNotificheMancanti(env) {
   const serviceAccount = JSON.parse(
     env.FIREBASE_SERVICE_ACCOUNT
@@ -7963,10 +7989,8 @@ async function recuperaNotificheMancanti(env) {
 
     if (banned) continue;
 
-    const nome =
-      valoreFirestore(utente.fields.nickname) ||
-      valoreFirestore(utente.fields.name) ||
-      "Un nuovo utente";
+    const descrizione =
+      descrizioneNuovoIscritto(utente.fields);
 
     try {
       await notificaAmministratoriServer({
@@ -7975,7 +7999,7 @@ async function recuperaNotificheMancanti(env) {
         attore: { uid: utente.id },
         type: "new-user",
         title: "👤 Nuovo iscritto",
-        testo: `${String(nome).slice(0, 60)} si è registrato.`,
+        testo: `${descrizione} si è registrato.`,
         inviaPush: true
       });
     } catch (errore) {
@@ -8809,6 +8833,25 @@ async function gestisciLetturaDati(request, env, urlRichiesta) {
     let consentite = puoLeggereTutti
       ? righe
       : righe.filter((riga) => riga.id === identita.uid);
+
+    /*
+     * I ruoli li vede solo l'admin. Agli altri togliamo il campo
+     * role dalle righe lette (tranne la propria scheda, che serve
+     * all'app per i permessi).
+     */
+    if (!amministratore) {
+      consentite = consentite.map((riga) => {
+        if (idRichiesto && riga.id === identita.uid) {
+          return riga;
+        }
+
+        const dati = { ...(riga.data || {}) };
+        delete dati.role;
+
+        return { ...riga, data: dati };
+      });
+    }
+
     if (idRichiesto) {
       const riga = consentite.find(
         (voce) => voce.id === idRichiesto
@@ -16424,16 +16467,8 @@ if (
       );
     }
 
-    const nome =
-      valoreFirestore(fields.name);
-
-    const nickname =
-      valoreFirestore(fields.nickname);
-
     const descrizioneUtente =
-      (nickname || nome || "Un nuovo utente")
-        .toString()
-        .slice(0, 60);
+      descrizioneNuovoIscritto(fields);
 
     const amministratori =
       await recuperaAmministratori({
@@ -16448,11 +16483,13 @@ if (
           admin.uid !== identita.uid
       );
 
+    /*
+     * La mappa contiene tutti gli admin, anche quelli che hanno
+     * spento l'avviso: cosi' non ricevono per errore la notifica
+     * generica riservata agli utenti normali.
+     */
     const adminPerUid = new Map(
-      amministratoriAbilitati.map((admin) => [
-        admin.uid,
-        admin
-      ])
+      amministratori.map((admin) => [admin.uid, admin])
     );
 
     /*
@@ -16474,9 +16511,11 @@ if (
       if (profilo.uid === identita.uid) continue;
 
       const admin = adminPerUid.get(profilo.uid);
-      const eAdmin = Boolean(admin);
 
-      if (eAdmin) {
+      if (admin) {
+        if (admin.uid === identita.uid) continue;
+        if (admin.notifyNewUsers === false) continue;
+
         elencoDestinatari.push({
           uid: profilo.uid,
           type: "newUser",
