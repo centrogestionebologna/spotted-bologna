@@ -453,6 +453,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const [form, setForm] = useState(eventoVuoto(""));
   const [erroreForm, setErroreForm] = useState("");
   const [salvataggio, setSalvataggio] = useState(false);
+  const [azioneMassiva, setAzioneMassiva] = useState("");
 
   const caricaDati = useCallback(async () => {
     setCaricamento(true);
@@ -608,6 +609,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         );
       });
   }, [eventi, categoriaAttiva]);
+
+  const eventiInAttesa = useMemo(
+    () => eventi.filter((evento) => evento.stato === "inAttesa"),
+    [eventi]
+  );
 
   const anteprimaDate = useMemo(() => {
     if (!eventoInModifica || !dataDaIso(form.data)) return [];
@@ -1220,6 +1226,86 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     }
   };
 
+  const approvaTuttiEventi = async () => {
+    if (eventiInAttesa.length === 0) return;
+
+    setErrore("");
+    setAzioneMassiva("approva");
+
+    let falliti = 0;
+
+    for (const evento of eventiInAttesa) {
+      try {
+        await chiamaWorkerEventi("/eventi/approva", {
+          method: "POST",
+          body: JSON.stringify({ id: evento.id })
+        });
+      } catch (erroreApprovazione) {
+        console.error(
+          "Errore nell'approvazione dell'evento:",
+          evento.id,
+          erroreApprovazione
+        );
+        falliti += 1;
+      }
+    }
+
+    await caricaDati();
+    setAzioneMassiva("");
+
+    if (falliti > 0) {
+      setErrore(
+        `Non è stato possibile approvare ${falliti} eventi su ${eventiInAttesa.length}.`
+      );
+    }
+  };
+
+  const eliminaTuttiEventi = async () => {
+    if (eventiInAttesa.length === 0) return;
+
+    if (
+      !window.confirm(
+        `Eliminare tutte le ${eventiInAttesa.length} proposte di eventi?`
+      )
+    ) {
+      return;
+    }
+
+    setErrore("");
+    setAzioneMassiva("elimina");
+
+    let falliti = 0;
+
+    for (const evento of eventiInAttesa) {
+      try {
+        await chiamaWorkerEventi("/eventi/elimina", {
+          method: "POST",
+          body: JSON.stringify({ id: evento.id })
+        });
+
+        if (eventoInModifica === evento.id) {
+          setEventoInModifica(null);
+        }
+      } catch (erroreEliminazione) {
+        console.error(
+          "Errore nell'eliminazione dell'evento:",
+          evento.id,
+          erroreEliminazione
+        );
+        falliti += 1;
+      }
+    }
+
+    await caricaDati();
+    setAzioneMassiva("");
+
+    if (falliti > 0) {
+      setErrore(
+        `Non è stato possibile eliminare ${falliti} proposte su ${eventiInAttesa.length}.`
+      );
+    }
+  };
+
   const aggiungiCategoria = async (eventoModulo) => {
     eventoModulo.preventDefault();
     setErroreCategoria("");
@@ -1806,6 +1892,32 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             </button>
           )}
         </div>
+
+        {puoApprovare && eventiInAttesa.length > 0 && (
+          <div className="eventi-azioni-massa">
+            <button
+              type="button"
+              className="eventi-btn eventi-btn-principale"
+              onClick={approvaTuttiEventi}
+              disabled={Boolean(azioneMassiva)}
+            >
+              {azioneMassiva === "approva"
+                ? "Approvazione..."
+                : `✓ Approva tutti (${eventiInAttesa.length})`}
+            </button>
+
+            <button
+              type="button"
+              className="eventi-btn"
+              onClick={eliminaTuttiEventi}
+              disabled={Boolean(azioneMassiva)}
+            >
+              {azioneMassiva === "elimina"
+                ? "Eliminazione..."
+                : `🗑 Elimina tutti (${eventiInAttesa.length})`}
+            </button>
+          </div>
+        )}
 
         {eventoInModifica && (
           <form

@@ -11221,6 +11221,14 @@ details summary {
   margin-bottom: 10px;
 }
 
+.eventi-azioni-massa {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  margin-bottom: 10px;
+}
+
 .eventi-sezione-testa h2 {
   margin: 0;
 
