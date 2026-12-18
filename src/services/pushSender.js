@@ -241,12 +241,12 @@ export const notificaPostSegnalato = async (
 };
 
 /*
- * Nuovo iscritto: avvisa tutti gli utenti con il solo testo “Un nuovo
- * utente si è registrato/a” (nessun dato di contatto) e manda il
- * benvenuto al nuovo utente. Gli invii viaggiano a lotti per stare nel
- * limite di sotto-richieste del piano gratuito: si ripete finche'
- * hasMore resta true. Ogni destinatario ha un ID stabile, quindi
- * arriva una sola notifica.
+ * Nuovo iscritto: avvisa gli admin con i dati di contatto del nuovo
+ * iscritto, tutti gli altri utenti con il solo testo “Un nuovo utente
+ * si è registrato/a” e manda il benvenuto al nuovo utente. Gli invii
+ * viaggiano a lotti per stare nel limite di sotto-richieste del piano
+ * gratuito: si ripete finche' hasMore resta true. Ogni destinatario ha
+ * un ID stabile, quindi arriva una sola notifica.
  */
 export const notificaNuovoUtente = async () => {
   let risultato = null;

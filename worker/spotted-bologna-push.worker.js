@@ -3627,15 +3627,6 @@ async function notificaAmministratoriServer({
     );
   }
 
-  /*
-   * Per un nuovo iscritto il testo e' sempre quello generico: anche
-   * se un chiamante manda altri dati, non arrivano a nessuno.
-   */
-  if (type === "new-user") {
-    title = TITOLO_NUOVO_ISCRITTO;
-    testo = TESTO_NUOVO_ISCRITTO;
-  }
-
   const amministratori =
     await recuperaAmministratori({
       env,
@@ -7924,12 +7915,35 @@ async function leggiDopoData({
 }
 
 /*
- * Testo unico delle notifiche per un nuovo iscritto. Nessun dato di
- * contatto (nickname, nome, email) arriva mai, a nessun utente.
+ * Testo generico per tutti gli utenti che non sono admin: nessun dato
+ * di contatto del nuovo iscritto arriva mai a loro.
  */
 const TITOLO_NUOVO_ISCRITTO = "👤 Nuovo iscritto/a";
 const TESTO_NUOVO_ISCRITTO =
   "Un nuovo utente si è registrato/a";
+
+/*
+ * Descrizione completa del nuovo iscritto, solo per gli admin:
+ * nickname, nome ed email, quando ci sono.
+ */
+function descrizioneNuovoIscritto(fields) {
+  const nickname = String(
+    valoreFirestore(fields?.nickname) || ""
+  ).trim();
+  const nome = String(
+    valoreFirestore(fields?.name) || ""
+  ).trim();
+  const email = String(
+    valoreFirestore(fields?.email) || ""
+  ).trim();
+  const parti = [];
+
+  if (nickname) parti.push(nickname);
+  if (nome && nome !== nickname) parti.push(nome);
+  if (email) parti.push(email);
+
+  return parti.join(" · ") || "Un nuovo utente";
+}
 
 async function recuperaNotificheMancanti(env) {
   const serviceAccount = JSON.parse(
@@ -7995,14 +8009,17 @@ async function recuperaNotificheMancanti(env) {
 
     if (banned) continue;
 
+    const descrizione =
+      descrizioneNuovoIscritto(utente.fields);
+
     try {
       await notificaAmministratoriServer({
         env,
         accessToken,
         attore: { uid: utente.id },
         type: "new-user",
-        title: TITOLO_NUOVO_ISCRITTO,
-        testo: TESTO_NUOVO_ISCRITTO,
+        title: "👤 Nuovo iscritto",
+        testo: `${descrizione} si è registrato.`,
         inviaPush: true
       });
     } catch (errore) {
@@ -18063,6 +18080,9 @@ if (
       );
     }
 
+    const descrizioneUtente =
+      descrizioneNuovoIscritto(fields);
+
     const amministratori =
       await recuperaAmministratori({
         env,
@@ -18086,11 +18106,11 @@ if (
     );
 
     /*
-     * Destinatari in un'unica mappa (un ID stabile per utente):
-     * tutti ricevono solo "Un nuovo utente si è registrato/a", senza
-     * dati di contatto del nuovo iscritto; il nuovo iscritto riceve il
-     * benvenuto. Chi ha spento la preferenza "Nuovi iscritti" non
-     * riceve nulla.
+     * Destinatari in un'unica mappa (un ID stabile per utente): gli
+     * admin ricevono i dati di contatto del nuovo iscritto (nickname,
+     * nome, email), tutti gli altri solo "Un nuovo utente si è
+     * registrato/a"; il nuovo iscritto riceve il benvenuto. Chi ha
+     * spento la preferenza "Nuovi iscritti" non riceve nulla.
      */
     const profili =
       await recuperaProfiliUtenti({
@@ -18113,8 +18133,8 @@ if (
         elencoDestinatari.push({
           uid: profilo.uid,
           type: "newUser",
-          title: TITOLO_NUOVO_ISCRITTO,
-          body: TESTO_NUOVO_ISCRITTO,
+          title: "👤 Nuovo iscritto",
+          body: `${descrizioneUtente} si è registrato.`,
           notificationId:
             `newUser_${identita.uid}_${profilo.uid}`
         });

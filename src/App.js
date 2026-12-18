@@ -1170,9 +1170,10 @@ const assicuraProfiloUtente = async (currentUser) => {
     await richiediConteggioIscrittiAggiornato(true);
 
     /*
-     * Un'unica chiamata al Worker: benvenuto al nuovo utente e avviso
-     * “Un nuovo utente si è registrato/a” a chi non ha spento la
-     * preferenza, senza dati di contatto. L'invio va a lotti e
+     * Un'unica chiamata al Worker: benvenuto al nuovo utente, avviso
+     * con i dati di contatto del nuovo iscritto agli admin e solo
+     * “Un nuovo utente si è registrato/a” agli altri utenti che non
+     * hanno spento la preferenza. L'invio va a lotti e
      * notificaNuovoUtente ripete la chiamata finche' serve.
      */
     try {
