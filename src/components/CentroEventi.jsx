@@ -70,9 +70,23 @@ const formattaControlloGmail = (iso) => {
   });
 };
 
+const categorieDiEvento = (evento) => {
+  const elenco = Array.isArray(evento?.categorie)
+    ? evento.categorie
+    : [evento?.categoria];
+
+  return [
+    ...new Set(
+      elenco
+        .map((valore) => String(valore || "").trim())
+        .filter(Boolean)
+    )
+  ].slice(0, 2);
+};
+
 const eventoVuoto = (categoria) => ({
   titolo: "",
-  categoria: categoria || "",
+  categorie: categoria ? [categoria] : [],
   data: oggiIso(),
   ora: "",
   luogo: "",
@@ -377,6 +391,9 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     (puoCollaborare &&
       Boolean(utente?.uid) &&
       evento?.autoreId === utente.uid);
+  const puoEliminareEvento = (evento) =>
+    puoModificareEvento(evento) ||
+    (ruolo === "moderatore" && evento?.stato === "inAttesa");
 
   const [eventi, setEventi] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
@@ -553,8 +570,9 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     const conteggi = new Map();
 
     eventi.forEach((evento) => {
-      const chiave = evento.categoria || "";
-      conteggi.set(chiave, (conteggi.get(chiave) || 0) + 1);
+      categorieDiEvento(evento).forEach((chiave) => {
+        conteggi.set(chiave, (conteggi.get(chiave) || 0) + 1);
+      });
     });
 
     return conteggi;
@@ -567,7 +585,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       .filter(
         (evento) =>
           categoriaAttiva === "tutte" ||
-          evento.categoria === categoriaAttiva
+          categorieDiEvento(evento).includes(categoriaAttiva)
       )
       .map((evento) => ({
         ...evento,
@@ -616,9 +634,16 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     const luogoLat = numeroCoordinate(evento.luogoLat);
     const luogoLon = numeroCoordinate(evento.luogoLon);
 
+    const categorieEvento = categorieDiEvento(evento);
+
     setForm({
       titolo: evento.titolo || "",
-      categoria: evento.categoria || categorie[0]?.id || "",
+      categorie:
+        categorieEvento.length > 0
+          ? categorieEvento
+          : categorie[0]?.id
+          ? [categorie[0].id]
+          : [],
       data: evento.data || oggiIso(),
       ora: evento.ora || "",
       luogo: evento.luogo || "",
@@ -739,7 +764,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       return;
     }
 
-    if (!form.categoria) {
+    const categorieScelte = [
+      ...new Set(
+        (form.categorie || [])
+          .map((valore) => String(valore || "").trim())
+          .filter(Boolean)
+      )
+    ].slice(0, 2);
+
+    if (categorieScelte.length === 0) {
       setErroreForm("Scegli una categoria.");
       return;
     }
@@ -789,7 +822,8 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
     const dati = {
       titolo,
-      categoria: form.categoria,
+      categoria: categorieScelte[0],
+      categorie: categorieScelte,
       data: form.data,
       ora: form.ora || "",
       luogo: form.luogo.trim(),
@@ -1812,13 +1846,25 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
               <label className="eventi-campo">
                 Categoria
                 <select
-                  value={form.categoria}
-                  onChange={(evento) =>
-                    cambiaCampo(
-                      "categoria",
-                      evento.target.value
-                    )
-                  }
+                  value={form.categorie[0] || ""}
+                  onChange={(evento) => {
+                    const prima = evento.target.value;
+
+                    setForm((precedente) => {
+                      const seconda =
+                        precedente.categorie[1] || "";
+
+                      return {
+                        ...precedente,
+                        categorie: [
+                          prima,
+                          seconda && seconda !== prima
+                            ? seconda
+                            : ""
+                        ]
+                      };
+                    });
+                  }}
                 >
                   {categorie.map((categoria) => (
                     <option
@@ -1828,6 +1874,39 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                       {categoria.nome}
                     </option>
                   ))}
+                </select>
+              </label>
+
+              <label className="eventi-campo">
+                Seconda categoria (facoltativa)
+                <select
+                  value={form.categorie[1] || ""}
+                  onChange={(evento) => {
+                    const seconda = evento.target.value;
+
+                    setForm((precedente) => ({
+                      ...precedente,
+                      categorie: [
+                        precedente.categorie[0] || "",
+                        seconda
+                      ]
+                    }));
+                  }}
+                >
+                  <option value="">Nessuna</option>
+                  {categorie
+                    .filter(
+                      (categoria) =>
+                        categoria.id !== form.categorie[0]
+                    )
+                    .map((categoria) => (
+                      <option
+                        key={categoria.id}
+                        value={categoria.id}
+                      >
+                        {categoria.nome}
+                      </option>
+                    ))}
                 </select>
               </label>
 
@@ -2094,10 +2173,18 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           </p>
         )}
 
+        {ruolo === "moderatore" && (
+          <p className="eventi-aiuto">
+            Puoi approvare o eliminare le proposte in attesa.
+          </p>
+        )}
+
         {!caricamento && eventiFiltrati.length === 0 && (
           <p className="eventi-vuoto">
-            Nessun evento in questa categoria. Tocca «+ Nuovo
-            evento» per aggiungerne uno.
+            Nessun evento in questa categoria.
+            {puoCreare
+              ? " Tocca «+ Nuovo evento» per aggiungerne uno."
+              : ""}
           </p>
         )}
 
@@ -2117,9 +2204,17 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             >
               <div className="evento-card-testa">
                 <div className="evento-card-etichette">
-                  <span className="evento-card-categoria">
-                    {nomeCategoria(evento.categoria)}
-                  </span>
+                  {(categorieDiEvento(evento).length > 0
+                    ? categorieDiEvento(evento)
+                    : [""]
+                  ).map((id) => (
+                    <span
+                      key={id || "nessuna"}
+                      className="evento-card-categoria"
+                    >
+                      {nomeCategoria(id)}
+                    </span>
+                  ))}
 
                   {evento.stato === "inAttesa" && (
                     <span className="evento-card-attesa">
@@ -2140,20 +2235,21 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                   )}
 
                   {puoModificareEvento(evento) && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => apriModifica(evento)}
-                      >
-                        ✏️ Modifica
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => eliminaEvento(evento)}
-                      >
-                        🗑 Elimina
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => apriModifica(evento)}
+                    >
+                      ✏️ Modifica
+                    </button>
+                  )}
+
+                  {puoEliminareEvento(evento) && (
+                    <button
+                      type="button"
+                      onClick={() => eliminaEvento(evento)}
+                    >
+                      🗑 Elimina
+                    </button>
                   )}
                 </div>
               </div>

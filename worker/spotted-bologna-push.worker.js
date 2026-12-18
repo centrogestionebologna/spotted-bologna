@@ -9855,12 +9855,12 @@ function promptEventiGmail({
     "Sei l'assistente che trova eventi nelle newsletter ricevute dalla casella di Spotted Bologna (Bologna e provincia).",
     `Oggi è il ${oggi}.`,
     "Leggi il testo dell'email e rispondi solo con un oggetto JSON valido, senza altro testo:",
-    '{"eventi":[{"titolo":"...","categoria":"...","data":"AAAA-MM-GG","ora":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
+    '{"eventi":[{"titolo":"...","categorie":["..."],"data":"AAAA-MM-GG","ora":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
     "Regole:",
     "- Metti un evento solo se l'email annuncia un evento reale con una data o una cadenza chiara (es. ogni giovedì).",
     "- data: formato AAAA-MM-GG. Se manca l'anno, usa l'anno di oggi oppure il prossimo se la data è già passata.",
     "- ora: formato HH:MM se indicata, altrimenti stringa vuota.",
-    `- categoria: scegli tra queste: ${elenco}. Se nessuna va bene, scrivi un nome breve in italiano.`,
+    `- categorie: elenco di 1 o 2 categorie scelte tra queste: ${elenco}. Metti due categorie solo se l'evento rientra davvero in entrambe (es. cena + discoteca, concerto + discoteca). Se nessuna va bene, scrivi un nome breve in italiano.`,
     "- descrizione: massimo due frasi. luogo: più preciso possibile, con via e numero civico se ci sono.",
     '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
     "- Ignora pubblicità, offerte, sondaggi, saluti e testi senza eventi.",
@@ -10436,12 +10436,26 @@ function normalizzaEventoGrezzo(grezzo) {
     .filter(Boolean)
     .slice(0, 5);
 
+  const categorie = [
+    ...new Set(
+      (Array.isArray(grezzo.categorie)
+        ? grezzo.categorie
+        : [grezzo.categoria]
+      )
+        .map((nome) =>
+          String(nome || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 40)
+        )
+        .filter(Boolean)
+    )
+  ].slice(0, 2);
+
   return {
     titolo,
-    categoria: String(grezzo.categoria || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 40),
+    categoria: categorie[0] || "",
+    categorie,
     data,
     ora,
     luogo: String(grezzo.luogo || "")
@@ -10487,6 +10501,59 @@ function risolviCategoriaEvento({
   }
 
   return { id: chiave, nome: pulito, nuova: true };
+}
+
+async function risolviCategorieEvento({
+  nomi,
+  predefinite,
+  personalizzate,
+  env,
+  accessToken
+}) {
+  const ids = [];
+
+  for (const nome of (Array.isArray(nomi) ? nomi : []).slice(0, 2)) {
+    const risolta = risolviCategoriaEvento({
+      nome,
+      predefinite,
+      personalizzate
+    });
+
+    if (!risolta) continue;
+
+    if (risolta.nuova) {
+      try {
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorie/${encodeURIComponent(
+            risolta.id
+          )}`,
+          fields: {
+            nome: { stringValue: risolta.nome },
+            createdAt: {
+              stringValue: new Date().toISOString()
+            }
+          },
+          campiAggiornati: ["nome", "createdAt"]
+        });
+
+        personalizzate.push({
+          id: risolta.id,
+          nome: risolta.nome
+        });
+      } catch (erroreCategoria) {
+        console.warn(
+          "Categoria evento non creata:",
+          erroreCategoria.message
+        );
+      }
+    }
+
+    if (!ids.includes(risolta.id)) ids.push(risolta.id);
+  }
+
+  return ids.slice(0, 2);
 }
 
 function campiRipetizioniFirestore(ripetizioni) {
@@ -10542,10 +10609,23 @@ function eventiDaDocumenti(documenti) {
       const id = String(documento?.name || "")
         .split("/")
         .pop();
+      const dati = eventiDatiDaDocumento(documento);
+      const categorie = [
+        ...new Set(
+          (Array.isArray(dati.categorie)
+            ? dati.categorie
+            : [dati.categoria]
+          )
+            .map((valore) => String(valore || "").trim())
+            .filter(Boolean)
+        )
+      ].slice(0, 2);
 
       return {
         id,
-        ...eventiDatiDaDocumento(documento)
+        ...dati,
+        categoria: categorie[0] || "",
+        categorie
       };
     }
   );
@@ -10611,6 +10691,21 @@ function campiEventoDaCliente(evento) {
       )
     }));
 
+  const categorie = [
+    ...new Set(
+      (Array.isArray(evento?.categorie)
+        ? evento.categorie
+        : [evento?.categoria]
+      )
+        .map((valore) =>
+          String(valore || "")
+            .trim()
+            .slice(0, 80)
+        )
+        .filter(Boolean)
+    )
+  ].slice(0, 2);
+
   return {
     titolo: {
       stringValue: String(evento?.titolo || "")
@@ -10618,9 +10713,14 @@ function campiEventoDaCliente(evento) {
         .slice(0, 120)
     },
     categoria: {
-      stringValue: String(evento?.categoria || "")
-        .trim()
-        .slice(0, 80)
+      stringValue: categorie[0] || ""
+    },
+    categorie: {
+      arrayValue: {
+        values: categorie.map((valore) => ({
+          stringValue: valore
+        }))
+      }
     },
     data: {
       stringValue: String(evento?.data || "")
@@ -12756,55 +12856,13 @@ async function creaEventiDaContenuto({
       ora: evento.ora
     });
 
-    let categoriaId = "";
-
-    if (evento.categoria) {
-      const risolta = risolviCategoriaEvento({
-        nome: evento.categoria,
-        predefinite,
-        personalizzate
-      });
-
-      if (risolta) {
-        if (risolta.nuova) {
-          try {
-            await scriviDocumentoConServiceAccount({
-              env,
-              accessToken,
-              percorso:
-                `eventiCategorie/${encodeURIComponent(
-                  risolta.id
-                )}`,
-              fields: {
-                nome: {
-                  stringValue: risolta.nome
-                },
-                createdAt: {
-                  stringValue:
-                    new Date().toISOString()
-                }
-              },
-              campiAggiornati: [
-                "nome",
-                "createdAt"
-              ]
-            });
-
-            personalizzate.push({
-              id: risolta.id,
-              nome: risolta.nome
-            });
-          } catch (erroreCategoria) {
-            console.warn(
-              "Categoria evento non creata:",
-              erroreCategoria.message
-            );
-          }
-        }
-
-        categoriaId = risolta.id;
-      }
-    }
+    const categorieId = await risolviCategorieEvento({
+      nomi: evento.categorie,
+      predefinite,
+      personalizzate,
+      env,
+      accessToken
+    });
 
     const adesso = new Date().toISOString();
 
@@ -12814,7 +12872,14 @@ async function creaEventiDaContenuto({
       collectionId: "eventi",
       fields: {
         titolo: { stringValue: evento.titolo },
-        categoria: { stringValue: categoriaId },
+        categoria: { stringValue: categorieId[0] || "" },
+        categorie: {
+          arrayValue: {
+            values: categorieId.map((valore) => ({
+              stringValue: valore
+            }))
+          }
+        },
         data: { stringValue: evento.data },
         ora: { stringValue: evento.ora },
         luogo: { stringValue: evento.luogo },
@@ -13342,57 +13407,13 @@ async function importaEventiGmail({
 
       chiaviEsistenti.add(chiave);
 
-      let categoriaId = "";
-
-      if (evento.categoria) {
-        const risolta = risolviCategoriaEvento({
-          nome: evento.categoria,
-          predefinite,
-          personalizzate
-        });
-
-        if (risolta) {
-          if (risolta.nuova) {
-            try {
-              await scriviDocumentoConServiceAccount(
-                {
-                  env,
-                  accessToken,
-                  percorso:
-                    `eventiCategorie/${encodeURIComponent(
-                      risolta.id
-                    )}`,
-                  fields: {
-                    nome: {
-                      stringValue: risolta.nome
-                    },
-                    createdAt: {
-                      stringValue:
-                        new Date().toISOString()
-                    }
-                  },
-                  campiAggiornati: [
-                    "nome",
-                    "createdAt"
-                  ]
-                }
-              );
-
-              personalizzate.push({
-                id: risolta.id,
-                nome: risolta.nome
-              });
-            } catch (erroreCategoria) {
-              console.warn(
-                "Categoria evento non creata:",
-                erroreCategoria.message
-              );
-            }
-          }
-
-          categoriaId = risolta.id;
-        }
-      }
+      const categorieId = await risolviCategorieEvento({
+        nomi: evento.categorie,
+        predefinite,
+        personalizzate,
+        env,
+        accessToken
+      });
 
       const adesso = new Date().toISOString();
 
@@ -13402,7 +13423,14 @@ async function importaEventiGmail({
         collectionId: "eventi",
         fields: {
           titolo: { stringValue: evento.titolo },
-          categoria: { stringValue: categoriaId },
+          categoria: { stringValue: categorieId[0] || "" },
+          categorie: {
+            arrayValue: {
+              values: categorieId.map((valore) => ({
+                stringValue: valore
+              }))
+            }
+          },
           data: { stringValue: evento.data },
           ora: { stringValue: evento.ora },
           luogo: { stringValue: evento.luogo },
@@ -14279,7 +14307,10 @@ export default {
       }
     }
 
-    /* Elimina un evento: admin, oppure collaboratore per i propri. */
+    /*
+     * Elimina un evento: admin per tutti, collaboratore per i propri,
+     * moderatore solo per le proposte in attesa.
+     */
     if (
       request.method === "POST" &&
       urlRichiesta.pathname === "/eventi/elimina"
@@ -14288,8 +14319,8 @@ export default {
         const controllo = await verificaRuoloRichiesta(
           request,
           env,
-          ["admin", "collaboratore"],
-          "Solo admin e collaboratori possono eliminare gli eventi."
+          ["admin", "moderatore", "collaboratore"],
+          "Solo admin, moderatori e collaboratori possono eliminare gli eventi."
         );
 
         if (controllo.errore) {
@@ -14341,9 +14372,24 @@ export default {
 
         const amministratore =
           controllo.profilo?.role === "admin";
+        const moderatore =
+          controllo.profilo?.role === "moderatore";
         const esistente = eventiDatiDaDocumento(documento);
 
-        if (
+        if (moderatore) {
+          if (String(esistente.stato || "") !== "inAttesa") {
+            return rispostaJson(
+              {
+                success: false,
+                error:
+                  "Il moderatore può eliminare solo le proposte in attesa."
+              },
+              403,
+              origin,
+              env
+            );
+          }
+        } else if (
           !amministratore &&
           String(esistente.autoreId || "") !== controllo.uid
         ) {

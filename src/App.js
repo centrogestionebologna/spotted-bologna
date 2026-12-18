@@ -608,9 +608,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     useState(false);
 
   /*
-   * Centro eventi: per ora solo admin. Si apre con uno swipe verso
-   * sinistra ancora una volta dalla schermata Direct (chat e gruppi)
-   * e si chiude con uno swipe verso destra.
+   * Centro eventi: admin, moderatori e collaboratori. Si apre con
+   * uno swipe verso sinistra ancora una volta dalla schermata Direct
+   * (chat e gruppi) e si chiude con uno swipe verso destra.
    */
   const [paginaEventiAperta, setPaginaEventiAperta] =
     useState(false);
