@@ -2746,35 +2746,47 @@ const pubblicaRispostaDomanda = async (
   contenuto
 ) => {
   /*
-   * Il formato lo decide chi ha creato la domanda: squilibrio tra
-   * testo e immagine non è ammesso.
+   * Il formato lo decide chi ha creato la domanda. Con «Testo e/o
+   * immagine» vanno bene il solo testo, la sola immagine o entrambi.
    */
   const tipo =
     domanda?.answerType === "immagine" ||
     domanda?.answerType === "testo-immagine"
       ? domanda.answerType
       : "testo";
-  const vuoleTesto = tipo !== "immagine";
-  const vuoleImmagine = tipo !== "testo";
-  const testo = vuoleTesto
-    ? String(contenuto?.testo || "").trim()
-    : "";
-  const immagine = vuoleImmagine
-    ? String(contenuto?.immagine || "").trim()
-    : "";
+  const soloTesto = tipo === "testo";
+  const soloImmagine = tipo === "immagine";
+  const testo = soloImmagine
+    ? ""
+    : String(contenuto?.testo || "").trim();
+  const immagine = soloTesto
+    ? ""
+    : String(contenuto?.immagine || "").trim();
 
   if (!domanda?.id) {
     throw new Error("Scegli una domanda.");
   }
 
-  if (vuoleTesto && !testo) {
+  if (soloTesto && !testo) {
     throw new Error(
       "Scegli una domanda e scrivi una risposta."
     );
   }
 
+  if (tipo === "testo-immagine" && !testo && !immagine) {
+    throw new Error(
+      "Scrivi una risposta o aggiungi un'immagine."
+    );
+  }
+
+  if (soloImmagine && !immagine) {
+    throw new Error(
+      "Aggiungi un'immagine alla risposta."
+    );
+  }
+
   if (
-    vuoleImmagine &&
+    immagine &&
     !immagine.startsWith("data:image/")
   ) {
     throw new Error(
@@ -2782,7 +2794,7 @@ const pubblicaRispostaDomanda = async (
     );
   }
 
-  if (vuoleTesto && testo.length > 500) {
+  if (testo.length > 500) {
     throw new Error("Massimo 500 caratteri.");
   }
 
@@ -2819,7 +2831,7 @@ const pubblicaRispostaDomanda = async (
 
   const nuovoPost = {
     text: testo,
-    ...(vuoleImmagine
+    ...(immagine
       ? { photo: immagine, hasPhoto: true }
       : {}),
     answerType: tipo,

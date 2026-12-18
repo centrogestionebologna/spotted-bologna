@@ -122,6 +122,10 @@ export const statisticheUtilizzo = async (
   });
 };
 
+export const statisticheServizi = async () => {
+  return eseguiRichiestaWorker("/usage-servizi", {});
+};
+
 export const notificaNuovoPending = async (
   pendingPostId
 ) => {

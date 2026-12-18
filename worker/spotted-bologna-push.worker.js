@@ -2926,6 +2926,14 @@ async function generaBozzeInstagram({
       risultato?.choices?.[0]?.message?.content || "";
   }
 
+  await registraUsoAI({
+    env,
+    accessToken,
+    fornitore: usaWorkersAi ? "Workers AI" : "OpenAI",
+    funzione: "Instagram",
+    modello
+  });
+
   const bozze = estraiBozze(
     contenuto,
     quantita
@@ -6976,7 +6984,14 @@ async function chiamaModerazione({
   );
 
   try {
-    return await Promise.any(promesse);
+    const esito = await Promise.any(promesse);
+    await registraUsoAI({
+      env,
+      accessToken,
+      fornitore: esito.fornitore,
+      funzione: "Moderazione"
+    });
+    return esito;
   } catch (aggregato) {
     const errori = Array.isArray(aggregato?.errors)
       ? aggregato.errors
@@ -9661,11 +9676,12 @@ function promptEventiGmail({
     "Sei l'assistente che trova eventi nelle newsletter ricevute dalla casella di Spotted Bologna (Bologna e provincia).",
     `Oggi è il ${oggi}.`,
     "Leggi il testo dell'email e rispondi solo con un oggetto JSON valido, senza altro testo:",
-    '{"eventi":[{"titolo":"...","categoria":"...","data":"AAAA-MM-GG","ora":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
+    '{"eventi":[{"titolo":"...","categoria":"...","data":"AAAA-MM-GG","ora":"HH:MM","oraFine":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
     "Regole:",
     "- Metti un evento solo se l'email annuncia un evento reale con una data o una cadenza chiara (es. ogni giovedì).",
     "- data: formato AAAA-MM-GG. Se manca l'anno, usa l'anno di oggi oppure il prossimo se la data è già passata.",
     "- ora: formato HH:MM se indicata, altrimenti stringa vuota.",
+    "- oraFine: formato HH:MM solo se l'email indica l'orario di fine, altrimenti stringa vuota.",
     `- categoria: scegli tra queste: ${elenco}. Se nessuna va bene, scrivi un nome breve in italiano.`,
     "- descrizione: massimo due frasi. luogo: più preciso possibile, con via e numero civico se ci sono.",
     '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
@@ -9902,9 +9918,120 @@ async function chiamaWorkersTesto({
   );
 }
 
+/*
+ * Contatori di consumo IA per la tabella dei servizi: un documento
+ * al giorno in "usageAI" con totale, fornitori, funzioni e modelli.
+ */
+function chiaveContatore(valore) {
+  return (
+    String(valore || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40) || "altro"
+  );
+}
+
+function leggiMappaContatoriFirestore(campo) {
+  const campi = campo?.mapValue?.fields || {};
+  const mappa = {};
+
+  for (const [chiave, valore] of Object.entries(campi)) {
+    const numero = Number(valoreFirestore(valore)) || 0;
+    if (numero > 0) mappa[chiave] = numero;
+  }
+
+  return mappa;
+}
+
+function campiMappaContatoriFirestore(mappa) {
+  return {
+    mapValue: {
+      fields: Object.fromEntries(
+        Object.entries(mappa || {}).map(([chiave, valore]) => [
+          chiave,
+          {
+            integerValue: String(
+              Math.max(0, Math.trunc(Number(valore) || 0))
+            )
+          }
+        ])
+      )
+    }
+  };
+}
+
+async function registraUsoAI({
+  env,
+  accessToken,
+  fornitore,
+  funzione,
+  modello
+}) {
+  if (!accessToken || !env?.FIREBASE_PROJECT_ID) return;
+
+  try {
+    const giorno = dataChiaveItalia(new Date());
+    const percorso = `usageAI/${giorno}`;
+    const documento = await leggiDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso
+    }).catch(() => null);
+    const fields = documento?.fields || {};
+    const totale = Number(valoreFirestore(fields.totale)) || 0;
+    const perFornitore = leggiMappaContatoriFirestore(
+      fields.perFornitore
+    );
+    const perFunzione = leggiMappaContatoriFirestore(
+      fields.perFunzione
+    );
+    const perModello = leggiMappaContatoriFirestore(
+      fields.perModello
+    );
+    const chiaveFornitore = chiaveContatore(fornitore || "IA");
+    const chiaveFunzione = chiaveContatore(funzione || "Altro");
+    const chiaveModello = chiaveContatore(
+      modello || fornitore || "IA"
+    );
+
+    perFornitore[chiaveFornitore] =
+      (perFornitore[chiaveFornitore] || 0) + 1;
+    perFunzione[chiaveFunzione] =
+      (perFunzione[chiaveFunzione] || 0) + 1;
+    perModello[chiaveModello] =
+      (perModello[chiaveModello] || 0) + 1;
+
+    await scriviDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso,
+      fields: {
+        giorno: { stringValue: giorno },
+        totale: { integerValue: String(totale + 1) },
+        perFornitore: campiMappaContatoriFirestore(perFornitore),
+        perFunzione: campiMappaContatoriFirestore(perFunzione),
+        perModello: campiMappaContatoriFirestore(perModello),
+        aggiornatoIl: {
+          timestampValue: new Date().toISOString()
+        }
+      }
+    });
+  } catch (errore) {
+    console.warn(
+      "Uso IA non registrato:",
+      errore.message
+    );
+  }
+}
+
 /* Prova i fornitori IA in ordine, finché uno risponde. */
 async function generaEventiConIA({
   env,
+  accessToken = "",
+  funzione = "Eventi",
   configurazione,
   sistema,
   testo
@@ -10015,6 +10142,14 @@ async function generaEventiConIA({
       if (!grezzo) {
         throw new Error("risposta vuota");
       }
+
+      await registraUsoAI({
+        env,
+        accessToken,
+        fornitore: tentativo.nome,
+        funzione,
+        modello: tentativo.modello || ""
+      });
 
       return { grezzo, fornitore: tentativo.nome };
     } catch (errore) {
@@ -10144,6 +10279,15 @@ function normalizzaEventoGrezzo(grezzo) {
         trovataOra[2]
       }`
     : "";
+  const oraFineGrezza = String(grezzo.oraFine || "").trim();
+  const trovataOraFine = /^([01]?\d|2[0-3])[:.]([0-5]\d)$/.exec(
+    oraFineGrezza
+  );
+  const oraFine = trovataOraFine
+    ? `${trovataOraFine[1].padStart(2, "0")}:${
+        trovataOraFine[2]
+      }`
+    : "";
 
   const ripetizioni = (
     Array.isArray(grezzo.ripetizioni)
@@ -10221,6 +10365,7 @@ function normalizzaEventoGrezzo(grezzo) {
       .slice(0, 40),
     data,
     ora,
+    oraFine,
     luogo: String(grezzo.luogo || "")
       .replace(/\s+/g, " ")
       .trim()
@@ -11958,6 +12103,8 @@ async function creaEventiDaContenuto({
   });
   const rispostaIA = await generaEventiConIA({
     env,
+    accessToken,
+    funzione: "Eventi",
     configurazione: configurazioneIA,
     sistema,
     testo: contenuto.testo
@@ -12060,6 +12207,7 @@ async function creaEventiDaContenuto({
         categoria: { stringValue: categoriaId },
         data: { stringValue: evento.data },
         ora: { stringValue: evento.ora },
+        oraFine: { stringValue: evento.oraFine || "" },
         luogo: { stringValue: evento.luogo },
         descrizione: {
           stringValue: evento.descrizione
@@ -12535,6 +12683,8 @@ async function importaEventiGmail({
     try {
       const rispostaIA = await generaEventiConIA({
         env,
+        accessToken,
+        funzione: "Eventi",
         configurazione: configurazioneIA,
         sistema,
         testo: contenuto
@@ -12639,6 +12789,7 @@ async function importaEventiGmail({
           categoria: { stringValue: categoriaId },
           data: { stringValue: evento.data },
           ora: { stringValue: evento.ora },
+          oraFine: { stringValue: evento.oraFine || "" },
           luogo: { stringValue: evento.luogo },
           descrizione: {
             stringValue: evento.descrizione
@@ -12835,6 +12986,675 @@ async function eseguiControlliAutomaticiEventi(env) {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Pulizia automatica degli eventi passati
+ * ------------------------------------------------------------------ */
+
+const FUSO_EVENTI = "Europe/Rome";
+
+function minutiDaOraEvento(valore) {
+  const trovata = /^([01]?\d|2[0-3])[:.]([0-5]\d)$/.exec(
+    String(valore || "").trim()
+  );
+
+  if (!trovata) return null;
+
+  return Number(trovata[1]) * 60 + Number(trovata[2]);
+}
+
+/* Istante UTC di una data e di un'ora locali italiane. */
+function istanteItalia(isoData, ore, minuti) {
+  const partiData = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+    String(isoData || "")
+  );
+
+  if (!partiData) return null;
+
+  const anno = Number(partiData[1]);
+  const mese = Number(partiData[2]);
+  const giorno = Number(partiData[3]);
+  const fittizio = Date.UTC(
+    anno,
+    mese - 1,
+    giorno,
+    ore || 0,
+    minuti || 0
+  );
+  const pezzi = new Intl.DateTimeFormat("en-GB", {
+    timeZone: FUSO_EVENTI,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(new Date(fittizio));
+  const prendi = (tipo) =>
+    Number(
+      pezzi.find((parte) => parte.type === tipo)?.value
+    );
+  const comeUtc = Date.UTC(
+    prendi("year"),
+    prendi("month") - 1,
+    prendi("day"),
+    prendi("hour") % 24,
+    prendi("minute")
+  );
+  const scarto = comeUtc - fittizio;
+
+  return new Date(fittizio - scarto);
+}
+
+/*
+ * Un evento senza ripetizioni e' finito quando:
+ * - c'e' l'ora di fine: dopo quell'ora (se non e' dopo l'inizio, il
+ *   giorno seguente);
+ * - c'e' solo l'ora di inizio: dopo 6 ore dall'inizio, e comunque non
+ *   prima della mezzanotte;
+ * - non c'e' l'ora: dopo la fine del giorno dell'evento.
+ */
+function eventoPassato(evento, adesso = new Date()) {
+  if (!evento) return false;
+
+  const ripetizioni = Array.isArray(evento.ripetizioni)
+    ? evento.ripetizioni
+    : [];
+
+  /* Le ripetizioni non si eliminano mai da soli. */
+  if (ripetizioni.length > 0) return false;
+
+  const data = String(evento.data || "").trim();
+  const inizioMinuti = minutiDaOraEvento(evento.ora);
+  const fineMinuti = minutiDaOraEvento(evento.oraFine);
+  const inizioGiorno = istanteItalia(data, 0, 0);
+
+  if (!inizioGiorno) return false;
+
+  const fineGiorno = new Date(
+    inizioGiorno.getTime() + 24 * 60 * 60 * 1000
+  );
+  let limite = fineGiorno;
+
+  if (fineMinuti !== null) {
+    let fine = istanteItalia(
+      data,
+      Math.floor(fineMinuti / 60),
+      fineMinuti % 60
+    );
+
+    if (fine && inizioMinuti !== null) {
+      const inizio = istanteItalia(
+        data,
+        Math.floor(inizioMinuti / 60),
+        inizioMinuti % 60
+      );
+
+      if (inizio && fine.getTime() <= inizio.getTime()) {
+        fine = new Date(fine.getTime() + 24 * 60 * 60 * 1000);
+      }
+    } else if (fine && fineMinuti < 6 * 60) {
+      /* Solo l'ora di fine, dopo mezzanotte. */
+      fine = new Date(fine.getTime() + 24 * 60 * 60 * 1000);
+    }
+
+    if (fine) limite = fine;
+  } else if (inizioMinuti !== null) {
+    const inizio = istanteItalia(
+      data,
+      Math.floor(inizioMinuti / 60),
+      inizioMinuti % 60
+    );
+
+    if (inizio) {
+      const dopoSeiOre = new Date(
+        inizio.getTime() + 6 * 60 * 60 * 1000
+      );
+
+      limite =
+        dopoSeiOre.getTime() > fineGiorno.getTime()
+          ? dopoSeiOre
+          : fineGiorno;
+    }
+  }
+
+  return adesso.getTime() >= limite.getTime();
+}
+
+async function pulisciEventiPassati({
+  env,
+  accessToken,
+  adesso = new Date()
+}) {
+  const documenti = [];
+  let pageToken = "";
+
+  for (let passo = 0; passo < 20; passo += 1) {
+    const parametri = new URLSearchParams({ pageSize: "300" });
+
+    if (pageToken) parametri.set("pageToken", pageToken);
+
+    const endpoint =
+      `https://firestore.googleapis.com/v1/projects/` +
+      `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+      `documents/eventi?${parametri.toString()}`;
+    const risposta = await fetch(endpoint, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`
+      }
+    });
+
+    if (risposta.status === 404) break;
+
+    const risultato = await risposta
+      .json()
+      .catch(() => null);
+
+    if (!risposta.ok) {
+      throw new Error(
+        "Impossibile leggere gli eventi da pulire."
+      );
+    }
+
+    documenti.push(...(risultato?.documents || []));
+    pageToken = risultato?.nextPageToken || "";
+
+    if (!pageToken) break;
+  }
+
+  const eliminati = [];
+
+  for (const documento of documenti) {
+    const fields = documento.fields || {};
+    const evento = {
+      titolo: valoreFirestore(fields.titolo) || "",
+      data: valoreFirestore(fields.data) || "",
+      ora: valoreFirestore(fields.ora) || "",
+      oraFine: valoreFirestore(fields.oraFine) || "",
+      ripetizioni:
+        fields.ripetizioni?.arrayValue?.values || []
+    };
+
+    if (!eventoPassato(evento, adesso)) continue;
+
+    const percorso = String(documento.name || "").split(
+      "/documents/"
+    )[1];
+
+    if (!percorso) continue;
+
+    await eliminaDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso
+    });
+    eliminati.push(evento.titolo);
+  }
+
+  return {
+    controllati: documenti.length,
+    eliminati: eliminati.length,
+    titoli: eliminati
+  };
+}
+
+async function pulisciEventiPassatiAutomatico(env) {
+  try {
+    const serviceAccount = JSON.parse(
+      env.FIREBASE_SERVICE_ACCOUNT
+    );
+    const accessToken = await ottieniAccessToken(
+      serviceAccount
+    );
+    const esito = await pulisciEventiPassati({
+      env,
+      accessToken
+    });
+
+    if (esito.eliminati > 0) {
+      console.log(
+        `Eventi passati eliminati: ${esito.eliminati}`
+      );
+    }
+  } catch (errore) {
+    console.error(
+      "Errore pulizia eventi passati:",
+      errore
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Consumi e limiti dei servizi per la Panoramica (solo admin)
+ * ------------------------------------------------------------------ */
+
+function numeroIt(valore) {
+  const numero = Math.round(Number(valore) || 0);
+  return String(numero).replace(
+    /\B(?=(\d{3})+(?!\d))/g,
+    "."
+  );
+}
+
+function decimaliIt(valore, cifre = 1) {
+  return Number(valore || 0)
+    .toFixed(cifre)
+    .replace(".", ",");
+}
+
+function formattaByteIt(valore) {
+  const byte = Math.max(0, Number(valore) || 0);
+
+  if (byte >= 1024 * 1024 * 1024) {
+    return `${decimaliIt(byte / (1024 * 1024 * 1024), 2)} GB`;
+  }
+  if (byte >= 1024 * 1024) {
+    return `${decimaliIt(byte / (1024 * 1024))} MB`;
+  }
+  if (byte >= 1024) {
+    return `${numeroIt(byte / 1024)} KB`;
+  }
+
+  return `${numeroIt(byte)} B`;
+}
+
+async function statisticheCloudflare({ env, accessToken }) {
+  const vuoto = {
+    ok: false,
+    worker: { richieste: 0, errori: 0, script: "" },
+    ai: { neuroni: 0, chiamate: 0, modello: "" }
+  };
+
+  try {
+    let cfAccountId = String(
+      env.CLOUDFLARE_ACCOUNT_ID || ""
+    ).trim();
+    let cfApiToken = String(
+      env.CLOUDFLARE_API_TOKEN || ""
+    ).trim();
+
+    try {
+      const configurazione =
+        await leggiConfigurazioneModerazione({
+          env,
+          accessToken
+        });
+
+      if (!cfAccountId) {
+        cfAccountId = String(
+          configurazione.cfAccountId || ""
+        ).trim();
+      }
+      if (!cfApiToken) {
+        cfApiToken = String(
+          configurazione.cfApiToken || ""
+        ).trim();
+      }
+    } catch (erroreConfig) {
+      /* Si usa quello che c'e' nell'ambiente. */
+    }
+
+    if (!cfAccountId || !cfApiToken) return vuoto;
+
+    const oggi = new Date().toISOString().slice(0, 10);
+    const inizio =
+      new Date(Date.now() - 24 * 60 * 60 * 1000)
+        .toISOString()
+        .replace(/\.\d{3}Z$/, "Z");
+    const query =
+      "query { viewer { accounts(filter: {accountTag: \"" +
+      cfAccountId.replace(/[^a-zA-Z0-9]/g, "") +
+      "\"}) { workersInvocationsAdaptive(limit: 100, filter: {date_geq: \"" +
+      oggi +
+      "\", date_leq: \"" +
+      oggi +
+      "\"}) { sum { requests errors subrequests } dimensions { scriptName } } aiInferenceAdaptiveGroups(limit: 10, filter: {datetime_geq: \"" +
+      inizio +
+      "\"}, orderBy: [sum_totalNeurons_DESC]) { count sum { totalNeurons } dimensions { modelId } } } } }";
+    const risposta = await fetch(
+      "https://api.cloudflare.com/client/v4/graphql",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfApiToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ query })
+      }
+    );
+    const dati = await risposta.json().catch(() => null);
+    const account =
+      dati?.data?.viewer?.accounts?.[0];
+
+    if (!risposta.ok || !account) return vuoto;
+
+    const workers = Array.isArray(
+      account.workersInvocationsAdaptive
+    )
+      ? account.workersInvocationsAdaptive
+      : [];
+    const richieste = workers.reduce(
+      (totale, voce) =>
+        totale + (Number(voce?.sum?.requests) || 0),
+      0
+    );
+    const errori = workers.reduce(
+      (totale, voce) =>
+        totale + (Number(voce?.sum?.errors) || 0),
+      0
+    );
+    const script =
+      workers
+        .slice()
+        .sort(
+          (primo, secondo) =>
+            (Number(secondo?.sum?.requests) || 0) -
+            (Number(primo?.sum?.requests) || 0)
+        )[0]?.dimensions?.scriptName || "";
+    const ai = Array.isArray(
+      account.aiInferenceAdaptiveGroups
+    )
+      ? account.aiInferenceAdaptiveGroups
+      : [];
+    const neuroni = ai.reduce(
+      (totale, voce) =>
+        totale +
+        (Number(voce?.sum?.totalNeurons) || 0),
+      0
+    );
+    const chiamate = ai.reduce(
+      (totale, voce) =>
+        totale + (Number(voce?.count) || 0),
+      0
+    );
+
+    return {
+      ok: true,
+      worker: { richieste, errori, script },
+      ai: {
+        neuroni,
+        chiamate,
+        modello:
+          ai[0]?.dimensions?.modelId || ""
+      }
+    };
+  } catch (errore) {
+    console.warn(
+      "Statistiche Cloudflare non lette:",
+      errore.message
+    );
+    return vuoto;
+  }
+}
+
+async function statisticheFirebase({ env, accessToken }) {
+  try {
+    const base =
+      `https://firestore.googleapis.com/v1/projects/` +
+      `${env.FIREBASE_PROJECT_ID}/databases/(default)/`;
+    const rispostaElenco = await fetch(
+      `${base}documents:listCollectionIds`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ pageSize: 100 })
+      }
+    );
+    const datiElenco = await rispostaElenco
+      .json()
+      .catch(() => null);
+    const collezioni = Array.isArray(
+      datiElenco?.collectionIds
+    )
+      ? datiElenco.collectionIds
+      : [];
+    const conteggi = await Promise.all(
+      collezioni.map(async (nome) => {
+        try {
+          const risposta = await fetch(
+            `${base}documents:runAggregationQuery`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({
+                structuredAggregationQuery: {
+                  structuredQuery: {
+                    from: [{ collectionId: nome }]
+                  },
+                  aggregations: [
+                    {
+                      count: { upTo: 1000000 },
+                      alias: "n"
+                    }
+                  ]
+                }
+              })
+            }
+          );
+          const dati = await risposta
+            .json()
+            .catch(() => null);
+          const campo =
+            dati?.[0]?.result?.aggregateFields?.n;
+          const valore =
+            Number(
+              campo?.integerValue ??
+                campo?.doubleValue ??
+                0
+            ) || 0;
+
+          return { nome, documenti: valore };
+        } catch (errore) {
+          return { nome, documenti: 0 };
+        }
+      })
+    );
+
+    conteggi.sort(
+      (primo, secondo) =>
+        secondo.documenti - primo.documenti
+    );
+
+    return {
+      ok: true,
+      documenti: conteggi.reduce(
+        (totale, voce) => totale + voce.documenti,
+        0
+      ),
+      collezioni: conteggi.filter(
+        (voce) => voce.documenti > 0
+      ),
+      top: conteggi[0] || null
+    };
+  } catch (errore) {
+    console.warn(
+      "Statistiche Firebase non lette:",
+      errore.message
+    );
+    return { ok: false };
+  }
+}
+
+async function statisticheSupabase({ env }) {
+  try {
+    const token = String(
+      env.SUPABASE_ACCESS_TOKEN || ""
+    ).trim();
+    const progetto = String(
+      env.SUPABASE_PROJECT_ID || ""
+    ).trim();
+
+    if (!token || !progetto) return { ok: false };
+
+    const intestazioni = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    };
+    const eseguiSql = async (query) => {
+      const risposta = await fetch(
+        `https://api.supabase.com/v1/projects/${progetto}/database/query`,
+        {
+          method: "POST",
+          headers: intestazioni,
+          body: JSON.stringify({ query })
+        }
+      );
+
+      if (!risposta.ok) {
+        throw new Error(
+          `Supabase SQL ha risposto ${risposta.status}.`
+        );
+      }
+
+      return risposta.json();
+    };
+    const [dimensione, tabelle] = await Promise.all([
+      eseguiSql(
+        "select pg_database_size(current_database()) as bytes"
+      ),
+      eseguiSql(
+        "select relname as name, pg_total_relation_size(relid) as bytes, n_live_tup as rows from pg_stat_user_tables where schemaname = 'public' order by pg_total_relation_size(relid) desc limit 10"
+      )
+    ]);
+    const dbBytes =
+      Number(dimensione?.[0]?.bytes) || 0;
+    const elencoTabelle = (
+      Array.isArray(tabelle) ? tabelle : []
+    )
+      .map((voce) => ({
+        nome: String(voce.name || ""),
+        bytes: Number(voce.bytes) || 0,
+        righe: Number(voce.rows) || 0
+      }))
+      .filter((voce) => voce.nome)
+      .sort((primo, secondo) => secondo.bytes - primo.bytes);
+    let richieste = 0;
+
+    try {
+      const risposta = await fetch(
+        `https://api.supabase.com/v1/projects/${progetto}/analytics/endpoints/usage.api-counts?interval=1day`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const dati = await risposta.json().catch(() => null);
+      const righe = Array.isArray(dati?.result)
+        ? dati.result
+        : [];
+
+      richieste = righe.reduce(
+        (totale, voce) =>
+          totale +
+          (Number(voce.total_rest_requests) || 0) +
+          (Number(voce.total_auth_requests) || 0) +
+          (Number(voce.total_storage_requests) || 0) +
+          (Number(voce.total_realtime_requests) || 0),
+        0
+      );
+    } catch (erroreRichieste) {
+      /* Le richieste API restano a zero. */
+    }
+
+    return {
+      ok: true,
+      dbBytes,
+      tabelle: elencoTabelle,
+      richieste24h: richieste
+    };
+  } catch (errore) {
+    console.warn(
+      "Statistiche Supabase non lette:",
+      errore.message
+    );
+    return { ok: false };
+  }
+}
+
+const NOMI_FORNITORI_IA = {
+  gemini: "Gemini",
+  groq: "Groq",
+  openrouter: "OpenRouter",
+  hugging_face: "Hugging Face",
+  workers_ai: "Workers AI",
+  openai: "OpenAI",
+  altro: "Altro"
+};
+
+const NOMI_FUNZIONI_IA = {
+  moderazione: "Moderazione",
+  eventi: "Ricerca eventi",
+  instagram: "Instagram",
+  altro: "Altro"
+};
+
+function classificaContatori(mappa, nomi) {
+  return Object.entries(mappa || {})
+    .map(([chiave, valore]) => ({
+      nome:
+        nomi[chiave] ||
+        chiave.replace(/_/g, " "),
+      valore: Number(valore) || 0
+    }))
+    .sort((primo, secondo) => secondo.valore - primo.valore);
+}
+
+async function statisticheAI({ env, accessToken }) {
+  let chiamate = 0;
+  let fornitori = [];
+  let funzioni = [];
+  let configurati = [];
+
+  try {
+    const giorno = dataChiaveItalia(new Date());
+    const documento =
+      await leggiDocumentoConServiceAccount({
+        env,
+        accessToken,
+        percorso: `usageAI/${giorno}`
+      }).catch(() => null);
+    const fields = documento?.fields || {};
+
+    chiamate = Number(valoreFirestore(fields.totale)) || 0;
+    fornitori = classificaContatori(
+      leggiMappaContatoriFirestore(fields.perFornitore),
+      NOMI_FORNITORI_IA
+    );
+    funzioni = classificaContatori(
+      leggiMappaContatoriFirestore(fields.perFunzione),
+      NOMI_FUNZIONI_IA
+    );
+  } catch (errore) {
+    /* Restano i valori vuoti. */
+  }
+
+  try {
+    const configurazione =
+      await leggiConfigurazioneModerazione({
+        env,
+        accessToken
+      });
+
+    if (configurazione.chiave) configurati.push("Gemini");
+    if (configurazione.chiaveGroq) configurati.push("Groq");
+    if (configurazione.chiaveOpenrouter) {
+      configurati.push("OpenRouter");
+    }
+    if (configurazione.chiaveHuggingface) {
+      configurati.push("Hugging Face");
+    }
+    if (workersAiPronto(env, configurazione)) {
+      configurati.push("Workers AI");
+    }
+  } catch (errore) {
+    /* Nessun fornitore elencato. */
+  }
+
+  return { chiamate, fornitori, funzioni, configurati };
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -12921,6 +13741,20 @@ export default {
         }
       );
 
+    /*
+     * Ogni ora toglie gli eventi passati senza ripetizioni. Le
+     * ripetizioni restano sempre.
+     */
+    const puliziaEventi =
+      pulisciEventiPassatiAutomatico(env).catch(
+        (errore) => {
+          console.error(
+            "Errore pulizia eventi passati:",
+            errore
+          );
+        }
+      );
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
@@ -12928,6 +13762,7 @@ export default {
       ctx.waitUntil(recuperoNotifiche);
       ctx.waitUntil(verificaModerazione);
       ctx.waitUntil(controlliEventi);
+      ctx.waitUntil(puliziaEventi);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
@@ -12935,6 +13770,7 @@ export default {
       await recuperoNotifiche;
       await verificaModerazione;
       await controlliEventi;
+      await puliziaEventi;
     }
   },
 
@@ -17491,6 +18327,339 @@ if (
             error:
               errore.message ||
               "Errore durante la registrazione dell'utilizzo."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Consumi e limiti di Cloudflare, Firebase, Supabase e AI per la
+     * Panoramica della Dashboard Community (solo admin).
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/usage-servizi"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const cloudflare = await statisticheCloudflare({
+          env,
+          accessToken
+        });
+        const [firebase, supabase, ai] = await Promise.all([
+          statisticheFirebase({ env, accessToken }),
+          statisticheSupabase({ env }),
+          statisticheAI({ env, accessToken })
+        ]);
+        const servizi = [];
+
+        /* Cloudflare */
+        {
+          const consumo = [];
+
+          if (cloudflare.ok) {
+            consumo.push({
+              nome: "Worker",
+              testo: `${numeroIt(
+                cloudflare.worker.richieste
+              )} richieste oggi`,
+              percentuale: Math.min(
+                100,
+                Math.round(
+                  (cloudflare.worker.richieste /
+                    100000) *
+                    100
+                )
+              )
+            });
+            consumo.push({
+              nome: "Workers AI",
+              testo: `${numeroIt(
+                cloudflare.ai.chiamate
+              )} chiamate · ${decimaliIt(
+                cloudflare.ai.neuroni
+              )} neuroni oggi`,
+              percentuale: Math.min(
+                100,
+                Math.round(
+                  (cloudflare.ai.neuroni / 10000) *
+                    100
+                )
+              )
+            });
+          } else {
+            consumo.push({
+              nome: "Cloudflare",
+              testo: "Dati non disponibili",
+              percentuale: null
+            });
+          }
+
+          const top = [];
+
+          if (cloudflare.ok) {
+            if (cloudflare.worker.richieste > 0) {
+              top.push(
+                `Worker ${
+                  cloudflare.worker.script || ""
+                }: ${numeroIt(
+                  cloudflare.worker.richieste
+                )} richieste`
+              );
+            }
+            if (
+              cloudflare.ai.neuroni > 0 &&
+              cloudflare.ai.modello
+            ) {
+              top.push(
+                `Workers AI: ${String(
+                  cloudflare.ai.modello
+                ).split("/").pop()} (${decimaliIt(
+                  cloudflare.ai.neuroni
+                )} neuroni)`
+              );
+            }
+          }
+
+          servizi.push({
+            id: "cloudflare",
+            nome: "Cloudflare",
+            icona: "☁️",
+            piano: "Piano gratuito",
+            ok: cloudflare.ok,
+            consumo,
+            limiti: [
+              "100.000 richieste Worker al giorno",
+              "10.000 neuroni Workers AI al giorno"
+            ],
+            top:
+              top.join(" · ") ||
+              "Nessun consumo registrato oggi"
+          });
+        }
+
+        /* Firebase */
+        {
+          const consumo = firebase.ok
+            ? [
+                {
+                  nome: "Firestore",
+                  testo: `${numeroIt(
+                    firebase.documenti
+                  )} documenti salvati`,
+                  percentuale: null
+                }
+              ]
+            : [
+                {
+                  nome: "Firestore",
+                  testo: "Dati non disponibili",
+                  percentuale: null
+                }
+              ];
+
+          servizi.push({
+            id: "firebase",
+            nome: "Firebase",
+            icona: "🔥",
+            piano: "Quota gratuita",
+            ok: firebase.ok,
+            consumo,
+            limiti: [
+              "1 GiB di archivio Firestore",
+              "50.000 letture, 20.000 scritture, 20.000 eliminazioni al giorno"
+            ],
+            top:
+              firebase.ok && firebase.top
+                ? `${firebase.top.nome} (${numeroIt(
+                    firebase.top.documenti
+                  )} documenti)`
+                : "Nessun dato disponibile"
+          });
+        }
+
+        /* Supabase */
+        {
+          const consumo = [];
+
+          if (supabase.ok) {
+            consumo.push({
+              nome: "Database",
+              testo: `${formattaByteIt(
+                supabase.dbBytes
+              )} usati`,
+              percentuale: Math.min(
+                100,
+                Math.round(
+                  (supabase.dbBytes /
+                    (500 * 1024 * 1024)) *
+                    100
+                )
+              )
+            });
+            consumo.push({
+              nome: "API",
+              testo: `${numeroIt(
+                supabase.richieste24h
+              )} richieste (24 h)`,
+              percentuale: null
+            });
+          } else {
+            consumo.push({
+              nome: "Database",
+              testo: "Dati non disponibili",
+              percentuale: null
+            });
+          }
+
+          const tabellaTop =
+            supabase.ok && supabase.tabelle?.[0]
+              ? supabase.tabelle[0]
+              : null;
+
+          servizi.push({
+            id: "supabase",
+            nome: "Supabase",
+            icona: "🗄️",
+            piano: "Piano gratuito",
+            ok: supabase.ok,
+            consumo,
+            limiti: [
+              "500 MB di database",
+              "5 GB di traffico al mese",
+              "50.000 utenti attivi al mese"
+            ],
+            top: tabellaTop
+              ? `${tabellaTop.nome} (${formattaByteIt(
+                  tabellaTop.bytes
+                )}, ${numeroIt(tabellaTop.righe)} righe)`
+              : "Nessun dato disponibile"
+          });
+        }
+
+        /* AI */
+        {
+          const consumo = [
+            {
+              nome: "Chiamate IA",
+              testo: `${numeroIt(ai.chiamate)} oggi`,
+              percentuale: null
+            }
+          ];
+
+          if (cloudflare.ok) {
+            consumo.push({
+              nome: "Workers AI",
+              testo: `${decimaliIt(
+                cloudflare.ai.neuroni
+              )} neuroni oggi`,
+              percentuale: Math.min(
+                100,
+                Math.round(
+                  (cloudflare.ai.neuroni / 10000) *
+                    100
+                )
+              )
+            });
+          }
+
+          const topAI = [];
+
+          if (ai.funzioni?.[0]) {
+            topAI.push(
+              `${ai.funzioni[0].nome} (${numeroIt(
+                ai.funzioni[0].valore
+              )} chiamate)`
+            );
+          }
+          if (ai.fornitori?.[0]) {
+            topAI.push(
+              `Fornitore: ${ai.fornitori[0].nome} (${numeroIt(
+                ai.fornitori[0].valore
+              )})`
+            );
+          }
+          if (
+            topAI.length === 0 &&
+            cloudflare.ok &&
+            cloudflare.ai.modello
+          ) {
+            topAI.push(
+              `Workers AI: ${String(
+                cloudflare.ai.modello
+              ).split("/").pop()}`
+            );
+          }
+
+          servizi.push({
+            id: "ai",
+            nome: "AI",
+            icona: "🤖",
+            piano: "Fornitori gratuiti",
+            ok: true,
+            consumo,
+            limiti: [
+              "Workers AI: 10.000 neuroni al giorno",
+              "Altri fornitori: limiti del piano gratuito",
+              `Attivi: ${
+                ai.configurati.length > 0
+                  ? ai.configurati.join(", ")
+                  : "nessuno"
+              }`
+            ],
+            top:
+              topAI.join(" · ") ||
+              "Nessuna chiamata registrata oggi"
+          });
+        }
+
+        return rispostaJson(
+          {
+            success: true,
+            generatedAt: new Date().toISOString(),
+            servizi
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /usage-servizi:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante il calcolo dei consumi."
           },
           500,
           origin,

@@ -2,10 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 
 import ModerazioneCard from "./ModerazioneCard";
 
-import InstagramSettings from "./InstagramSettings";
-import InstagramAiPanel from "./InstagramAiPanel";
-import InstagramAnalytics from "./InstagramAnalytics";
-import SocialIntegrations from "./SocialIntegrations";
 import UsageDashboard from "./UsageDashboard";
 
 const PAGINA_UTENTI = 10;
@@ -14,11 +10,6 @@ const SEZIONI = [
   { key: "panoramica", etichetta: "Panoramica", icona: "📊" },
   { key: "utenti", etichetta: "Utenti", icona: "👥" },
   { key: "regole", etichetta: "Regole", icona: "⚙️" },
-  {
-    key: "instagram",
-    etichetta: "Instagram",
-    icona: "📸"
-  },
   {
     key: "registro",
     etichetta: "Registro",
@@ -603,10 +594,6 @@ function CommunityDashboard({
       ? "Sì"
       : "No",
   altriDatiUtente = () => [],
-  instagramAutoPublish = true,
-  toggleInstagramAutoPublish = () => {},
-  instagramHashtags = "",
-  salvaInstagramHashtags = async () => {},
   onVaiModerazione = () => {},
   onApriSpotted = () => {}
 }) {
@@ -1570,25 +1557,6 @@ function CommunityDashboard({
               </ul>
             )}
           </section>
-        </div>
-      )}
-
-      {sezione === "instagram" && (
-        <div className="community-instagram-stack">
-          <InstagramSettings
-            pendingPosts={pendingPosts}
-            posts={posts}
-            autoPublish={instagramAutoPublish}
-            onToggleAuto={toggleInstagramAutoPublish}
-            hashtags={instagramHashtags}
-            onSaveHashtags={salvaInstagramHashtags}
-          />
-
-          <SocialIntegrations />
-
-          <InstagramAnalytics />
-
-          <InstagramAiPanel />
         </div>
       )}
 

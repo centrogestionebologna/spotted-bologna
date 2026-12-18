@@ -11937,3 +11937,230 @@ details summary {
     align-items: flex-end;
   }
 }
+
+/* Centro eventi: mappa degli eventi (solo admin) */
+.eventi-mappa-solo-admin {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.eventi-mappa-testa {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  color: #9a9aa2;
+  font-size: 12px;
+}
+
+.eventi-mappa-stato {
+  color: #f4d77a;
+}
+
+.eventi-mappa {
+  width: 100%;
+  height: 420px;
+  border: 1px solid #23232a;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #1a1a1f;
+  z-index: 0;
+}
+
+.eventi-mappa .leaflet-container {
+  background: #1a1a1f;
+  font-family: inherit;
+}
+
+.eventi-mappa .leaflet-control-attribution {
+  background: rgba(15, 15, 18, 0.78);
+  color: #bbb;
+  font-size: 10px;
+}
+
+.eventi-mappa .leaflet-control-attribution a {
+  color: #f4d77a;
+}
+
+.mappa-pin {
+  background: transparent;
+  border: 0;
+}
+
+.mappa-pin-punto {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border: 2px solid #fff;
+  border-radius: 50% 50% 50% 0;
+  background: linear-gradient(135deg, #f4c542, #fb923c);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  transform: rotate(-45deg);
+}
+
+.mappa-popup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #111827;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.mappa-popup strong {
+  font-size: 14px;
+}
+
+.mappa-popup-categoria {
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.mappa-popup p {
+  margin: 0;
+}
+
+.mappa-popup-date {
+  font-weight: 600;
+}
+
+.mappa-popup small {
+  color: #6b7280;
+  font-size: 11px;
+}
+
+.mappa-popup a {
+  margin-top: 4px;
+  color: #0e7490;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+/* Dashboard: consumi e limiti dei servizi */
+.usage-servizi-table td {
+  vertical-align: top;
+  line-height: 1.45;
+}
+
+.usage-servizi-nome {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+
+.usage-servizi-piano {
+  display: block;
+  margin-top: 2px;
+  color: #64748b;
+  font-size: 10.5px;
+}
+
+.usage-servizi-riga {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  margin-bottom: 7px;
+}
+
+.usage-servizi-riga:last-child {
+  margin-bottom: 0;
+}
+
+.usage-servizi-barra {
+  display: block;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.usage-servizi-barra > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22d3ee, #f4c542);
+}
+
+.usage-servizi-limiti {
+  margin: 0;
+  padding-left: 16px;
+  color: #cbd5e1;
+}
+
+.usage-servizi-limiti li {
+  margin-bottom: 4px;
+}
+
+/* Domande: eliminazione per gli admin */
+.question-popup-azione.is-pericolo {
+  border-color: #7f1d1d;
+  background: rgba(127, 29, 29, 0.25);
+  color: #fecaca;
+}
+
+.question-admin-list {
+  margin: 0 0 14px;
+  padding: 10px;
+  border: 1px solid #333;
+  border-radius: 12px;
+  background: #111;
+}
+
+.question-admin-list h4 {
+  margin: 0 0 8px;
+  color: #f4c542;
+  font-size: 14px;
+}
+
+.question-admin-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid #262626;
+  color: #e2e8f0;
+  font-size: 13px;
+}
+
+.question-admin-item:first-of-type {
+  border-top: 0;
+}
+
+.question-delete-btn {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  border: 1px solid #7f1d1d;
+  border-radius: 8px;
+  background: #3f1d1d;
+  color: #fecaca;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.question-delete-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 560px) {
+  .eventi-mappa {
+    height: 340px;
+  }
+}

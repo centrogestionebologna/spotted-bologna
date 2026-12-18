@@ -16,6 +16,7 @@ import {
   updateDoc
 } from "../datiSql";
 import { auth, db } from "../firebase";
+import MappaEventi from "./MappaEventi";
 import {
   CATEGORIE_PREDEFINITE,
   dataDaIso,
@@ -84,6 +85,7 @@ const eventoVuoto = (categoria) => ({
   categoria: categoria || "",
   data: oggiIso(),
   ora: "",
+  oraFine: "",
   luogo: "",
   luogoLat: null,
   luogoLon: null,
@@ -624,6 +626,7 @@ function CentroEventi() {
       categoria: evento.categoria || categorie[0]?.id || "",
       data: evento.data || oggiIso(),
       ora: evento.ora || "",
+      oraFine: evento.oraFine || "",
       luogo: evento.luogo || "",
       luogoLat,
       luogoLon,
@@ -752,6 +755,13 @@ function CentroEventi() {
       return;
     }
 
+    if (form.oraFine && !form.ora) {
+      setErroreForm(
+        "Indica l'ora di inizio per usare l'ora di fine."
+      );
+      return;
+    }
+
     if (!form.luogo.trim()) {
       setErroreForm(
         "Scrivi e scegli l'indirizzo del luogo dell'evento."
@@ -795,6 +805,7 @@ function CentroEventi() {
       categoria: form.categoria,
       data: form.data,
       ora: form.ora || "",
+      oraFine: form.oraFine || "",
       luogo: form.luogo.trim(),
       luogoLat: form.luogoLat,
       luogoLon: form.luogoLon,
@@ -1617,6 +1628,26 @@ function CentroEventi() {
         )}
       </section>
 
+      <section className="eventi-sezione eventi-mappa-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>🗺️ Mappa eventi</h2>
+          <span className="eventi-mappa-solo-admin">
+            Solo admin
+          </span>
+        </div>
+
+        <p className="eventi-aiuto">
+          Vedi sulla mappa gli eventi in programma per la
+          categoria scelta. Gli indirizzi già verificati sono
+          esatti; gli altri vengono cercati dal testo del luogo.
+        </p>
+
+        <MappaEventi
+          eventi={eventiFiltrati}
+          nomeCategoria={nomeCategoria}
+        />
+      </section>
+
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>
@@ -1633,6 +1664,11 @@ function CentroEventi() {
             + Nuovo evento
           </button>
         </div>
+
+        <p className="eventi-aiuto">
+          Gli eventi passati senza ripetizioni vengono eliminati
+          automaticamente. Gli eventi con ripetizioni restano.
+        </p>
 
         {eventoInModifica && (
           <form
@@ -1705,6 +1741,20 @@ function CentroEventi() {
                   value={form.ora}
                   onChange={(evento) =>
                     cambiaCampo("ora", evento.target.value)
+                  }
+                />
+              </label>
+
+              <label className="eventi-campo">
+                Ora di fine (facoltativa)
+                <input
+                  type="time"
+                  value={form.oraFine}
+                  onChange={(evento) =>
+                    cambiaCampo(
+                      "oraFine",
+                      evento.target.value
+                    )
                   }
                 />
               </label>
@@ -1901,7 +1951,13 @@ function CentroEventi() {
                       className="eventi-data-pill"
                     >
                       {formattaDataIso(iso, true)}
-                      {form.ora ? ` · ${form.ora}` : ""}
+                      {form.ora
+                        ? ` · ${form.ora}${
+                            form.oraFine
+                              ? `–${form.oraFine}`
+                              : ""
+                          }`
+                        : ""}
                     </span>
                   ))
                 ) : (
@@ -2025,7 +2081,11 @@ function CentroEventi() {
                         (iso) =>
                           formattaDataIso(iso, true) +
                           (evento.ora
-                            ? ` · ${evento.ora}`
+                            ? ` · ${evento.ora}${
+                                evento.oraFine
+                                  ? `–${evento.oraFine}`
+                                  : ""
+                              }`
                             : "")
                       )
                       .join(" · ")

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { statisticheUtilizzo } from "../services/pushSender";
+import {
+  statisticheServizi,
+  statisticheUtilizzo
+} from "../services/pushSender";
 import { scegliTemaSpotted } from "../utils/temaSpotted";
 
 const ETICHETTE_SEZIONI = {
@@ -595,6 +598,10 @@ function UsageDashboard({
   });
   const [giornoDettaglio, setGiornoDettaglio] =
     useState(null);
+  const [servizi, setServizi] = useState([]);
+  const [caricamentoServizi, setCaricamentoServizi] =
+    useState(true);
+  const [erroreServizi, setErroreServizi] = useState("");
 
   const giorniPeriodo = PERIODI[periodo].giorni;
   const giorniRichiesta = Math.min(
@@ -631,6 +638,35 @@ function UsageDashboard({
   useEffect(() => {
     carica();
   }, [carica]);
+
+  const caricaServizi = useCallback(async () => {
+    setCaricamentoServizi(true);
+    setErroreServizi("");
+
+    try {
+      const risultato = await statisticheServizi();
+      setServizi(
+        Array.isArray(risultato?.servizi)
+          ? risultato.servizi
+          : []
+      );
+    } catch (erroreCaricamentoServizi) {
+      console.error(
+        "Consumi dei servizi non letti:",
+        erroreCaricamentoServizi
+      );
+
+      setErroreServizi(
+        "Non riesco a leggere i consumi dei servizi. Riprova."
+      );
+    } finally {
+      setCaricamentoServizi(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    caricaServizi();
+  }, [caricaServizi]);
 
   const adminUids = useMemo(
     () =>
@@ -1459,10 +1495,15 @@ function UsageDashboard({
           <button
             type="button"
             className="usage-refresh"
-            onClick={carica}
-            disabled={caricamento}
+            onClick={() => {
+              carica();
+              caricaServizi();
+            }}
+            disabled={caricamento || caricamentoServizi}
           >
-            {caricamento ? "Aggiorno..." : "🔄 Aggiorna"}
+            {caricamento || caricamentoServizi
+              ? "Aggiorno..."
+              : "🔄 Aggiorna"}
           </button>
 
           {aggiornatoAlle && (
@@ -2388,6 +2429,129 @@ function UsageDashboard({
               </section>
             </div>
           )}
+
+          <section className="usage-card usage-card-wide usage-servizi">
+            <div className="usage-card-head">
+              <div>
+                <h4>☁️ Consumi e limiti dei servizi</h4>
+                <span>
+                  Cloudflare, Firebase, Supabase e AI · dati di
+                  oggi
+                </span>
+              </div>
+
+              <button
+                type="button"
+                className="usage-refresh"
+                onClick={caricaServizi}
+                disabled={caricamentoServizi}
+              >
+                {caricamentoServizi
+                  ? "Aggiorno..."
+                  : "🔄 Aggiorna consumi"}
+              </button>
+            </div>
+
+            {erroreServizi && (
+              <p className="usage-errore" role="alert">
+                {erroreServizi}
+              </p>
+            )}
+
+            {!erroreServizi &&
+              caricamentoServizi &&
+              servizi.length === 0 && (
+                <p className="usage-vuoto">
+                  Carico i consumi dei servizi...
+                </p>
+              )}
+
+            {servizi.length > 0 && (
+              <div className="usage-table-wrap">
+                <table className="usage-table usage-servizi-table">
+                  <thead>
+                    <tr>
+                      <th>Servizio</th>
+                      <th>Consumo totale</th>
+                      <th>Limite</th>
+                      <th>Cosa consuma di più</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {servizi.map((servizio) => (
+                      <tr key={servizio.id}>
+                        <td>
+                          <span className="usage-servizi-nome">
+                            <span aria-hidden="true">
+                              {servizio.icona}
+                            </span>{" "}
+                            <strong>{servizio.nome}</strong>
+                          </span>
+                          <small className="usage-servizi-piano">
+                            {servizio.piano}
+                          </small>
+                        </td>
+
+                        <td>
+                          {(servizio.consumo || []).map(
+                            (voce) => (
+                              <div
+                                className="usage-servizi-riga"
+                                key={voce.nome}
+                              >
+                                <span>
+                                  <strong>{voce.nome}:</strong>{" "}
+                                  {voce.testo}
+                                </span>
+
+                                {typeof voce.percentuale ===
+                                  "number" && (
+                                  <span
+                                    className="usage-servizi-barra"
+                                    title={`${voce.percentuale}% del limite`}
+                                  >
+                                    <span
+                                      style={{
+                                        width: `${Math.min(
+                                          100,
+                                          Math.max(
+                                            2,
+                                            voce.percentuale
+                                          )
+                                        )}%`
+                                      }}
+                                    />
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          )}
+                        </td>
+
+                        <td>
+                          <ul className="usage-servizi-limiti">
+                            {(servizio.limiti || []).map(
+                              (limite) => (
+                                <li key={limite}>{limite}</li>
+                              )
+                            )}
+                          </ul>
+                        </td>
+
+                        <td>{servizio.top}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <p className="usage-nota">
+              Dati letti ora dalle API dei servizi. I limiti sono
+              quelli dei piani gratuiti.
+            </p>
+          </section>
 
           <p className="usage-nota">
             {escludiAdmin

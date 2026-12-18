@@ -1,0 +1,333 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
+
+import { formattaDataIso } from "../utils/eventi";
+
+/*
+ * Mappa degli eventi del Centro eventi (visibile solo agli admin).
+ * I segnaposto usano le coordinate salvate con l'indirizzo verificato.
+ * Se un evento non ha coordinate, si prova a ricavarle dal testo del
+ * luogo con Photon (OpenStreetMap), senza salvare nulla.
+ */
+
+const BOLOGNA = { lat: 44.4949, lon: 11.3426 };
+const PHOTON_URL = "https://photon.komoot.io/api/";
+
+const numeroCoordinate = (valore) => {
+  if (valore === null || valore === undefined || valore === "") {
+    return null;
+  }
+
+  const numero = Number(valore);
+  return Number.isFinite(numero) ? numero : null;
+};
+
+const escapeHtml = (valore) =>
+  String(valore || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const posizioneEvento = (evento, stimate) => {
+  const lat = numeroCoordinate(evento.luogoLat);
+  const lon = numeroCoordinate(evento.luogoLon);
+
+  if (lat !== null && lon !== null) {
+    return { lat, lon, stimata: false };
+  }
+
+  const voce = stimate[evento.id];
+
+  if (voce) {
+    return { ...voce, stimata: true };
+  }
+
+  return null;
+};
+
+async function geocodificaEvento(evento) {
+  const luogo = String(evento.luogo || "").trim();
+
+  if (luogo.length < 3) return null;
+
+  const parametri = new URLSearchParams({
+    q: luogo.slice(0, 120),
+    limit: "1",
+    lat: String(BOLOGNA.lat),
+    lon: String(BOLOGNA.lon)
+  });
+
+  try {
+    const risposta = await fetch(
+      `${PHOTON_URL}?${parametri.toString()}`
+    );
+
+    if (!risposta.ok) return null;
+
+    const dati = await risposta.json();
+    const feature = Array.isArray(dati?.features)
+      ? dati.features[0]
+      : null;
+    const coordinate =
+      feature?.geometry?.coordinates || [];
+    const lat = Number(coordinate[1]);
+    const lon = Number(coordinate[0]);
+
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < 35 ||
+      lat > 48.5 ||
+      lon < 6 ||
+      lon > 19
+    ) {
+      return null;
+    }
+
+    return { lat, lon };
+  } catch (errore) {
+    return null;
+  }
+}
+
+function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
+  const contenitoreRef = useRef(null);
+  const mappaRef = useRef(null);
+  const livelloRef = useRef(null);
+  const tentatiRef = useRef(new Set());
+  const [posizioniStimate, setPosizioniStimate] =
+    useState({});
+  const [geocodificaInCorso, setGeocodificaInCorso] =
+    useState(false);
+
+  const eventiFuturi = useMemo(
+    () =>
+      eventi.filter((evento) =>
+        Array.isArray(evento.prossime)
+          ? evento.prossime.length > 0
+          : true
+      ),
+    [eventi]
+  );
+
+  useEffect(() => {
+    if (!contenitoreRef.current || mappaRef.current) {
+      return undefined;
+    }
+
+    const mappa = L.map(contenitoreRef.current, {
+      center: [BOLOGNA.lat, BOLOGNA.lon],
+      zoom: 13,
+      scrollWheelZoom: true
+    });
+
+    L.tileLayer(
+      "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {
+        maxZoom: 19,
+        attribution:
+          '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>'
+      }
+    ).addTo(mappa);
+
+    livelloRef.current = L.layerGroup().addTo(mappa);
+    mappaRef.current = mappa;
+
+    const timer = window.setTimeout(
+      () => mappa.invalidateSize(),
+      150
+    );
+
+    return () => {
+      window.clearTimeout(timer);
+      mappa.remove();
+      mappaRef.current = null;
+      livelloRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    let attivo = true;
+    const mancanti = eventiFuturi.filter((evento) => {
+      const lat = numeroCoordinate(evento.luogoLat);
+      const lon = numeroCoordinate(evento.luogoLon);
+
+      return (
+        (lat === null || lon === null) &&
+        String(evento.luogo || "").trim().length >= 3 &&
+        !tentatiRef.current.has(evento.id)
+      );
+    });
+
+    if (mancanti.length === 0) {
+      setGeocodificaInCorso(false);
+      return undefined;
+    }
+
+    mancanti.forEach((evento) =>
+      tentatiRef.current.add(evento.id)
+    );
+    setGeocodificaInCorso(true);
+
+    (async () => {
+      for (const evento of mancanti.slice(0, 40)) {
+        if (!attivo) break;
+
+        const posizione = await geocodificaEvento(evento);
+
+        if (!attivo) break;
+
+        setPosizioniStimate((precedenti) => ({
+          ...precedenti,
+          [evento.id]: posizione
+        }));
+
+        await new Promise((risolvi) =>
+          window.setTimeout(risolvi, 350)
+        );
+      }
+
+      if (attivo) setGeocodificaInCorso(false);
+    })();
+
+    return () => {
+      attivo = false;
+    };
+  }, [eventiFuturi]);
+
+  const eventiConPosizione = useMemo(
+    () =>
+      eventiFuturi
+        .map((evento) => ({
+          evento,
+          posizione: posizioneEvento(
+            evento,
+            posizioniStimate
+          )
+        }))
+        .filter((voce) => voce.posizione),
+    [eventiFuturi, posizioniStimate]
+  );
+
+  useEffect(() => {
+    const mappa = mappaRef.current;
+    const livello = livelloRef.current;
+
+    if (!mappa || !livello) return;
+
+    livello.clearLayers();
+
+    if (eventiConPosizione.length === 0) return;
+
+    const punti = [];
+
+    eventiConPosizione.forEach(({ evento, posizione }) => {
+      const icona = L.divIcon({
+        className: "mappa-pin",
+        html: '<span class="mappa-pin-punto"></span>',
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+        popupAnchor: [0, -16]
+      });
+      const marcatore = L.marker(
+        [posizione.lat, posizione.lon],
+        {
+          icon: icona,
+          title: evento.titolo || "Evento"
+        }
+      );
+      const dateTesto = (evento.prossime || [])
+        .slice(0, 3)
+        .map(
+          (iso) =>
+            formattaDataIso(iso, true) +
+            (evento.ora
+              ? ` · ${evento.ora}${
+                  evento.oraFine
+                    ? `–${evento.oraFine}`
+                    : ""
+                }`
+              : "")
+        )
+        .join("<br>");
+      const linkMappe =
+        "https://www.google.com/maps/search/?api=1&query=" +
+        `${posizione.lat},${posizione.lon}`;
+
+      marcatore.bindPopup(
+        '<div class="mappa-popup">' +
+          `<strong>${escapeHtml(evento.titolo)}</strong>` +
+          `<span class="mappa-popup-categoria">${escapeHtml(
+            nomeCategoria(evento.categoria)
+          )}</span>` +
+          (evento.luogo
+            ? `<p>📍 ${escapeHtml(evento.luogo)}</p>`
+            : "") +
+          (dateTesto
+            ? `<p class="mappa-popup-date">🗓 ${dateTesto}</p>`
+            : "") +
+          (posizione.stimata
+            ? "<small>Posizione stimata dall'indirizzo.</small>"
+            : "") +
+          `<a href="${linkMappe}" target="_blank" rel="noreferrer">Apri in Google Maps →</a>` +
+          "</div>",
+        { maxWidth: 260 }
+      );
+
+      marcatore.addTo(livello);
+      punti.push([posizione.lat, posizione.lon]);
+    });
+
+    if (punti.length === 1) {
+      mappa.setView(punti[0], 14);
+    } else if (punti.length > 1) {
+      mappa.fitBounds(punti, {
+        padding: [30, 30],
+        maxZoom: 14
+      });
+    }
+  }, [eventiConPosizione, nomeCategoria]);
+
+  const senzaPosizione =
+    eventiFuturi.length - eventiConPosizione.length;
+
+  return (
+    <div className="eventi-mappa-wrap">
+      <div className="eventi-mappa-testa">
+        <span>
+          {eventiFuturi.length}{" "}
+          {eventiFuturi.length === 1
+            ? "evento in programma"
+            : "eventi in programma"}
+        </span>
+
+        {geocodificaInCorso && (
+          <span className="eventi-mappa-stato">
+            Cerco gli indirizzi...
+          </span>
+        )}
+      </div>
+
+      <div
+        ref={contenitoreRef}
+        className="eventi-mappa"
+        role="application"
+        aria-label="Mappa degli eventi"
+      />
+
+      <p className="eventi-aiuto">
+        Tocca un segnaposto per vedere l'evento.
+        {senzaPosizione > 0
+          ? ` ${senzaPosizione} ${
+              senzaPosizione === 1 ? "evento" : "eventi"
+            } senza un luogo riconoscibile non sono sulla mappa.`
+          : ""}
+      </p>
+    </div>
+  );
+}
+
+export default MappaEventi;

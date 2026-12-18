@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDocs,
   onSnapshot,
@@ -91,7 +92,7 @@ const TIPI_RISPOSTA = [
   },
   {
     valore: "testo-immagine",
-    etichetta: "Testo e immagine"
+    etichetta: "Testo e/o immagine"
   },
   {
     valore: "immagine",
@@ -328,6 +329,8 @@ function QuestionBox({
     tipoRisposta !== "immagine";
   const rispostaConFoto =
     tipoRisposta !== "testo";
+  const rispostaFlessibile =
+    tipoRisposta === "testo-immagine";
 
   const giraRuota = (passo) => {
     if (domandeAttive.length < 2) return;
@@ -582,14 +585,21 @@ function QuestionBox({
       return;
     }
 
-    if (rispostaConTesto && !testo) {
+    if (rispostaFlessibile && !testo && !immagine) {
+      setErrore(
+        "Scrivi una risposta o aggiungi un'immagine."
+      );
+      return;
+    }
+
+    if (tipoRisposta === "testo" && !testo) {
       setErrore(
         "Scrivi una risposta prima di inviarla."
       );
       return;
     }
 
-    if (rispostaConFoto && !immagine) {
+    if (tipoRisposta === "immagine" && !immagine) {
       setErrore(
         "Aggiungi l'immagine della risposta."
       );
@@ -773,6 +783,51 @@ function QuestionBox({
     }
   };
 
+  const eliminaDomanda = async (domanda) => {
+    if (!domanda?.id) return;
+
+    const testoBreve = String(domanda.text || "")
+      .trim()
+      .slice(0, 80);
+
+    if (
+      !window.confirm(
+        `Eliminare la domanda "${testoBreve}"?`
+      )
+    ) {
+      return;
+    }
+
+    setPropostaInCorso(`${domanda.id}-elimina`);
+    setErrore("");
+    setMessaggio("");
+
+    try {
+      await deleteDoc(doc(db, "questions", domanda.id));
+
+      if (domandaPopup?.id === domanda.id) {
+        chiudiDomanda();
+      }
+
+      if (domandaSelezionata === domanda.id) {
+        setDomandaSelezionata("");
+      }
+
+      setMessaggio("Domanda eliminata.");
+    } catch (erroreEliminazione) {
+      console.error(
+        "Errore eliminazione domanda:",
+        erroreEliminazione
+      );
+
+      setErrore(
+        "Non è stato possibile eliminare la domanda."
+      );
+    } finally {
+      setPropostaInCorso("");
+    }
+  };
+
   /*
    * Il modulo di risposta vive nel pop up, non nella card: si apre
    * con «Rispondi» e resta sullo stesso sfondo scuro.
@@ -799,6 +854,7 @@ function QuestionBox({
         <>
           <label htmlFor="risposta-domanda">
             La tua risposta
+            {rispostaFlessibile ? " (facoltativa)" : ""}
           </label>
 
           <textarea
@@ -818,6 +874,7 @@ function QuestionBox({
         <div className="question-image-field">
           <span className="question-image-label">
             Immagine della risposta
+            {rispostaFlessibile ? " (facoltativa)" : ""}
           </span>
 
           {fotoRisposta ? (
@@ -858,7 +915,7 @@ function QuestionBox({
         {tipoRisposta === "immagine"
           ? "immagine"
           : tipoRisposta === "testo-immagine"
-          ? "testo con immagine"
+          ? "testo, immagine o entrambi"
           : "testo"}
         .
       </p>
@@ -872,8 +929,13 @@ function QuestionBox({
           disabled={
             invioRisposta ||
             caricamentoFoto ||
-            (rispostaConTesto && !risposta.trim()) ||
-            (rispostaConFoto && !fotoRisposta)
+            (tipoRisposta === "testo" &&
+              !risposta.trim()) ||
+            (tipoRisposta === "immagine" &&
+              !fotoRisposta) ||
+            (rispostaFlessibile &&
+              !risposta.trim() &&
+              !fotoRisposta)
           }
         >
           {invioRisposta
@@ -1092,6 +1154,32 @@ function QuestionBox({
             gli utenti.
           </p>
 
+          {domandeAttive.length > 0 && (
+            <div className="question-admin-list">
+              <h4>
+                Domande attive ({domandeAttive.length})
+              </h4>
+
+              {domandeAttive.map((domanda) => (
+                <div
+                  className="question-admin-item"
+                  key={domanda.id}
+                >
+                  <span>{domanda.text}</span>
+
+                  <button
+                    type="button"
+                    className="question-delete-btn"
+                    onClick={() => eliminaDomanda(domanda)}
+                    disabled={Boolean(propostaInCorso)}
+                  >
+                    🗑 Elimina
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <textarea
             rows="3"
             maxLength={200}
@@ -1124,8 +1212,9 @@ function QuestionBox({
             </select>
 
             <small className="question-field-hint">
-              Chi risponde può usare solo il formato
-              scelto.
+              Chi risponde usa il formato scelto. Con «Testo
+              e/o immagine» basta il testo, l'immagine o
+              entrambi.
             </small>
           </label>
 
@@ -1199,6 +1288,17 @@ function QuestionBox({
                       )}
                     >
                       Rifiuta
+                    </button>
+
+                    <button
+                      type="button"
+                      className="question-reject-btn"
+                      onClick={() => eliminaDomanda(domanda)}
+                      disabled={Boolean(
+                        propostaInCorso
+                      )}
+                    >
+                      🗑 Elimina
                     </button>
                   </div>
                 </article>
@@ -1336,6 +1436,19 @@ function QuestionBox({
                 >
                   💬 Vedi altre risposte
                 </button>
+
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="question-popup-azione is-pericolo"
+                    onClick={() =>
+                      eliminaDomanda(domandaPopup)
+                    }
+                    disabled={Boolean(propostaInCorso)}
+                  >
+                    🗑 Elimina domanda
+                  </button>
+                )}
               </div>
             )}
 
