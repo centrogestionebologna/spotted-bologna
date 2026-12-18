@@ -9681,7 +9681,8 @@ function promptEventiGmail({
   categorie,
   oggi,
   massimoEventi = 10,
-  istruzioni = ""
+  istruzioni = "",
+  istruzioniLink = ""
 }) {
   const elenco = categorie
     .map((categoria) => categoria.nome)
@@ -9704,11 +9705,27 @@ function promptEventiGmail({
   const frasi = pulisciIstruzioniEventi(istruzioni)
     .split("\n")
     .filter(Boolean);
+  const frasiLink = pulisciIstruzioniEventi(istruzioniLink)
+    .split("\n")
+    .filter(Boolean);
 
-  if (frasi.length > 0) {
+  if (frasi.length > 0 || frasiLink.length > 0) {
     righe.push(
-      "Istruzioni dell'admin (seguile sempre e falle prevalere sulle regole qui sopra quando dicono come classificare, intitolare o descrivere un evento):",
-      ...frasi.map((frase) => `- ${frase}`),
+      "Istruzioni dell'admin (seguile sempre e falle prevalere sulle regole qui sopra quando dicono come classificare, intitolare o descrivere un evento):"
+    );
+
+    if (frasi.length > 0) {
+      righe.push(...frasi.map((frase) => `- ${frase}`));
+    }
+
+    if (frasiLink.length > 0) {
+      righe.push(
+        "Istruzioni specifiche per il link appena importato (hanno la precedenza su tutte le altre istruzioni):",
+        ...frasiLink.map((frase) => `- ${frase}`)
+      );
+    }
+
+    righe.push(
       "Se un'istruzione indica una categoria, usa esattamente quel nome di categoria anche se non è nell'elenco."
     );
   }
@@ -12310,7 +12327,8 @@ async function creaEventiDaContenuto({
   origine = "browser",
   messaggioVuoto = "Nessun evento trovato in questa pagina.",
   massimoEventi = 10,
-  istruzioni = ""
+  istruzioni = "",
+  istruzioniLink = ""
 }) {
   const configurazioneIA =
     await leggiConfigurazioneModerazione({
@@ -12399,7 +12417,8 @@ async function creaEventiDaContenuto({
     categorie: [...predefinite, ...personalizzate],
     oggi,
     massimoEventi,
-    istruzioni
+    istruzioni,
+    istruzioniLink
   });
   const rispostaIA = await generaEventiConIA({
     env,
@@ -12543,7 +12562,8 @@ async function creaEventiDaContenuto({
 async function importaEventiDaBrowser({
   env,
   accessToken,
-  url
+  url,
+  frase = ""
 }) {
   const urlPulita = pulisciUrlEvento(url);
   const contenuto = await contenutoDaLinkEventi(urlPulita);
@@ -12556,7 +12576,8 @@ async function importaEventiDaBrowser({
     accessToken,
     contenuto,
     origine: "browser",
-    istruzioni: configGmail.istruzioni
+    istruzioni: configGmail.istruzioni,
+    istruzioniLink: pulisciIstruzioniEventi(frase)
   });
 
   return {
@@ -14048,7 +14069,8 @@ export default {
         const esito = await importaEventiDaBrowser({
           env,
           accessToken,
-          url: corpo.url
+          url: corpo.url,
+          frase: corpo.frase
         });
 
         return rispostaJson(

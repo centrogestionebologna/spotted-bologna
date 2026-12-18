@@ -387,6 +387,7 @@ function CentroEventi() {
   const [erroreImport, setErroreImport] = useState("");
 
   const [urlBrowser, setUrlBrowser] = useState("");
+  const [fraseBrowser, setFraseBrowser] = useState("");
   const [importandoBrowser, setImportandoBrowser] = useState(false);
   const [esitoBrowser, setEsitoBrowser] = useState("");
   const [erroreBrowser, setErroreBrowser] = useState("");
@@ -1138,7 +1139,10 @@ function CentroEventi() {
         "/eventi/browser",
         {
           method: "POST",
-          body: JSON.stringify({ url: link })
+          body: JSON.stringify({
+            url: link,
+            frase: fraseBrowser
+          })
         }
       );
 
@@ -1146,6 +1150,7 @@ function CentroEventi() {
         dati?.messaggio || "Controllo completato."
       );
       setUrlBrowser("");
+      setFraseBrowser("");
       await caricaDati();
     } catch (erroreImportBrowser) {
       console.error(
@@ -1690,6 +1695,18 @@ function CentroEventi() {
             maxLength={500}
             disabled={importandoBrowser}
           />
+          <input
+            type="text"
+            className="eventi-frase-link"
+            value={fraseBrowser}
+            onChange={(evento) =>
+              setFraseBrowser(evento.target.value)
+            }
+            placeholder="Frase per questo link (es. tutti gli eventi sono discoteca)"
+            aria-label="Frase per l'IA valida solo per questo link"
+            maxLength={500}
+            disabled={importandoBrowser}
+          />
           <button
             type="submit"
             className="eventi-btn eventi-btn-principale"
@@ -1700,6 +1717,12 @@ function CentroEventi() {
               : "🌐 Importa dal link"}
           </button>
         </form>
+
+        <p className="eventi-aiuto">
+          La frase accanto al link vale solo per questa importazione
+          e ha la precedenza sulle frasi generali. Esempio: «Tutti
+          gli eventi sono discoteca».
+        </p>
 
         {esitoBrowser && (
           <p className="eventi-import-esito" role="status">
