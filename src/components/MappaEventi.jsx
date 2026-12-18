@@ -93,6 +93,7 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
   const mappaRef = useRef(null);
   const livelloRef = useRef(null);
   const tentatiRef = useRef(new Set());
+  const vistaInizialeRef = useRef(false);
   const [posizioniStimate, setPosizioniStimate] =
     useState({});
   const [geocodificaInCorso, setGeocodificaInCorso] =
@@ -149,10 +150,13 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
     const mancanti = eventiFuturi.filter((evento) => {
       const lat = numeroCoordinate(evento.luogoLat);
       const lon = numeroCoordinate(evento.luogoLon);
+      const luogoTesto = String(evento.luogo || "").trim();
 
       return (
         (lat === null || lon === null) &&
-        String(evento.luogo || "").trim().length >= 3 &&
+        luogoTesto.length >= 3 &&
+        String(evento.luogoNonTrovato || "").trim() !==
+          luogoTesto &&
         !tentatiRef.current.has(evento.id)
       );
     });
@@ -287,32 +291,35 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
       punti.push([posizione.lat, posizione.lon]);
     });
 
-    if (punti.length === 1) {
-      mappa.setView(punti[0], 14);
-    } else if (punti.length > 1) {
-      mappa.fitBounds(punti, {
-        padding: [30, 30],
-        maxZoom: 14
-      });
+    /*
+     * La vista si sceglie una sola volta, quando compaiono i primi
+     * segnaposto. Dopo, la mappa resta dove la sposta chi la usa:
+     * l'arrivo di altri eventi non la riporta indietro.
+     */
+    if (!vistaInizialeRef.current && punti.length > 0) {
+      vistaInizialeRef.current = true;
+
+      if (punti.length === 1) {
+        mappa.setView(punti[0], 14);
+      } else {
+        mappa.fitBounds(punti, {
+          padding: [30, 30],
+          maxZoom: 14
+        });
+      }
     }
   }, [eventiConPosizione, nomeCategoria]);
 
   const senzaPosizione =
     eventiFuturi.length - eventiConPosizione.length;
-  const fermaGestoMappa = (evento) => {
-    evento.stopPropagation();
-  };
 
+  /*
+   * Niente stopPropagation qui: Leaflet ascolta mouse e dito su
+   * document per muovere e fermare la mappa. Lo swipe della pagina
+   * e' gia' bloccato in App.js quando il gesto parte dalla mappa.
+   */
   return (
-    <div
-      className="eventi-mappa-wrap"
-      onTouchStart={fermaGestoMappa}
-      onTouchMove={fermaGestoMappa}
-      onTouchEnd={fermaGestoMappa}
-      onMouseDown={fermaGestoMappa}
-      onMouseUp={fermaGestoMappa}
-      onPointerDown={fermaGestoMappa}
-    >
+    <div className="eventi-mappa-wrap">
       <div className="eventi-mappa-testa">
         <span>
           {eventiFuturi.length}{" "}

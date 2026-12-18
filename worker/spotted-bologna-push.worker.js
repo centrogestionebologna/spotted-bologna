@@ -12873,6 +12873,36 @@ function eventoGiaPresente(evento, eventiEsistenti) {
   return false;
 }
 
+/*
+ * Coordinate per la mappa di un evento creato dal Worker: si ricavano
+ * dal testo del luogo subito, cosi' il segnaposto e' gia' pronto
+ * quando l'admin apre il Centro eventi. Se il luogo non si trova, si
+ * segna il testo provato per non ripetere la ricerca a ogni apertura.
+ */
+async function campiPosizioneEvento(luogo) {
+  const testo = String(luogo || "")
+    .trim()
+    .slice(0, 200);
+
+  if (testo.length < 3) {
+    return {
+      luogoLat: { nullValue: null },
+      luogoLon: { nullValue: null },
+      luogoNonTrovato: { stringValue: "" }
+    };
+  }
+
+  const posizione = await geocodificaEventoLuogo(testo);
+
+  return {
+    luogoLat: numeroEventoFirestore(posizione?.lat),
+    luogoLon: numeroEventoFirestore(posizione?.lon),
+    luogoNonTrovato: {
+      stringValue: posizione ? "" : testo
+    }
+  };
+}
+
 async function creaEventiDaContenuto({
   env,
   accessToken,
@@ -13025,6 +13055,9 @@ async function creaEventiDaContenuto({
       env,
       accessToken
     });
+    const posizione = await campiPosizioneEvento(
+      evento.luogo
+    );
 
     const adesso = new Date().toISOString();
 
@@ -13046,6 +13079,9 @@ async function creaEventiDaContenuto({
         ora: { stringValue: evento.ora },
         oraFine: { stringValue: evento.oraFine || "" },
         luogo: { stringValue: evento.luogo },
+        luogoLat: posizione.luogoLat,
+        luogoLon: posizione.luogoLon,
+        luogoNonTrovato: posizione.luogoNonTrovato,
         descrizione: {
           stringValue: evento.descrizione
         },
@@ -13579,6 +13615,9 @@ async function importaEventiGmail({
         env,
         accessToken
       });
+      const posizione = await campiPosizioneEvento(
+        evento.luogo
+      );
 
       const adesso = new Date().toISOString();
 
@@ -13600,6 +13639,9 @@ async function importaEventiGmail({
           ora: { stringValue: evento.ora },
           oraFine: { stringValue: evento.oraFine || "" },
           luogo: { stringValue: evento.luogo },
+          luogoLat: posizione.luogoLat,
+          luogoLon: posizione.luogoLon,
+          luogoNonTrovato: posizione.luogoNonTrovato,
           descrizione: {
             stringValue: evento.descrizione
           },
@@ -15460,6 +15502,168 @@ export default {
     }
 
     /*
+     * Salva le coordinate degli eventi che non le hanno ancora.
+     * Si usa una volta per riempire la mappa: dopo, gli eventi sono
+     * gia' pronti e il Centro eventi non deve piu' cercarli.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/geocodifica"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin"],
+          "Solo gli admin possono aggiornare le coordinate degli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const limite = Math.min(
+          10,
+          Math.max(1, Math.trunc(Number(corpo.limite) || 5))
+        );
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documenti =
+          await leggiCollezioneConServiceAccount({
+            env,
+            accessToken,
+            percorso: "eventi"
+          });
+        const daAggiornare = eventiDaDocumenti(
+          documenti
+        ).filter((evento) => {
+          const luogoTesto = String(
+            evento.luogo || ""
+          ).trim();
+          const lat = Number(evento.luogoLat);
+          const lon = Number(evento.luogoLon);
+          const haCoordinate =
+            evento.luogoLat !== null &&
+            evento.luogoLat !== undefined &&
+            evento.luogoLat !== "" &&
+            evento.luogoLon !== null &&
+            evento.luogoLon !== undefined &&
+            evento.luogoLon !== "" &&
+            Number.isFinite(lat) &&
+            Number.isFinite(lon);
+
+          return (
+            !haCoordinate &&
+            luogoTesto.length >= 3 &&
+            String(evento.luogoNonTrovato || "").trim() !==
+              luogoTesto
+          );
+        });
+        const aggiornati = [];
+        const nonTrovati = [];
+
+        for (const evento of daAggiornare.slice(0, limite)) {
+          const luogoTesto = String(
+            evento.luogo || ""
+          ).trim();
+          const posizione = await geocodificaEventoLuogo(
+            luogoTesto
+          );
+          const adesso = new Date().toISOString();
+
+          await scriviDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso: `eventi/${encodeURIComponent(
+              evento.id
+            )}`,
+            fields: {
+              luogoLat: numeroEventoFirestore(
+                posizione?.lat
+              ),
+              luogoLon: numeroEventoFirestore(
+                posizione?.lon
+              ),
+              luogoNonTrovato: {
+                stringValue: posizione
+                  ? ""
+                  : luogoTesto.slice(0, 200)
+              },
+              updatedAt: { stringValue: adesso }
+            },
+            campiAggiornati: [
+              "luogoLat",
+              "luogoLon",
+              "luogoNonTrovato",
+              "updatedAt"
+            ]
+          });
+
+          const voce = {
+            id: evento.id,
+            luogo: luogoTesto,
+            lat: posizione?.lat ?? null,
+            lon: posizione?.lon ?? null
+          };
+
+          if (posizione) aggiornati.push(voce);
+          else nonTrovati.push(voce);
+        }
+
+        return rispostaJson(
+          {
+            success: true,
+            controllati: Math.min(
+              limite,
+              daAggiornare.length
+            ),
+            aggiornati: aggiornati.length,
+            nonTrovati: nonTrovati.length,
+            rimasti: Math.max(
+              0,
+              daAggiornare.length - limite
+            ),
+            dettagli: { aggiornati, nonTrovati }
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/geocodifica:",
+          errore
+        );
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile aggiornare le coordinate."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Salva un evento: admin per tutti, collaboratore solo per i
      * propri eventi. I nuovi eventi del collaboratore vanno in
      * "inAttesa" per l'approvazione.
@@ -15514,6 +15718,38 @@ export default {
             origin,
             env
           );
+        }
+
+        /*
+         * Se l'indirizzo non e' stato scelto dall'elenco, le
+         * coordinate si ricavano qui e restano salvate: la mappa
+         * mostra subito il segnaposto.
+         */
+        const luogoTesto = String(
+          campi.luogo?.stringValue || ""
+        ).trim();
+        const haCoordinate =
+          campi.luogoLat &&
+          !("nullValue" in campi.luogoLat);
+
+        if (!haCoordinate && luogoTesto.length >= 3) {
+          const posizione = await geocodificaEventoLuogo(
+            luogoTesto
+          );
+
+          campi.luogoLat = numeroEventoFirestore(
+            posizione?.lat
+          );
+          campi.luogoLon = numeroEventoFirestore(
+            posizione?.lon
+          );
+          campi.luogoNonTrovato = {
+            stringValue: posizione
+              ? ""
+              : luogoTesto.slice(0, 200)
+          };
+        } else {
+          campi.luogoNonTrovato = { stringValue: "" };
         }
 
         const serviceAccount = JSON.parse(
