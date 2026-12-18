@@ -12032,11 +12032,18 @@ details summary {
   overflow: hidden;
   background: #1a1a1f;
   z-index: 0;
+  touch-action: none;
 }
 
 .eventi-mappa .leaflet-container {
   background: #1a1a1f;
   font-family: inherit;
+  touch-action: none;
+  user-select: none;
+}
+
+.eventi-mappa-wrap {
+  overscroll-behavior: contain;
 }
 
 .eventi-mappa .leaflet-control-attribution {

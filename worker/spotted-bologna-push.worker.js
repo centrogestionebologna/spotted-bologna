@@ -9877,7 +9877,9 @@ function promptEventiGmail({
     "- ora: formato HH:MM se indicata, altrimenti stringa vuota.",
     "- oraFine: formato HH:MM solo se l'email indica l'orario di fine, altrimenti stringa vuota.",
     `- categorie: elenco di 1 o 2 categorie scelte tra queste: ${elenco}. Metti due categorie solo se l'evento rientra davvero in entrambe (es. cena + discoteca, concerto + discoteca). Se nessuna va bene, scrivi un nome breve in italiano.`,
-    "- descrizione: massimo due frasi. luogo: più preciso possibile, con via e numero civico se ci sono.",
+    "- luogo: nome del locale, della struttura o della piazza con la via se c'è (es. «Montagnola, Bologna» o «Via Indipendenza 1, Bologna»). Non inventare l'indirizzo se non è scritto nel testo.",
+    "- Se un evento non ha un luogo (nemmeno il nome del posto), non inserirlo nell'elenco.",
+    "- descrizione: massimo due frasi.",
     '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
     "- Ignora pubblicità, offerte, sondaggi, saluti e testi senza eventi.",
     `- Se non trovi eventi, rispondi {"eventi":[]}. Massimo ${massimoEventi} eventi.`
@@ -10596,6 +10598,17 @@ function normalizzaEventoGrezzo(grezzo) {
     )
   ].slice(0, 2);
 
+  const luogo = String(grezzo.luogo || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+
+  /*
+   * Gli eventi automatici senza luogo vengono scartati: senza
+   * posizione non si possono mostrare sulla mappa né verificare.
+   */
+  if (!luogo) return null;
+
   return {
     titolo,
     categoria: categorie[0] || "",
@@ -10603,10 +10616,7 @@ function normalizzaEventoGrezzo(grezzo) {
     data,
     ora,
     oraFine,
-    luogo: String(grezzo.luogo || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 120),
+    luogo,
     descrizione: String(grezzo.descrizione || "")
       .replace(/\s+/g, " ")
       .trim()

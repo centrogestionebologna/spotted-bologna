@@ -304,9 +304,20 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
 
   const senzaPosizione =
     eventiFuturi.length - eventiConPosizione.length;
+  const fermaGestoMappa = (evento) => {
+    evento.stopPropagation();
+  };
 
   return (
-    <div className="eventi-mappa-wrap">
+    <div
+      className="eventi-mappa-wrap"
+      onTouchStart={fermaGestoMappa}
+      onTouchMove={fermaGestoMappa}
+      onTouchEnd={fermaGestoMappa}
+      onMouseDown={fermaGestoMappa}
+      onMouseUp={fermaGestoMappa}
+      onPointerDown={fermaGestoMappa}
+    >
       <div className="eventi-mappa-testa">
         <span>
           {eventiFuturi.length}{" "}

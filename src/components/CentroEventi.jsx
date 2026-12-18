@@ -85,6 +85,52 @@ const categorieDiEvento = (evento) => {
   ].slice(0, 2);
 };
 
+const MESI_BREVI = [
+  "gen",
+  "feb",
+  "mar",
+  "apr",
+  "mag",
+  "giu",
+  "lug",
+  "ago",
+  "set",
+  "ott",
+  "nov",
+  "dic"
+];
+
+const aggiungiGiorniIso = (iso, giorni) => {
+  const data = dataDaIso(iso);
+
+  if (!data) return iso;
+
+  const nuova = new Date(
+    data.getFullYear(),
+    data.getMonth(),
+    data.getDate() + giorni,
+    12
+  );
+  const mese = String(nuova.getMonth() + 1).padStart(2, "0");
+  const giorno = String(nuova.getDate()).padStart(2, "0");
+
+  return `${nuova.getFullYear()}-${mese}-${giorno}`;
+};
+
+const etichettaGiornoBreve = (iso, oggi) => {
+  if (iso === oggi) return "Oggi";
+  if (iso === aggiungiGiorniIso(oggi, 1)) return "Domani";
+
+  const data = dataDaIso(iso);
+
+  if (!data) return iso;
+
+  return `${data.getDate()} ${MESI_BREVI[data.getMonth()]}`;
+};
+
+const eventoNelGiorno = (evento, giorno) =>
+  prossimeOccorrenze(evento, giorno, 1)[0] === giorno;
+
 const eventoVuoto = (categoria) => ({
   titolo: "",
   categorie: categoria ? [categoria] : [],
@@ -109,12 +155,59 @@ const numeroCoordinate = (valore) => {
 };
 
 /*
- * Indirizzi: si cercano su Photon (OpenStreetMap), senza chiave e con
- * i risultati vicini a Bologna in cima. Si salva solo un indirizzo
- * scelto dall'elenco, con le sue coordinate.
+ * Indirizzi: si cercano su Photon e Nominatim (OpenStreetMap), senza
+ * chiave e con i risultati vicini a Bologna in cima. Si accetta anche
+ * solo il nome del posto: il suggerimento mostra il nome con la via.
+ * Si salva solo un indirizzo scelto dall'elenco, con le sue coordinate.
  */
 const PHOTON_URL = "https://photon.komoot.io/api/";
+const PHOTON_REVERSE_URL = "https://photon.komoot.io/reverse";
+const NOMINATIM_SEARCH_URL =
+  "https://nominatim.openstreetmap.org/search";
 const BOLOGNA_CENTRO = { lat: 44.4949, lon: 11.3426 };
+const BBOX_BOLOGNA = "10.95,44.1,11.95,44.9";
+const VIEWBOX_BOLOGNA = "10.95,44.95,11.95,44.1";
+const DISTANZA_MASSIMA_BOLOGNA_KM = 45;
+const cacheRisultatiIndirizzi = new Map();
+const cacheVieReverse = new Map();
+
+const testoNormalizzato = (valore) =>
+  String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+
+const distanzaDaBolognaKm = (lat, lon) => {
+  const dLat = (lat - BOLOGNA_CENTRO.lat) * 111;
+  const dLon =
+    (lon - BOLOGNA_CENTRO.lon) *
+    111 *
+    Math.cos((BOLOGNA_CENTRO.lat * Math.PI) / 180);
+  return Math.sqrt(dLat * dLat + dLon * dLon);
+};
+
+const voceIndirizzo = ({
+  etichetta,
+  lat,
+  lon,
+  chiave,
+  nome = "",
+  via = "",
+  citta = "",
+  postcode = ""
+}) => ({
+  etichetta,
+  lat,
+  lon,
+  chiave,
+  nome,
+  via,
+  citta,
+  postcode,
+  haVia: Boolean(via)
+});
 
 const formattaIndirizzoPhoton = (feature) => {
   const p = feature?.properties || {};
@@ -123,7 +216,7 @@ const formattaIndirizzoPhoton = (feature) => {
     .filter(Boolean)
     .join(" ");
   const nome = String(p.name || "").trim();
-  const citta = String(p.city || p.county || "").trim();
+  const citta = String(p.city || p.town || p.village || p.county || "").trim();
   const parti = [];
 
   if (
@@ -143,53 +236,344 @@ const formattaIndirizzoPhoton = (feature) => {
 
   if (localita) parti.push(localita);
 
-  return parti.join(", ").slice(0, 120);
+  return {
+    etichetta: parti.join(", ").slice(0, 120),
+    nome,
+    via,
+    citta,
+    postcode: String(p.postcode || "").trim()
+  };
 };
 
-const cercaIndirizzi = async (testo, numeroRichiesta, richiestaCorrente) => {
-  const parametri = new URLSearchParams({
-    q: testo,
-    limit: "6",
-    lat: String(BOLOGNA_CENTRO.lat),
-    lon: String(BOLOGNA_CENTRO.lon)
-  });
-  const risposta = await fetch(`${PHOTON_URL}?${parametri}`);
+const formattaIndirizzoNominatim = (elemento) => {
+  const a = elemento?.address || {};
+  const viaBase =
+    a.road || a.pedestrian || a.footway || a.cycleway || a.path || "";
+  const via = [viaBase, a.house_number]
+    .map((valore) => String(valore || "").trim())
+    .filter(Boolean)
+    .join(" ");
+  const nome = String(
+    elemento?.name ||
+      a.amenity ||
+      a.tourism ||
+      a.leisure ||
+      a.shop ||
+      a.building ||
+      ""
+  ).trim();
+  const citta = String(
+    a.city || a.town || a.village || a.municipality || ""
+  ).trim();
+  const parti = [];
 
-  if (!risposta.ok) {
-    throw new Error(`Errore ${risposta.status}`);
+  if (
+    nome &&
+    nome.toLowerCase() !== via.toLowerCase() &&
+    nome.toLowerCase() !== citta.toLowerCase()
+  ) {
+    parti.push(nome);
   }
 
-  const dati = await risposta.json();
+  if (via) parti.push(via);
 
-  if (numeroRichiesta !== richiestaCorrente.current) return [];
+  if (parti.length === 0) {
+    const display = String(elemento?.display_name || "")
+      .split(",")
+      .slice(0, 3)
+      .join(", ")
+      .trim();
 
-  const visti = new Set();
+    if (display) parti.push(display);
+  }
 
-  return (Array.isArray(dati?.features) ? dati.features : [])
+  if (parti.length === 0) parti.push(nome || citta || "Indirizzo");
+
+  const localita = [String(a.postcode || "").trim(), citta]
+    .filter(Boolean)
+    .join(" ");
+
+  if (localita) parti.push(localita);
+
+  return {
+    etichetta: parti.join(", ").slice(0, 120),
+    nome,
+    via,
+    citta,
+    postcode: String(a.postcode || "").trim()
+  };
+};
+
+const cercaPhoton = async (testo) => {
+  const base = {
+    q: testo,
+    limit: "8",
+    lat: String(BOLOGNA_CENTRO.lat),
+    lon: String(BOLOGNA_CENTRO.lon)
+  };
+  const leggi = async (parametri) => {
+    const risposta = await fetch(
+      `${PHOTON_URL}?${new URLSearchParams(parametri)}`
+    );
+
+    if (!risposta.ok) {
+      throw new Error(`Errore Photon ${risposta.status}`);
+    }
+
+    const dati = await risposta.json();
+    return Array.isArray(dati?.features) ? dati.features : [];
+  };
+  let features = await leggi({
+    ...base,
+    bbox: BBOX_BOLOGNA
+  });
+
+  if (features.length === 0) {
+    features = await leggi(base);
+  }
+
+  return features
     .map((feature) => {
       const coordinate = feature?.geometry?.coordinates || [];
+      const formattato = formattaIndirizzoPhoton(feature);
+      const lat = Number(coordinate[1]);
+      const lon = Number(coordinate[0]);
 
-      return {
-        etichetta: formattaIndirizzoPhoton(feature),
-        lat: Number(coordinate[1]),
-        lon: Number(coordinate[0]),
-        chiave: `${feature?.properties?.osm_type || ""}/${
+      return voceIndirizzo({
+        ...formattato,
+        lat,
+        lon,
+        chiave: `photon/${feature?.properties?.osm_type || ""}/${
           feature?.properties?.osm_id || ""
         }`
-      };
+      });
     })
     .filter(
       (voce) =>
         voce.etichetta &&
         Number.isFinite(voce.lat) &&
         Number.isFinite(voce.lon)
-    )
-    .filter((voce) => {
-      const chiave = voce.etichetta.toLowerCase();
-      if (visti.has(chiave)) return false;
-      visti.add(chiave);
-      return true;
+    );
+};
+
+const cercaNominatim = async (testo) => {
+  const parametri = new URLSearchParams({
+    q: testo,
+    format: "jsonv2",
+    addressdetails: "1",
+    limit: "8",
+    "accept-language": "it",
+    viewbox: VIEWBOX_BOLOGNA,
+    bounded: "1"
+  });
+  const risposta = await fetch(
+    `${NOMINATIM_SEARCH_URL}?${parametri}`,
+    { headers: { "Accept-Language": "it" } }
+  );
+
+  if (!risposta.ok) {
+    throw new Error(`Errore Nominatim ${risposta.status}`);
+  }
+
+  const dati = await risposta.json();
+
+  return (Array.isArray(dati) ? dati : [])
+    .map((elemento) => {
+      const lat = Number(elemento?.lat);
+      const lon = Number(elemento?.lon);
+      const formattato = formattaIndirizzoNominatim(elemento);
+
+      return voceIndirizzo({
+        ...formattato,
+        lat,
+        lon,
+        chiave: `nominatim/${elemento?.osm_type || ""}/${
+          elemento?.osm_id || ""
+        }`
+      });
+    })
+    .filter(
+      (voce) =>
+        voce.etichetta &&
+        Number.isFinite(voce.lat) &&
+        Number.isFinite(voce.lon)
+    );
+};
+
+/*
+ * Per i luoghi senza via (parchi, piazze) cerca la via più vicina:
+ * il suggerimento mostra il nome del posto insieme alla via.
+ */
+const viaDaReverse = async (lat, lon) => {
+  const chiave = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+
+  if (cacheVieReverse.has(chiave)) {
+    return cacheVieReverse.get(chiave);
+  }
+
+  try {
+    const parametri = new URLSearchParams({
+      lat: String(lat),
+      lon: String(lon),
+      limit: "5"
     });
+    const risposta = await fetch(
+      `${PHOTON_REVERSE_URL}?${parametri}`
+    );
+
+    if (!risposta.ok) {
+      return null;
+    }
+
+    const dati = await risposta.json();
+    const features = Array.isArray(dati?.features)
+      ? dati.features
+      : [];
+    let risultato = null;
+
+    for (const feature of features) {
+      const p = feature?.properties || {};
+      let via = [p.street, p.housenumber]
+        .map((valore) => String(valore || "").trim())
+        .filter(Boolean)
+        .join(" ");
+
+      /* Per le vie Photon mette il nome in name, non in street. */
+      if (!via && p.osm_key === "highway" && p.name) {
+        via = String(p.name).trim();
+      }
+
+      if (!via) continue;
+
+      risultato = {
+        via,
+        citta: String(
+          p.city || p.town || p.village || p.county || ""
+        ).trim(),
+        postcode: String(p.postcode || "").trim()
+      };
+      break;
+    }
+
+    cacheVieReverse.set(chiave, risultato);
+    return risultato;
+  } catch (errore) {
+    return null;
+  }
+};
+
+const arricchisciConVia = async (risultati) => {
+  const mancanti = risultati
+    .filter((voce) => !voce.haVia && voce.nome)
+    .slice(0, 2);
+
+  for (const voce of mancanti) {
+    const info = await viaDaReverse(voce.lat, voce.lon);
+
+    if (!info) continue;
+
+    voce.via = info.via;
+    voce.haVia = true;
+    voce.citta = voce.citta || info.citta;
+    voce.postcode = voce.postcode || info.postcode;
+    const localita = [voce.postcode, voce.citta]
+      .filter(Boolean)
+      .join(" ");
+    voce.etichetta = [voce.nome, voce.via, localita]
+      .filter(Boolean)
+      .join(", ")
+      .slice(0, 120);
+  }
+
+  return risultati;
+};
+
+const cercaIndirizzi = async (testo, numeroRichiesta, richiestaCorrente) => {
+  const chiaveCache = testoNormalizzato(testo);
+  const inCache = cacheRisultatiIndirizzi.get(chiaveCache);
+
+  if (inCache && Date.now() - inCache.tempo < 5 * 60 * 1000) {
+    return inCache.voci;
+  }
+
+  let vociPhoton = [];
+  let errorePhoton = null;
+  let erroreNominatim = null;
+
+  try {
+    vociPhoton = await cercaPhoton(testo);
+  } catch (errore) {
+    errorePhoton = errore;
+  }
+
+  if (numeroRichiesta !== richiestaCorrente.current) return [];
+
+  const valide = (voci) =>
+    voci
+      .map((voce) => ({
+        ...voce,
+        distanza: distanzaDaBolognaKm(voce.lat, voce.lon)
+      }))
+      .filter(
+        (voce) => voce.distanza <= DISTANZA_MASSIMA_BOLOGNA_KM
+      )
+      .sort((prima, seconda) => prima.distanza - seconda.distanza);
+
+  let grezzi = valide(vociPhoton);
+  let vociNominatim = [];
+
+  /*
+   * Nominatim si usa solo quando Photon trova poco o niente, per
+   * rispettare il limite di richieste del servizio pubblico.
+   */
+  if (grezzi.length < 2) {
+    try {
+      vociNominatim = await cercaNominatim(testo);
+    } catch (errore) {
+      erroreNominatim = errore;
+    }
+
+    if (numeroRichiesta !== richiestaCorrente.current) return [];
+
+    grezzi = valide([
+      ...vociPhoton,
+      ...vociNominatim
+    ]);
+  }
+
+  if (errorePhoton && erroreNominatim) {
+    throw new Error("Ricerca indirizzo non disponibile.");
+  }
+
+  const visti = new Set();
+  const risultati = [];
+
+  grezzi.forEach((voce) => {
+    const chiaveTesto = testoNormalizzato(voce.etichetta);
+    const vicino = risultati.some(
+      (altra) =>
+        Math.abs(altra.lat - voce.lat) < 0.0006 &&
+        Math.abs(altra.lon - voce.lon) < 0.0006
+    );
+
+    if (visti.has(chiaveTesto) || vicino) return;
+
+    visti.add(chiaveTesto);
+    risultati.push(voce);
+  });
+
+  const elenco = risultati.slice(0, 8);
+
+  await arricchisciConVia(elenco);
+
+  if (numeroRichiesta !== richiestaCorrente.current) return [];
+
+  cacheRisultatiIndirizzi.set(chiaveCache, {
+    tempo: Date.now(),
+    voci: elenco
+  });
+
+  return elenco;
 };
 
 function CampoIndirizzo({
@@ -312,10 +696,10 @@ function CampoIndirizzo({
             }
           }}
           onBlur={() =>
-            window.setTimeout(() => setAperto(false), 150)
+            window.setTimeout(() => setAperto(false), 250)
           }
           onKeyDown={gestisciTasto}
-          placeholder="Scrivi via e numero civico, es. Via Indipendenza 1, Bologna"
+          placeholder="Scrivi il nome del luogo o la via, es. Montagnola o Via Indipendenza 1, Bologna"
           maxLength={120}
           autoComplete="off"
           role="combobox"
@@ -344,8 +728,9 @@ function CampoIndirizzo({
 
             {!erroreRicerca && suggerimenti.length === 0 && (
               <p className="eventi-indirizzo-vuoto">
-                Nessun indirizzo trovato. Aggiungi il comune, per
-                esempio «Via Indipendenza 1, Bologna».
+                Nessun luogo trovato. Scrivi il nome del posto o la
+                via con il comune, per esempio «Montagnola,
+                Bologna».
               </p>
             )}
 
@@ -358,7 +743,7 @@ function CampoIndirizzo({
                 className={`eventi-indirizzo-opzione${
                   indice === evidenziato ? " is-evidenziata" : ""
                 }`}
-                onMouseDown={(evento) => {
+                onPointerDown={(evento) => {
                   evento.preventDefault();
                   scegli(voce);
                 }}
@@ -444,6 +829,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
   const [categoriaAttiva, setCategoriaAttiva] =
     useState("tutte");
+  const [giornoAttivo, setGiornoAttivo] = useState("tutti");
   const [mostraNuovaCategoria, setMostraNuovaCategoria] =
     useState(false);
   const [nuovaCategoria, setNuovaCategoria] = useState("");
@@ -581,36 +967,75 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     return conteggi;
   }, [eventi]);
 
-  const eventiFiltrati = useMemo(() => {
-    const oggi = oggiIso();
+  const oggiCorrente = oggiIso();
 
-    return eventi
-      .filter(
-        (evento) =>
-          categoriaAttiva === "tutte" ||
-          categorieDiEvento(evento).includes(categoriaAttiva)
-      )
-      .map((evento) => ({
-        ...evento,
-        prossime: prossimeOccorrenze(evento, oggi, 6)
-      }))
-      .sort((a, b) => {
-        const attesaA = a.stato === "inAttesa" ? 0 : 1;
-        const attesaB = b.stato === "inAttesa" ? 0 : 1;
+  const { giorniDisponibili, conteggioGiorni } = useMemo(() => {
+    const mappa = new Map();
+    const aggiungi = (iso, id) => {
+      if (!iso) return;
+      if (!mappa.has(iso)) mappa.set(iso, new Set());
+      mappa.get(iso).add(id);
+    };
 
-        if (attesaA !== attesaB) return attesaA - attesaB;
+    eventi.forEach((evento) => {
+      prossimeOccorrenze(evento, oggiCorrente, 8).forEach((iso) =>
+        aggiungi(iso, evento.id)
+      );
+    });
 
-        const dataA = a.prossime[0] || "9999-12-31";
-        const dataB = b.prossime[0] || "9999-12-31";
+    const domani = aggiungiGiorniIso(oggiCorrente, 1);
 
-        if (dataA !== dataB) return dataA.localeCompare(dataB);
+    if (!mappa.has(oggiCorrente)) mappa.set(oggiCorrente, new Set());
+    if (!mappa.has(domani)) mappa.set(domani, new Set());
 
-        return String(a.titolo || "").localeCompare(
-          String(b.titolo || ""),
-          "it"
-        );
-      });
-  }, [eventi, categoriaAttiva]);
+    const giorni = [...mappa.keys()].sort().slice(0, 20);
+    const conteggi = new Map();
+
+    giorni.forEach((iso) =>
+      conteggi.set(iso, mappa.get(iso)?.size || 0)
+    );
+
+    return { giorniDisponibili: giorni, conteggioGiorni: conteggi };
+  }, [eventi, oggiCorrente]);
+
+  const eventiFiltrati = useMemo(
+    () =>
+      eventi
+        .filter(
+          (evento) =>
+            (categoriaAttiva === "tutte" ||
+              categorieDiEvento(evento).includes(
+                categoriaAttiva
+              )) &&
+            (giornoAttivo === "tutti" ||
+              eventoNelGiorno(evento, giornoAttivo))
+        )
+        .map((evento) => ({
+          ...evento,
+          prossime: prossimeOccorrenze(
+            evento,
+            oggiCorrente,
+            6
+          )
+        }))
+        .sort((a, b) => {
+          const attesaA = a.stato === "inAttesa" ? 0 : 1;
+          const attesaB = b.stato === "inAttesa" ? 0 : 1;
+
+          if (attesaA !== attesaB) return attesaA - attesaB;
+
+          const dataA = a.prossime[0] || "9999-12-31";
+          const dataB = b.prossime[0] || "9999-12-31";
+
+          if (dataA !== dataB) return dataA.localeCompare(dataB);
+
+          return String(a.titolo || "").localeCompare(
+            String(b.titolo || ""),
+            "it"
+          );
+        }),
+    [eventi, categoriaAttiva, giornoAttivo, oggiCorrente]
+  );
 
   const eventiInAttesa = useMemo(
     () => eventi.filter((evento) => evento.stato === "inAttesa"),
@@ -633,7 +1058,13 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         ? categoriaAttiva
         : categorie[0]?.id || "";
 
-    setForm(eventoVuoto(iniziale));
+    const nuovo = eventoVuoto(iniziale);
+
+    if (giornoAttivo !== "tutti") {
+      nuovo.data = giornoAttivo;
+    }
+
+    setForm(nuovo);
     setErroreForm("");
     setEventoInModifica("nuovo");
   };
@@ -1731,6 +2162,44 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         )}
       </section>
 
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>Giorno</h2>
+        </div>
+
+        <div
+          className="eventi-categorie"
+          role="group"
+          aria-label="Filtra per giorno"
+        >
+          <button
+            type="button"
+            className={`eventi-categoria${
+              giornoAttivo === "tutti" ? " is-attiva" : ""
+            }`}
+            onClick={() => setGiornoAttivo("tutti")}
+          >
+            Tutti
+            <span>{eventi.length}</span>
+          </button>
+
+          {giorniDisponibili.map((iso) => (
+            <button
+              key={iso}
+              type="button"
+              className={`eventi-categoria${
+                giornoAttivo === iso ? " is-attiva" : ""
+              }`}
+              aria-pressed={giornoAttivo === iso}
+              onClick={() => setGiornoAttivo(iso)}
+            >
+              {etichettaGiornoBreve(iso, oggiCorrente)}
+              <span>{conteggioGiorni.get(iso) || 0}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
       {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
@@ -1896,8 +2365,9 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
           <p className="eventi-aiuto">
             Vedi sulla mappa gli eventi in programma per la
-            categoria scelta. Gli indirizzi già verificati sono
-            esatti; gli altri vengono cercati dal testo del luogo.
+            categoria e il giorno scelti. Gli indirizzi già
+            verificati sono esatti; gli altri vengono cercati dal
+            testo del luogo.
           </p>
 
           <MappaEventi
@@ -1913,6 +2383,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             Eventi
             {categoriaAttiva !== "tutte" &&
               ` · ${nomeCategoria(categoriaAttiva)}`}
+            {giornoAttivo !== "tutti" &&
+              ` · ${etichettaGiornoBreve(
+                giornoAttivo,
+                oggiCorrente
+              )}`}
           </h2>
 
           {puoCreare && (
@@ -2351,7 +2826,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
         {!caricamento && eventiFiltrati.length === 0 && (
           <p className="eventi-vuoto">
-            Nessun evento in questa categoria.
+            {categoriaAttiva !== "tutte" ||
+            giornoAttivo !== "tutti"
+              ? "Nessun evento con questi filtri."
+              : "Nessun evento in questa categoria."}
             {puoCreare
               ? " Tocca «+ Nuovo evento» per aggiungerne uno."
               : ""}

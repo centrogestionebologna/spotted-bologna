@@ -684,6 +684,20 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     const elemento =
       evento.target instanceof Element ? evento.target : null;
 
+    /*
+     * Sopra la mappa il gesto serve a spostarsi sulla mappa: non
+     * deve cambiare pagina.
+     */
+    if (
+      elemento &&
+      elemento.closest(
+        ".leaflet-container, .eventi-mappa-wrap, .eventi-mappa-sezione"
+      )
+    ) {
+      swipePagina.current = null;
+      return;
+    }
+
     swipePagina.current = {
       x: punto.x,
       y: punto.y,
@@ -826,6 +840,16 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     const elemento =
       evento.target instanceof Element ? evento.target : null;
+
+    if (
+      elemento &&
+      elemento.closest(
+        ".leaflet-container, .eventi-mappa-wrap, .eventi-mappa-sezione"
+      )
+    ) {
+      swipeAdminHub.current = null;
+      return;
+    }
 
     const fila = elemento
       ? trovaFilaOrizzontale(elemento)
