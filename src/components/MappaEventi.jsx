@@ -7,12 +7,14 @@ import { formattaDataIso } from "../utils/eventi";
 /*
  * Mappa degli eventi del Centro eventi (visibile solo agli admin).
  * I segnaposto usano le coordinate salvate con l'indirizzo verificato.
- * Se un evento non ha coordinate, si prova a ricavarle dal testo del
- * luogo con Photon (OpenStreetMap), senza salvare nulla.
+ * Se un evento non ha coordinate, si ricavano dal testo del luogo con
+ * il Worker: Photon come primo servizio e Nominatim come riserva,
+ * senza salvare nulla.
  */
 
 const BOLOGNA = { lat: 44.4949, lon: 11.3426 };
-const PHOTON_URL = "https://photon.komoot.io/api/";
+const WORKER_URL =
+  "https://spotted-bologna-push.centrogestionebologna.workers.dev";
 
 const numeroCoordinate = (valore) => {
   if (valore === null || valore === undefined || valore === "") {
@@ -54,29 +56,22 @@ async function geocodificaEvento(evento) {
   if (luogo.length < 3) return null;
 
   const parametri = new URLSearchParams({
-    q: luogo.slice(0, 120),
-    limit: "1",
-    lat: String(BOLOGNA.lat),
-    lon: String(BOLOGNA.lon)
+    q: luogo.slice(0, 140)
   });
 
   try {
     const risposta = await fetch(
-      `${PHOTON_URL}?${parametri.toString()}`
+      `${WORKER_URL}/geocodifica?${parametri.toString()}`
     );
 
     if (!risposta.ok) return null;
 
     const dati = await risposta.json();
-    const feature = Array.isArray(dati?.features)
-      ? dati.features[0]
-      : null;
-    const coordinate =
-      feature?.geometry?.coordinates || [];
-    const lat = Number(coordinate[1]);
-    const lon = Number(coordinate[0]);
+    const lat = Number(dati?.lat);
+    const lon = Number(dati?.lon);
 
     if (
+      !dati?.ok ||
       !Number.isFinite(lat) ||
       !Number.isFinite(lon) ||
       lat < 35 ||
@@ -87,7 +82,7 @@ async function geocodificaEvento(evento) {
       return null;
     }
 
-    return { lat, lon };
+    return { lat, lon, fonte: dati.fonte || "" };
   } catch (errore) {
     return null;
   }
@@ -186,7 +181,7 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
         }));
 
         await new Promise((risolvi) =>
-          window.setTimeout(risolvi, 350)
+          window.setTimeout(risolvi, 300)
         );
       }
 

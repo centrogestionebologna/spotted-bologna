@@ -14464,6 +14464,428 @@ async function statisticheAI({ env, accessToken }) {
   return { chiamate, fornitori, funzioni, configurati };
 }
 
+/*
+ * Geocodifica dei luoghi per la mappa del Centro eventi.
+ *
+ * La richiesta arriva dal sito a questo Worker, cosi' il browser non
+ * incontra i blocchi CORS di Photon. Si prova prima Photon; se non
+ * risponde o non trova il luogo vicino a Bologna, si usa Nominatim
+ * (OpenStreetMap) come servizio di riserva. Le richieste a Nominatim
+ * sono distanziate di oltre un secondo, come chiede il servizio
+ * pubblico, e i risultati riusciti restano in cache.
+ */
+const GEOCODIFICA_BOLOGNA = { lat: 44.4949, lon: 11.3426 };
+const GEOCODIFICA_VIEWBOX_BOLOGNA = "10.95,44.95,11.95,44.1";
+const GEOCODIFICA_DISTANZA_MASSIMA_KM = 45;
+const GEOCODIFICA_USER_AGENT =
+  "SpottedBologna/1.0 (https://spotted-bologna.centrogestionebologna.workers.dev)";
+const cacheGeocodifica = new Map();
+let ultimaRichiestaNominatim = 0;
+let codaNominatim = Promise.resolve();
+
+function coordinateVicineBologna(lat, lon) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return false;
+  }
+
+  if (lat < 35 || lat > 48.5 || lon < 6 || lon > 19) {
+    return false;
+  }
+
+  const dLat = (lat - GEOCODIFICA_BOLOGNA.lat) * 111;
+  const dLon =
+    (lon - GEOCODIFICA_BOLOGNA.lon) *
+    111 *
+    Math.cos((GEOCODIFICA_BOLOGNA.lat * Math.PI) / 180);
+
+  return (
+    Math.sqrt(dLat * dLat + dLon * dLon) <=
+    GEOCODIFICA_DISTANZA_MASSIMA_KM
+  );
+}
+
+/*
+ * Dal testo del luogo ricava anche versioni piu' corte: "Nome, Via 1,
+ * Citta" diventa "Via 1, Citta" e "Nome, Citta". I servizi di
+ * geocodifica trovano prima la via o il nome del posto da solo.
+ */
+function variantiLuogo(luogo) {
+  const pulito = String(luogo || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+
+  if (pulito.length < 3) return [];
+
+  const parti = pulito
+    .split(",")
+    .map((parte) => parte.trim())
+    .filter(Boolean);
+  const varianti = [pulito];
+
+  const aggiungi = (valore) => {
+    const testo = String(valore || "").trim();
+
+    if (testo.length < 3) return;
+
+    const minuscolo = testo.toLowerCase();
+
+    if (
+      varianti.some(
+        (variante) => variante.toLowerCase() === minuscolo
+      )
+    ) {
+      return;
+    }
+
+    varianti.push(testo);
+  };
+
+  if (parti.length >= 3) {
+    const citta = parti[parti.length - 1];
+    const via = parti[parti.length - 2];
+    const nome = parti[0];
+
+    aggiungi(`${via}, ${citta}`);
+    aggiungi(`${nome}, ${citta}`);
+  }
+
+  return varianti;
+}
+
+function leggiCacheGeocodifica(chiave) {
+  const voce = cacheGeocodifica.get(chiave);
+
+  if (!voce) return null;
+
+  if (Date.now() - voce.tempo > 24 * 60 * 60 * 1000) {
+    cacheGeocodifica.delete(chiave);
+    return null;
+  }
+
+  return voce.risultato;
+}
+
+function scriviCacheGeocodifica(chiave, risultato) {
+  if (cacheGeocodifica.size >= 300) {
+    const prima = cacheGeocodifica.keys().next().value;
+
+    if (prima !== undefined) cacheGeocodifica.delete(prima);
+  }
+
+  cacheGeocodifica.set(chiave, {
+    tempo: Date.now(),
+    risultato
+  });
+}
+
+async function attendiTurnoNominatim() {
+  const turno = codaNominatim.then(async () => {
+    const attesa = Math.max(
+      0,
+      ultimaRichiestaNominatim + 1100 - Date.now()
+    );
+
+    if (attesa > 0) {
+      await new Promise((risolvi) => setTimeout(risolvi, attesa));
+    }
+
+    ultimaRichiestaNominatim = Date.now();
+  });
+
+  codaNominatim = turno.catch(() => {});
+  return turno;
+}
+
+const pausaGeocodifica = (ms) =>
+  new Promise((risolvi) => setTimeout(risolvi, ms));
+
+const testoNormalizzatoGeocodifica = (valore) =>
+  String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
+function distanzaDaBolognaKm(lat, lon) {
+  const dLat = (lat - GEOCODIFICA_BOLOGNA.lat) * 111;
+  const dLon =
+    (lon - GEOCODIFICA_BOLOGNA.lon) *
+    111 *
+    Math.cos((GEOCODIFICA_BOLOGNA.lat * Math.PI) / 180);
+
+  return Math.sqrt(dLat * dLat + dLon * dLon);
+}
+
+async function geocodificaConPhoton(testo) {
+  const parametri = new URLSearchParams({
+    q: testo,
+    limit: "1",
+    lat: String(GEOCODIFICA_BOLOGNA.lat),
+    lon: String(GEOCODIFICA_BOLOGNA.lon)
+  });
+
+  /* Photon a volte risponde 503: si riprova una volta. */
+  for (let tentativo = 0; tentativo < 2; tentativo++) {
+    let risposta;
+
+    try {
+      risposta = await fetch(
+        `https://photon.komoot.io/api/?${parametri.toString()}`,
+        { signal: AbortSignal.timeout(8000) }
+      );
+    } catch (errore) {
+      if (tentativo === 0) {
+        await pausaGeocodifica(500);
+        continue;
+      }
+
+      return { errore: true };
+    }
+
+    if (!risposta.ok) {
+      if (tentativo === 0) {
+        await pausaGeocodifica(500);
+        continue;
+      }
+
+      return { errore: true };
+    }
+
+    try {
+      const dati = await risposta.json();
+      const features = Array.isArray(dati?.features)
+        ? dati.features
+        : [];
+
+      for (const feature of features) {
+        const coordinate =
+          feature?.geometry?.coordinates || [];
+        const lat = Number(coordinate[1]);
+        const lon = Number(coordinate[0]);
+
+        if (coordinateVicineBologna(lat, lon)) {
+          return { lat, lon };
+        }
+      }
+
+      return null;
+    } catch (errore) {
+      if (tentativo === 0) continue;
+
+      return { errore: true };
+    }
+  }
+
+  return { errore: true };
+}
+
+/*
+ * Tra i risultati di Nominatim sceglie quello che corrisponde alla
+ * citta' scritta nel luogo; se nessuno la nomina, prende il piu'
+ * vicino a Bologna. Cosi' una via omonima in un altro comune non
+ * sposta il segnaposto lontano.
+ */
+function scegliRisultatoNominatim(elementi, cittaAttesa) {
+  const candidati = [];
+
+  (Array.isArray(elementi) ? elementi : []).forEach((elemento) => {
+    const lat = Number(elemento?.lat);
+    const lon = Number(elemento?.lon);
+
+    if (!coordinateVicineBologna(lat, lon)) return;
+
+    const indirizzo = elemento?.address || {};
+
+    candidati.push({
+      lat,
+      lon,
+      distanza: distanzaDaBolognaKm(lat, lon),
+      /* Solo il comune, non la provincia: cosi' Imola non vale come
+         Bologna solo perche' sta nella citta' metropolitana. */
+      comune: testoNormalizzatoGeocodifica(
+        [
+          indirizzo.city,
+          indirizzo.town,
+          indirizzo.village,
+          indirizzo.municipality
+        ]
+          .filter(Boolean)
+          .join(" ")
+      )
+    });
+  });
+
+  if (candidati.length === 0) return null;
+
+  const attesa = testoNormalizzatoGeocodifica(cittaAttesa);
+
+  if (attesa) {
+    const corrisponde = candidati.find(
+      (candidato) =>
+        candidato.comune &&
+        (candidato.comune.includes(attesa) ||
+          attesa.includes(candidato.comune))
+    );
+
+    if (corrisponde) return corrisponde;
+  }
+
+  return candidati.reduce((migliore, candidato) =>
+    candidato.distanza < migliore.distanza ? candidato : migliore
+  );
+}
+
+async function geocodificaConNominatim(testo, cittaAttesa) {
+  const parametri = new URLSearchParams({
+    q: testo,
+    format: "jsonv2",
+    addressdetails: "1",
+    limit: "5",
+    "accept-language": "it",
+    viewbox: GEOCODIFICA_VIEWBOX_BOLOGNA,
+    bounded: "1"
+  });
+
+  /* Anche Nominatim a volte risponde 503: si riprova una volta. */
+  for (let tentativo = 0; tentativo < 2; tentativo++) {
+    await attendiTurnoNominatim();
+
+    let risposta;
+
+    try {
+      risposta = await fetch(
+        `https://nominatim.openstreetmap.org/search?${parametri.toString()}`,
+        {
+          headers: {
+            "User-Agent": GEOCODIFICA_USER_AGENT,
+            "Accept-Language": "it"
+          },
+          signal: AbortSignal.timeout(8000)
+        }
+      );
+    } catch (errore) {
+      if (tentativo === 0) {
+        await pausaGeocodifica(1000);
+        continue;
+      }
+
+      return { errore: true };
+    }
+
+    if (!risposta.ok) {
+      if (tentativo === 0) {
+        await pausaGeocodifica(
+          risposta.status === 429 ? 3000 : 1200
+        );
+        continue;
+      }
+
+      return { errore: true };
+    }
+
+    try {
+      const dati = await risposta.json();
+      const scelta = scegliRisultatoNominatim(
+        dati,
+        cittaAttesa
+      );
+
+      if (scelta) {
+        return { lat: scelta.lat, lon: scelta.lon };
+      }
+
+      return null;
+    } catch (errore) {
+      if (tentativo === 0) continue;
+
+      return { errore: true };
+    }
+  }
+
+  return { errore: true };
+}
+
+async function geocodificaEventoLuogo(luogo) {
+  const pulito = String(luogo || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+
+  if (pulito.length < 3) return null;
+
+  const chiave = pulito.toLowerCase();
+  const inCache = leggiCacheGeocodifica(chiave);
+
+  if (inCache) return inCache;
+
+  const varianti = variantiLuogo(pulito);
+
+  if (varianti.length === 0) return null;
+
+  let risultato = null;
+  let photonBloccato = false;
+
+  /* Prima Photon, dalla versione completa alle piu' corte. */
+  for (const variante of varianti) {
+    if (photonBloccato) break;
+
+    const esito = await geocodificaConPhoton(variante);
+
+    if (esito?.errore) {
+      photonBloccato = true;
+    } else if (esito) {
+      risultato = {
+        lat: esito.lat,
+        lon: esito.lon,
+        fonte: "photon"
+      };
+      break;
+    }
+  }
+
+  /*
+   * Se Photon non risponde o non trova nulla, si usa Nominatim.
+   * Per i luoghi con via e citta' si parte dalla via, perche' le
+   * ricerche troppo lunghe spesso non danno risultati.
+   */
+  if (!risultato) {
+    const parti = pulito
+      .split(",")
+      .map((parte) => parte.trim())
+      .filter(Boolean);
+    const cittaAttesa =
+      parti.length >= 2 ? parti[parti.length - 1] : "";
+    const perNominatim =
+      varianti.length > 1
+        ? [...varianti.slice(1), varianti[0]]
+        : varianti;
+
+    for (const variante of perNominatim) {
+      const esito = await geocodificaConNominatim(
+        variante,
+        cittaAttesa
+      );
+
+      if (esito?.errore) break;
+
+      if (esito) {
+        risultato = {
+          lat: esito.lat,
+          lon: esito.lon,
+          fonte: "nominatim"
+        };
+        break;
+      }
+    }
+  }
+
+  if (risultato) {
+    scriviCacheGeocodifica(chiave, risultato);
+  }
+
+  return risultato;
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -14898,6 +15320,59 @@ export default {
               "Errore del controllo automatico."
           },
           502,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Geocodifica un luogo per la mappa del Centro eventi.
+     * Photon come primo servizio, Nominatim come riserva.
+     */
+    if (
+      request.method === "GET" &&
+      urlRichiesta.pathname === "/geocodifica"
+    ) {
+      try {
+        const luogo = String(
+          urlRichiesta.searchParams.get("q") || ""
+        ).trim();
+
+        if (luogo.length < 3) {
+          return rispostaJson(
+            { ok: false, error: "Luogo troppo corto." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const risultato = await geocodificaEventoLuogo(luogo);
+
+        if (!risultato) {
+          return rispostaJson(
+            { ok: false, error: "Luogo non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
+        return rispostaJson(
+          { ok: true, ...risultato },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error("Errore endpoint /geocodifica:", errore);
+        return rispostaJson(
+          {
+            ok: false,
+            error: "Ricerca del luogo non riuscita."
+          },
+          500,
           origin,
           env
         );

@@ -616,6 +616,21 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     useState(false);
   const swipePagina = useRef(null);
 
+  /*
+   * Dopo uno swipe il browser puo' mandare un click sull'elemento
+   * sotto il dito: per esempio la card della chat temporanea aprendo
+   * il suo pop up sopra il Centro eventi. Per un attimo il click si
+   * blocca.
+   */
+  const ignoraClickFinoA = useRef(0);
+
+  const bloccaClickDopoGesto = (evento) => {
+    if (Date.now() < ignoraClickFinoA.current) {
+      evento.preventDefault();
+      evento.stopPropagation();
+    }
+  };
+
   /* Il primo accesso (nickname e notifiche) viene prima di tutto. */
   const onboardingInCorso =
     Boolean(user) && (!savedNickname || passoNotifiche);
@@ -736,6 +751,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     if (Math.abs(dx) < 60 || dy > 90) return;
 
     if (Math.abs(dx) <= dy) return;
+
+    /* Uno swipe non e' un click: blocca quello che arriva subito dopo. */
+    ignoraClickFinoA.current = Date.now() + 600;
 
     /* Verso sinistra: dal feed si apre il Direct, solo con l'accesso. */
     if (dx < 0) {
@@ -890,6 +908,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     /* Solo dal contenuto: la testa e le schede admin restano fuori. */
     if (partenza.nelContenuto && dx < -80 && dy < 70) {
+      ignoraClickFinoA.current = Date.now() + 600;
       setAdminHubAperto(false);
     }
   };
@@ -6400,6 +6419,7 @@ return (
         ? " is-manutenzione-accesso"
         : ""
     }`}
+    onClickCapture={bloccaClickDopoGesto}
     onTouchStart={avviaSwipePagina}
     onTouchEnd={chiudiSwipePagina}
     onMouseDown={avviaSwipePagina}
