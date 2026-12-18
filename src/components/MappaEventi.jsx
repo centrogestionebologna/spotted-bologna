@@ -256,12 +256,23 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
       const linkMappe =
         "https://www.google.com/maps/search/?api=1&query=" +
         `${posizione.lat},${posizione.lon}`;
+      const categorieEvento =
+        Array.isArray(evento.categorie) &&
+        evento.categorie.length > 0
+          ? evento.categorie
+          : evento.categoria
+          ? [evento.categoria]
+          : [];
+      const categorieTesto = categorieEvento
+        .map((id) => nomeCategoria(id))
+        .filter(Boolean)
+        .join(", ");
 
       marcatore.bindPopup(
         '<div class="mappa-popup">' +
           `<strong>${escapeHtml(evento.titolo)}</strong>` +
           `<span class="mappa-popup-categoria">${escapeHtml(
-            nomeCategoria(evento.categoria)
+            categorieTesto
           )}</span>` +
           (evento.luogo
             ? `<p>📍 ${escapeHtml(evento.luogo)}</p>`

@@ -6,16 +6,7 @@ import {
   useState
 } from "react";
 
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  setDoc,
-  updateDoc
-} from "../datiSql";
-import { auth, db } from "../firebase";
+import { auth } from "../firebase";
 import MappaEventi from "./MappaEventi";
 import {
   CATEGORIE_PREDEFINITE,
@@ -80,9 +71,23 @@ const formattaControlloGmail = (iso) => {
   });
 };
 
+const categorieDiEvento = (evento) => {
+  const elenco = Array.isArray(evento?.categorie)
+    ? evento.categorie
+    : [evento?.categoria];
+
+  return [
+    ...new Set(
+      elenco
+        .map((valore) => String(valore || "").trim())
+        .filter(Boolean)
+    )
+  ].slice(0, 2);
+};
+
 const eventoVuoto = (categoria) => ({
   titolo: "",
-  categoria: categoria || "",
+  categorie: categoria ? [categoria] : [],
   data: oggiIso(),
   ora: "",
   oraFine: "",
@@ -378,7 +383,20 @@ function CampoIndirizzo({
   );
 }
 
-function CentroEventi() {
+function CentroEventi({ ruolo = "admin", utente = {} }) {
+  const isAdmin = ruolo === "admin";
+  const puoApprovare = isAdmin || ruolo === "moderatore";
+  const puoCollaborare = ruolo === "collaboratore";
+  const puoCreare = isAdmin || puoCollaborare;
+  const puoModificareEvento = (evento) =>
+    isAdmin ||
+    (puoCollaborare &&
+      Boolean(utente?.uid) &&
+      evento?.autoreId === utente.uid);
+  const puoEliminareEvento = (evento) =>
+    puoModificareEvento(evento) ||
+    (ruolo === "moderatore" && evento?.stato === "inAttesa");
+
   const [eventi, setEventi] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
@@ -389,6 +407,7 @@ function CentroEventi() {
   const [erroreImport, setErroreImport] = useState("");
 
   const [urlBrowser, setUrlBrowser] = useState("");
+  const [fraseBrowser, setFraseBrowser] = useState("");
   const [importandoBrowser, setImportandoBrowser] = useState(false);
   const [esitoBrowser, setEsitoBrowser] = useState("");
   const [erroreBrowser, setErroreBrowser] = useState("");
@@ -403,6 +422,11 @@ function CentroEventi() {
   const [ultimoEsitoGmail, setUltimoEsitoGmail] =
     useState("");
   const [gmailCollegato, setGmailCollegato] = useState(null);
+
+  const [frasiIa, setFrasiIa] = useState("");
+  const [salvandoFrasi, setSalvandoFrasi] = useState(false);
+  const [esitoFrasi, setEsitoFrasi] = useState("");
+  const [erroreFrasi, setErroreFrasi] = useState("");
 
   const [cartellaDrive, setCartellaDrive] = useState("");
   const [salvandoCartella, setSalvandoCartella] =
@@ -431,29 +455,24 @@ function CentroEventi() {
   const [form, setForm] = useState(eventoVuoto(""));
   const [erroreForm, setErroreForm] = useState("");
   const [salvataggio, setSalvataggio] = useState(false);
+  const [azioneMassiva, setAzioneMassiva] = useState("");
 
   const caricaDati = useCallback(async () => {
     setCaricamento(true);
 
     try {
-      const [categorieSnap, eventiSnap] = await Promise.all([
-        getDocs(collection(db, "eventiCategorie")),
-        getDocs(collection(db, "eventi"))
-      ]);
-
-      const listaCategorie = [];
-
-      categorieSnap.forEach((documento) => {
-        const dati = documento.data() || {};
-
-        if (dati.nome) {
-          listaCategorie.push({
-            id: documento.id,
-            nome: String(dati.nome),
-            createdAt: dati.createdAt || ""
-          });
-        }
-      });
+      const dati = await chiamaWorkerEventi(
+        "/eventi/dati"
+      );
+      const listaCategorie = (
+        Array.isArray(dati.categorie) ? dati.categorie : []
+      )
+        .filter((categoria) => categoria.nome)
+        .map((categoria) => ({
+          id: categoria.id,
+          nome: String(categoria.nome),
+          createdAt: categoria.createdAt || ""
+        }));
 
       listaCategorie.sort(
         (a, b) =>
@@ -462,14 +481,9 @@ function CentroEventi() {
           ) || a.nome.localeCompare(b.nome, "it")
       );
 
-      const listaEventi = [];
-
-      eventiSnap.forEach((documento) => {
-        listaEventi.push({
-          id: documento.id,
-          ...(documento.data() || {})
-        });
-      });
+      const listaEventi = (
+        Array.isArray(dati.eventi) ? dati.eventi : []
+      ).map((evento) => ({ ...evento }));
 
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
@@ -507,6 +521,7 @@ function CentroEventi() {
           ? dati.gmailCollegato
           : null
       );
+      setFrasiIa(dati.istruzioni || "");
       setCartellaDrive(dati.cartellaDrive || "");
       setUltimoControlloDrive(
         dati.ultimoControlloDrive || ""
@@ -521,8 +536,8 @@ function CentroEventi() {
   }, []);
 
   useEffect(() => {
-    caricaConfigGmail();
-  }, [caricaConfigGmail]);
+    if (isAdmin) caricaConfigGmail();
+  }, [caricaConfigGmail, isAdmin]);
 
   const categorie = useMemo(() => {
     const elenco = CATEGORIE_PREDEFINITE.map((categoria) => ({
@@ -558,8 +573,9 @@ function CentroEventi() {
     const conteggi = new Map();
 
     eventi.forEach((evento) => {
-      const chiave = evento.categoria || "";
-      conteggi.set(chiave, (conteggi.get(chiave) || 0) + 1);
+      categorieDiEvento(evento).forEach((chiave) => {
+        conteggi.set(chiave, (conteggi.get(chiave) || 0) + 1);
+      });
     });
 
     return conteggi;
@@ -572,7 +588,7 @@ function CentroEventi() {
       .filter(
         (evento) =>
           categoriaAttiva === "tutte" ||
-          evento.categoria === categoriaAttiva
+          categorieDiEvento(evento).includes(categoriaAttiva)
       )
       .map((evento) => ({
         ...evento,
@@ -595,6 +611,11 @@ function CentroEventi() {
         );
       });
   }, [eventi, categoriaAttiva]);
+
+  const eventiInAttesa = useMemo(
+    () => eventi.filter((evento) => evento.stato === "inAttesa"),
+    [eventi]
+  );
 
   const anteprimaDate = useMemo(() => {
     if (!eventoInModifica || !dataDaIso(form.data)) return [];
@@ -621,9 +642,16 @@ function CentroEventi() {
     const luogoLat = numeroCoordinate(evento.luogoLat);
     const luogoLon = numeroCoordinate(evento.luogoLon);
 
+    const categorieEvento = categorieDiEvento(evento);
+
     setForm({
       titolo: evento.titolo || "",
-      categoria: evento.categoria || categorie[0]?.id || "",
+      categorie:
+        categorieEvento.length > 0
+          ? categorieEvento
+          : categorie[0]?.id
+          ? [categorie[0].id]
+          : [],
       data: evento.data || oggiIso(),
       ora: evento.ora || "",
       oraFine: evento.oraFine || "",
@@ -745,7 +773,15 @@ function CentroEventi() {
       return;
     }
 
-    if (!form.categoria) {
+    const categorieScelte = [
+      ...new Set(
+        (form.categorie || [])
+          .map((valore) => String(valore || "").trim())
+          .filter(Boolean)
+      )
+    ].slice(0, 2);
+
+    if (categorieScelte.length === 0) {
       setErroreForm("Scegli una categoria.");
       return;
     }
@@ -802,7 +838,8 @@ function CentroEventi() {
 
     const dati = {
       titolo,
-      categoria: form.categoria,
+      categoria: categorieScelte[0],
+      categorie: categorieScelte,
       data: form.data,
       ora: form.ora || "",
       oraFine: form.oraFine || "",
@@ -833,17 +870,16 @@ function CentroEventi() {
     setSalvataggio(true);
 
     try {
-      if (eventoInModifica === "nuovo") {
-        await addDoc(collection(db, "eventi"), {
-          ...dati,
-          createdAt: new Date().toISOString()
-        });
-      } else {
-        await updateDoc(doc(db, "eventi", eventoInModifica), {
-          ...dati,
-          updatedAt: new Date().toISOString()
-        });
-      }
+      await chiamaWorkerEventi("/eventi/salva", {
+        method: "POST",
+        body: JSON.stringify({
+          id:
+            eventoInModifica === "nuovo"
+              ? ""
+              : eventoInModifica,
+          evento: dati
+        })
+      });
 
       setEventoInModifica(null);
       await caricaDati();
@@ -862,9 +898,9 @@ function CentroEventi() {
 
   const approvaEvento = async (evento) => {
     try {
-      await updateDoc(doc(db, "eventi", evento.id), {
-        stato: "approvato",
-        updatedAt: new Date().toISOString()
+      await chiamaWorkerEventi("/eventi/approva", {
+        method: "POST",
+        body: JSON.stringify({ id: evento.id })
       });
       await caricaDati();
     } catch (erroreApprovazione) {
@@ -944,6 +980,43 @@ function CentroEventi() {
     await salvaMittenti(
       mittenti.filter((voce) => voce !== indirizzo)
     );
+  };
+
+  const salvaFrasiIa = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    setEsitoFrasi("");
+    setErroreFrasi("");
+    setSalvandoFrasi(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail/config",
+        {
+          method: "POST",
+          body: JSON.stringify({ istruzioni: frasiIa })
+        }
+      );
+
+      setFrasiIa(
+        typeof dati?.istruzioni === "string"
+          ? dati.istruzioni
+          : frasiIa
+      );
+      setEsitoFrasi(
+        "Frasi salvate. L'IA le usa nei prossimi controlli."
+      );
+    } catch (erroreSalvataggioFrasi) {
+      console.error(
+        "Errore nel salvataggio delle frasi per l'IA:",
+        erroreSalvataggioFrasi
+      );
+      setErroreFrasi(
+        erroreSalvataggioFrasi.message ||
+          "Non è stato possibile salvare le frasi."
+      );
+    } finally {
+      setSalvandoFrasi(false);
+    }
   };
 
   const importaGmail = async () => {
@@ -1106,7 +1179,10 @@ function CentroEventi() {
         "/eventi/browser",
         {
           method: "POST",
-          body: JSON.stringify({ url: link })
+          body: JSON.stringify({
+            url: link,
+            frase: fraseBrowser
+          })
         }
       );
 
@@ -1114,6 +1190,7 @@ function CentroEventi() {
         dati?.messaggio || "Controllo completato."
       );
       setUrlBrowser("");
+      setFraseBrowser("");
       await caricaDati();
     } catch (erroreImportBrowser) {
       console.error(
@@ -1139,7 +1216,10 @@ function CentroEventi() {
     }
 
     try {
-      await deleteDoc(doc(db, "eventi", evento.id));
+      await chiamaWorkerEventi("/eventi/elimina", {
+        method: "POST",
+        body: JSON.stringify({ id: evento.id })
+      });
 
       if (eventoInModifica === evento.id) {
         setEventoInModifica(null);
@@ -1153,6 +1233,86 @@ function CentroEventi() {
       );
       setErrore(
         "Non è stato possibile eliminare l'evento."
+      );
+    }
+  };
+
+  const approvaTuttiEventi = async () => {
+    if (eventiInAttesa.length === 0) return;
+
+    setErrore("");
+    setAzioneMassiva("approva");
+
+    let falliti = 0;
+
+    for (const evento of eventiInAttesa) {
+      try {
+        await chiamaWorkerEventi("/eventi/approva", {
+          method: "POST",
+          body: JSON.stringify({ id: evento.id })
+        });
+      } catch (erroreApprovazione) {
+        console.error(
+          "Errore nell'approvazione dell'evento:",
+          evento.id,
+          erroreApprovazione
+        );
+        falliti += 1;
+      }
+    }
+
+    await caricaDati();
+    setAzioneMassiva("");
+
+    if (falliti > 0) {
+      setErrore(
+        `Non è stato possibile approvare ${falliti} eventi su ${eventiInAttesa.length}.`
+      );
+    }
+  };
+
+  const eliminaTuttiEventi = async () => {
+    if (eventiInAttesa.length === 0) return;
+
+    if (
+      !window.confirm(
+        `Eliminare tutte le ${eventiInAttesa.length} proposte di eventi?`
+      )
+    ) {
+      return;
+    }
+
+    setErrore("");
+    setAzioneMassiva("elimina");
+
+    let falliti = 0;
+
+    for (const evento of eventiInAttesa) {
+      try {
+        await chiamaWorkerEventi("/eventi/elimina", {
+          method: "POST",
+          body: JSON.stringify({ id: evento.id })
+        });
+
+        if (eventoInModifica === evento.id) {
+          setEventoInModifica(null);
+        }
+      } catch (erroreEliminazione) {
+        console.error(
+          "Errore nell'eliminazione dell'evento:",
+          evento.id,
+          erroreEliminazione
+        );
+        falliti += 1;
+      }
+    }
+
+    await caricaDati();
+    setAzioneMassiva("");
+
+    if (falliti > 0) {
+      setErrore(
+        `Non è stato possibile eliminare ${falliti} proposte su ${eventiInAttesa.length}.`
       );
     }
   };
@@ -1184,10 +1344,13 @@ function CentroEventi() {
     }
 
     try {
-      await setDoc(doc(db, "eventiCategorie", id), {
-        nome,
-        createdAt: new Date().toISOString()
-      });
+      await chiamaWorkerEventi(
+        "/eventi/categorie/salva",
+        {
+          method: "POST",
+          body: JSON.stringify({ id, nome })
+        }
+      );
       setNuovaCategoria("");
       setMostraNuovaCategoria(false);
       await caricaDati();
@@ -1214,8 +1377,12 @@ function CentroEventi() {
     }
 
     try {
-      await deleteDoc(
-        doc(db, "eventiCategorie", categoria.id)
+      await chiamaWorkerEventi(
+        "/eventi/categorie/elimina",
+        {
+          method: "POST",
+          body: JSON.stringify({ id: categoria.id })
+        }
       );
 
       if (categoriaAttiva === categoria.id) {
@@ -1252,7 +1419,13 @@ function CentroEventi() {
     >
       <div className="eventi-testa">
         <div className="eventi-testa-testi">
-          <span className="eventi-eyebrow">Solo admin</span>
+          <span className="eventi-eyebrow">
+            {isAdmin
+              ? "Solo admin"
+              : ruolo === "moderatore"
+              ? "Moderatore"
+              : "Collaboratore"}
+          </span>
           <h1>Centro eventi</h1>
           <p>Swipe a destra per tornare alle chat</p>
         </div>
@@ -1264,6 +1437,7 @@ function CentroEventi() {
         </p>
       )}
 
+      {isAdmin && (
       <section className="eventi-sezione eventi-auto">
         <div className="eventi-sezione-testa">
           <h2>CONTROLLI AUTOMATICI</h2>
@@ -1393,23 +1567,84 @@ function CentroEventi() {
           </p>
         )}
       </section>
+      )}
+
+      {isAdmin && (
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>Frasi per l'IA</h2>
+        </div>
+
+        <p className="eventi-aiuto">
+          Scrivi una frase per riga. L'IA le segue quando crea gli
+          eventi da Gmail, Google Drive e dai link, per esempio per
+          scegliere la categoria o correggere il titolo. Esempio:
+          «Tutti gli eventi che vengono da example.com sono
+          discoteca».
+        </p>
+
+        <form
+          className="eventi-frasi-form"
+          onSubmit={salvaFrasiIa}
+        >
+          <textarea
+            value={frasiIa}
+            onChange={(evento) =>
+              setFrasiIa(evento.target.value)
+            }
+            placeholder={
+              "Tutti gli eventi che vengono da example.com sono discoteca\nMetti la categoria Aperitivo per gli eventi del giovedì"
+            }
+            aria-label="Frasi per l'IA che generano gli eventi"
+            rows={4}
+            maxLength={3000}
+            disabled={salvandoFrasi}
+          />
+          <button
+            type="submit"
+            className="eventi-btn eventi-btn-principale"
+            disabled={salvandoFrasi}
+          >
+            {salvandoFrasi
+              ? "Salvataggio..."
+              : "Salva frasi"}
+          </button>
+        </form>
+
+        {esitoFrasi && (
+          <p className="eventi-import-esito" role="status">
+            {esitoFrasi}
+          </p>
+        )}
+
+        {erroreFrasi && (
+          <p className="eventi-errore" role="alert">
+            {erroreFrasi}
+          </p>
+        )}
+      </section>
+      )}
 
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Categorie</h2>
 
-          <button
-            type="button"
-            className="eventi-btn"
-            onClick={() => {
-              setMostraNuovaCategoria((valore) => !valore);
-              setErroreCategoria("");
-            }}
-          >
-            {mostraNuovaCategoria
-              ? "Annulla"
-              : "+ Nuova categoria"}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className="eventi-btn"
+              onClick={() => {
+                setMostraNuovaCategoria(
+                  (valore) => !valore
+                );
+                setErroreCategoria("");
+              }}
+            >
+              {mostraNuovaCategoria
+                ? "Annulla"
+                : "+ Nuova categoria"}
+            </button>
+          )}
         </div>
 
         <div className="eventi-categorie">
@@ -1449,7 +1684,7 @@ function CentroEventi() {
                 </span>
               </button>
 
-              {!categoria.predefinita && (
+              {isAdmin && !categoria.predefinita && (
                 <button
                   type="button"
                   className="eventi-categoria-rimuovi"
@@ -1465,7 +1700,7 @@ function CentroEventi() {
           ))}
         </div>
 
-        {mostraNuovaCategoria && (
+        {isAdmin && mostraNuovaCategoria && (
           <form
             className="eventi-nuova-categoria"
             onSubmit={aggiungiCategoria}
@@ -1496,6 +1731,7 @@ function CentroEventi() {
         )}
       </section>
 
+      {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Mittenti Gmail</h2>
@@ -1573,7 +1809,9 @@ function CentroEventi() {
         </div>
 
       </section>
+      )}
 
+      {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Importa dal browser o da Google Drive</h2>
@@ -1584,8 +1822,8 @@ function CentroEventi() {
           pubblico (o reel) oppure di un file o una cartella Google
           Drive condivisi con «Chiunque abbia il link». Leggo il testo
           di documenti, fogli, presentazioni, file di testo, Word
-          (.docx) e PDF e creo gli eventi da controllare, come per le
-          newsletter.
+          (.docx), Excel (.xlsx) e PDF e creo gli eventi da
+          controllare, come per le newsletter.
         </p>
 
         <form
@@ -1604,6 +1842,18 @@ function CentroEventi() {
             maxLength={500}
             disabled={importandoBrowser}
           />
+          <input
+            type="text"
+            className="eventi-frase-link"
+            value={fraseBrowser}
+            onChange={(evento) =>
+              setFraseBrowser(evento.target.value)
+            }
+            placeholder="Frase per questo link (es. tutti gli eventi sono discoteca)"
+            aria-label="Frase per l'IA valida solo per questo link"
+            maxLength={500}
+            disabled={importandoBrowser}
+          />
           <button
             type="submit"
             className="eventi-btn eventi-btn-principale"
@@ -1614,6 +1864,12 @@ function CentroEventi() {
               : "🌐 Importa dal link"}
           </button>
         </form>
+
+        <p className="eventi-aiuto">
+          La frase accanto al link vale solo per questa importazione
+          e ha la precedenza sulle frasi generali. Esempio: «Tutti
+          gli eventi sono discoteca».
+        </p>
 
         {esitoBrowser && (
           <p className="eventi-import-esito" role="status">
@@ -1627,26 +1883,29 @@ function CentroEventi() {
           </p>
         )}
       </section>
+      )}
 
-      <section className="eventi-sezione eventi-mappa-sezione">
-        <div className="eventi-sezione-testa">
-          <h2>🗺️ Mappa eventi</h2>
-          <span className="eventi-mappa-solo-admin">
-            Solo admin
-          </span>
-        </div>
+      {isAdmin && (
+        <section className="eventi-sezione eventi-mappa-sezione">
+          <div className="eventi-sezione-testa">
+            <h2>🗺️ Mappa eventi</h2>
+            <span className="eventi-mappa-solo-admin">
+              Solo admin
+            </span>
+          </div>
 
-        <p className="eventi-aiuto">
-          Vedi sulla mappa gli eventi in programma per la
-          categoria scelta. Gli indirizzi già verificati sono
-          esatti; gli altri vengono cercati dal testo del luogo.
-        </p>
+          <p className="eventi-aiuto">
+            Vedi sulla mappa gli eventi in programma per la
+            categoria scelta. Gli indirizzi già verificati sono
+            esatti; gli altri vengono cercati dal testo del luogo.
+          </p>
 
-        <MappaEventi
-          eventi={eventiFiltrati}
-          nomeCategoria={nomeCategoria}
-        />
-      </section>
+          <MappaEventi
+            eventi={eventiFiltrati}
+            nomeCategoria={nomeCategoria}
+          />
+        </section>
+      )}
 
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
@@ -1656,19 +1915,47 @@ function CentroEventi() {
               ` · ${nomeCategoria(categoriaAttiva)}`}
           </h2>
 
-          <button
-            type="button"
-            className="eventi-btn eventi-btn-principale"
-            onClick={apriNuovoEvento}
-          >
-            + Nuovo evento
-          </button>
+          {puoCreare && (
+            <button
+              type="button"
+              className="eventi-btn eventi-btn-principale"
+              onClick={apriNuovoEvento}
+            >
+              + Nuovo evento
+            </button>
+          )}
         </div>
 
         <p className="eventi-aiuto">
           Gli eventi passati senza ripetizioni vengono eliminati
           automaticamente. Gli eventi con ripetizioni restano.
         </p>
+
+        {puoApprovare && eventiInAttesa.length > 0 && (
+          <div className="eventi-azioni-massa">
+            <button
+              type="button"
+              className="eventi-btn eventi-btn-principale"
+              onClick={approvaTuttiEventi}
+              disabled={Boolean(azioneMassiva)}
+            >
+              {azioneMassiva === "approva"
+                ? "Approvazione..."
+                : `✓ Approva tutti (${eventiInAttesa.length})`}
+            </button>
+
+            <button
+              type="button"
+              className="eventi-btn eventi-btn-principale"
+              onClick={eliminaTuttiEventi}
+              disabled={Boolean(azioneMassiva)}
+            >
+              {azioneMassiva === "elimina"
+                ? "Eliminazione..."
+                : `🗑 Elimina tutti (${eventiInAttesa.length})`}
+            </button>
+          </div>
+        )}
 
         {eventoInModifica && (
           <form
@@ -1680,6 +1967,14 @@ function CentroEventi() {
                 ? "Nuovo evento"
                 : "Modifica evento"}
             </h3>
+
+            {!isAdmin && (
+              <p className="eventi-aiuto">
+                Il nuovo evento va in «Da controllare» finché
+                un admin o un moderatore non lo approva. Puoi
+                modificare ed eliminare solo i tuoi eventi.
+              </p>
+            )}
 
             <div className="eventi-campi">
               <label className="eventi-campo is-largo">
@@ -1701,13 +1996,25 @@ function CentroEventi() {
               <label className="eventi-campo">
                 Categoria
                 <select
-                  value={form.categoria}
-                  onChange={(evento) =>
-                    cambiaCampo(
-                      "categoria",
-                      evento.target.value
-                    )
-                  }
+                  value={form.categorie[0] || ""}
+                  onChange={(evento) => {
+                    const prima = evento.target.value;
+
+                    setForm((precedente) => {
+                      const seconda =
+                        precedente.categorie[1] || "";
+
+                      return {
+                        ...precedente,
+                        categorie: [
+                          prima,
+                          seconda && seconda !== prima
+                            ? seconda
+                            : ""
+                        ]
+                      };
+                    });
+                  }}
                 >
                   {categorie.map((categoria) => (
                     <option
@@ -1717,6 +2024,39 @@ function CentroEventi() {
                       {categoria.nome}
                     </option>
                   ))}
+                </select>
+              </label>
+
+              <label className="eventi-campo">
+                Seconda categoria (facoltativa)
+                <select
+                  value={form.categorie[1] || ""}
+                  onChange={(evento) => {
+                    const seconda = evento.target.value;
+
+                    setForm((precedente) => ({
+                      ...precedente,
+                      categorie: [
+                        precedente.categorie[0] || "",
+                        seconda
+                      ]
+                    }));
+                  }}
+                >
+                  <option value="">Nessuna</option>
+                  {categorie
+                    .filter(
+                      (categoria) =>
+                        categoria.id !== form.categorie[0]
+                    )
+                    .map((categoria) => (
+                      <option
+                        key={categoria.id}
+                        value={categoria.id}
+                      >
+                        {categoria.nome}
+                      </option>
+                    ))}
                 </select>
               </label>
 
@@ -2003,10 +2343,18 @@ function CentroEventi() {
           </p>
         )}
 
+        {ruolo === "moderatore" && (
+          <p className="eventi-aiuto">
+            Puoi approvare o eliminare le proposte in attesa.
+          </p>
+        )}
+
         {!caricamento && eventiFiltrati.length === 0 && (
           <p className="eventi-vuoto">
-            Nessun evento in questa categoria. Tocca «+ Nuovo
-            evento» per aggiungerne uno.
+            Nessun evento in questa categoria.
+            {puoCreare
+              ? " Tocca «+ Nuovo evento» per aggiungerne uno."
+              : ""}
           </p>
         )}
 
@@ -2026,9 +2374,17 @@ function CentroEventi() {
             >
               <div className="evento-card-testa">
                 <div className="evento-card-etichette">
-                  <span className="evento-card-categoria">
-                    {nomeCategoria(evento.categoria)}
-                  </span>
+                  {(categorieDiEvento(evento).length > 0
+                    ? categorieDiEvento(evento)
+                    : [""]
+                  ).map((id) => (
+                    <span
+                      key={id || "nessuna"}
+                      className="evento-card-categoria"
+                    >
+                      {nomeCategoria(id)}
+                    </span>
+                  ))}
 
                   {evento.stato === "inAttesa" && (
                     <span className="evento-card-attesa">
@@ -2038,7 +2394,8 @@ function CentroEventi() {
                 </div>
 
                 <div className="evento-card-azioni">
-                  {evento.stato === "inAttesa" && (
+                  {evento.stato === "inAttesa" &&
+                    puoApprovare && (
                     <button
                       type="button"
                       onClick={() => approvaEvento(evento)}
@@ -2046,18 +2403,24 @@ function CentroEventi() {
                       ✓ Approva
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => apriModifica(evento)}
-                  >
-                    ✏️ Modifica
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => eliminaEvento(evento)}
-                  >
-                    🗑 Elimina
-                  </button>
+
+                  {puoModificareEvento(evento) && (
+                    <button
+                      type="button"
+                      onClick={() => apriModifica(evento)}
+                    >
+                      ✏️ Modifica
+                    </button>
+                  )}
+
+                  {puoEliminareEvento(evento) && (
+                    <button
+                      type="button"
+                      onClick={() => eliminaEvento(evento)}
+                    >
+                      🗑 Elimina
+                    </button>
+                  )}
                 </div>
               </div>
 

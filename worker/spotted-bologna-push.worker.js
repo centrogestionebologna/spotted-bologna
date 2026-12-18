@@ -446,9 +446,17 @@ async function recuperaUtenteFirestore(
     uid,
     role: ruolo,
     isAdmin: ruolo === "admin",
-    admin: ruolo === "admin"
+    admin: ruolo === "admin",
+    nickname: String(riga.data.nickname || "")
   };
 }
+
+const RUOLI_UTENTE = new Set([
+  "user",
+  "collaboratore",
+  "moderatore",
+  "admin"
+]);
 
 /*
  * Controlla se il profilo appartiene a un amministratore.
@@ -457,7 +465,24 @@ function utenteAmministratore(profilo) {
   // Solo role === "admin", coerente con isAdmin() delle regole Firestore.
   // I campi isAdmin/admin NON vanno considerati: un utente potrebbe
   // scriverli sul proprio profilo.
-  return profilo.role === "admin";
+  return profilo?.role === "admin";
+}
+
+/* Admin e moderatori: gestiscono pending, richieste e approvazioni. */
+function utenteModeratore(profilo) {
+  return (
+    profilo?.role === "admin" ||
+    profilo?.role === "moderatore"
+  );
+}
+
+/* Admin, moderatori e collaboratori: possono usare il Centro eventi. */
+function utenteEventi(profilo) {
+  return (
+    profilo?.role === "admin" ||
+    profilo?.role === "moderatore" ||
+    profilo?.role === "collaboratore"
+  );
 }
 
 /*
@@ -7735,6 +7760,49 @@ async function verificaAdminRichiesta(
   return { uid: identita.uid };
 }
 
+/*
+ * Verifica che chi chiama abbia uno dei ruoli indicati.
+ * Restituisce uid, profilo e idToken, oppure un errore pronto.
+ */
+async function verificaRuoloRichiesta(
+  request,
+  env,
+  ruoli,
+  messaggio = "Non hai i permessi per questa operazione."
+) {
+  const idToken = leggiBearerToken(request);
+
+  if (!idToken) {
+    return {
+      errore: {
+        messaggio: "Token Firebase Authentication mancante.",
+        stato: 401
+      }
+    };
+  }
+
+  const identita = await verificaFirebaseIdToken(
+    idToken,
+    env
+  );
+  const profilo = await recuperaUtenteFirestore(
+    identita.uid,
+    idToken,
+    env
+  );
+
+  if (!ruoli.includes(profilo?.role)) {
+    return {
+      errore: {
+        messaggio,
+        stato: 403
+      }
+    };
+  }
+
+  return { uid: identita.uid, profilo, idToken };
+}
+
 /* ------------------------------------------------------------------ *
  * Recupero delle notifiche non partite
  * ------------------------------------------------------------------ */
@@ -7846,6 +7914,32 @@ async function leggiDopoData({
     }));
 }
 
+/*
+ * Descrizione leggibile di un nuovo iscritto per gli admin:
+ * nickname, nome ed email, quando ci sono.
+ */
+function descrizioneNuovoIscritto(fields) {
+  const nickname = String(
+    valoreFirestore(fields?.nickname) || ""
+  ).trim();
+  const nome = String(
+    valoreFirestore(fields?.name) || ""
+  ).trim();
+  const email = String(
+    valoreFirestore(fields?.email) || ""
+  ).trim();
+  const parti = [];
+
+  if (nickname) parti.push(nickname);
+  if (nome && nome !== nickname) parti.push(nome);
+  if (email) parti.push(email);
+
+  return (parti.join(" · ") || "Un nuovo utente").slice(
+    0,
+    140
+  );
+}
+
 async function recuperaNotificheMancanti(env) {
   const serviceAccount = JSON.parse(
     env.FIREBASE_SERVICE_ACCOUNT
@@ -7910,10 +8004,8 @@ async function recuperaNotificheMancanti(env) {
 
     if (banned) continue;
 
-    const nome =
-      valoreFirestore(utente.fields.nickname) ||
-      valoreFirestore(utente.fields.name) ||
-      "Un nuovo utente";
+    const descrizione =
+      descrizioneNuovoIscritto(utente.fields);
 
     try {
       await notificaAmministratoriServer({
@@ -7922,7 +8014,7 @@ async function recuperaNotificheMancanti(env) {
         attore: { uid: utente.id },
         type: "new-user",
         title: "👤 Nuovo iscritto",
-        testo: `${String(nome).slice(0, 60)} si è registrato.`,
+        testo: `${descrizione} si è registrato.`,
         inviaPush: true
       });
     } catch (errore) {
@@ -8746,14 +8838,35 @@ async function gestisciLetturaDati(request, env, urlRichiesta) {
       identita.uid
     );
     const amministratore = profilo?.role === "admin";
+    const puoLeggereTutti =
+      amministratore || profilo?.role === "moderatore";
     const righe = await supabaseLeggiRighe(
       env,
       "users",
       "select=id,data"
     );
-    let consentite = amministratore
+    let consentite = puoLeggereTutti
       ? righe
       : righe.filter((riga) => riga.id === identita.uid);
+
+    /*
+     * I ruoli li vede solo l'admin. Agli altri togliamo il campo
+     * role dalle righe lette (tranne la propria scheda, che serve
+     * all'app per i permessi).
+     */
+    if (!amministratore) {
+      consentite = consentite.map((riga) => {
+        if (idRichiesto && riga.id === identita.uid) {
+          return riga;
+        }
+
+        const dati = { ...(riga.data || {}) };
+        delete dati.role;
+
+        return { ...riga, data: dati };
+      });
+    }
+
     if (idRichiesto) {
       const riga = consentite.find(
         (voce) => voce.id === idRichiesto
@@ -8917,8 +9030,29 @@ function erroreConflittoIndice(errore) {
 }
 
 function autorizzaScrittura(tabella, operazione, contesto) {
-  const { uid, amministratore, esistente, dati, id } = contesto;
+  const {
+    uid,
+    amministratore,
+    moderatore,
+    esistente,
+    dati,
+    id
+  } = contesto;
   if (amministratore) return true;
+
+  /*
+   * Il moderatore approva gli spotted in pending (li pubblica in posts)
+   * e, rifiutandoli, ripulisce commenti e like collegati.
+   */
+  if (moderatore) {
+    if (tabella === "posts") {
+      return operazione === "add" || operazione === "set";
+    }
+    if (tabella === "comments" || tabella === "likes") {
+      return operazione === "delete";
+    }
+  }
+
   const chiavi = Object.keys(dati || {});
   if (tabella === "posts") {
     if (operazione === "add") {
@@ -9066,6 +9200,8 @@ async function gestisciScritturaDati(request, env) {
     identita.uid
   );
   const amministratore = profilo?.role === "admin";
+  const moderatore =
+    amministratore || profilo?.role === "moderatore";
   let esistente = null;
   if (operazione !== "add") {
     esistente = await supabaseLeggiPerId(env, tabella, id);
@@ -9080,6 +9216,7 @@ async function gestisciScritturaDati(request, env) {
       {
         uid: identita.uid,
         amministratore,
+        moderatore,
         esistente: null,
         dati: datiRicevuti,
         id
@@ -9100,6 +9237,12 @@ async function gestisciScritturaDati(request, env) {
     }
     if (tabella === "users") {
       normalizzaDatiUtente(dati);
+      if (dati.role !== undefined && !RUOLI_UTENTE.has(dati.role)) {
+        return rispostaDati(
+          { ok: false, error: "Ruolo non valido." },
+          400
+        );
+      }
       const conflitto = await trovaConflittiUtente(env, {
         id,
         email: dati.email,
@@ -9123,7 +9266,7 @@ async function gestisciScritturaDati(request, env) {
       }
       throw errore;
     }
-    await segnaModifica(env, tabella, amministratore);
+    await segnaModifica(env, tabella, moderatore);
     return rispostaDati({ ok: true, id });
   }
 
@@ -9134,6 +9277,7 @@ async function gestisciScritturaDati(request, env) {
       {
         uid: identita.uid,
         amministratore,
+        moderatore,
         esistente: datiEsistenti,
         dati: {},
         id
@@ -9146,7 +9290,7 @@ async function gestisciScritturaDati(request, env) {
       );
     }
     await supabaseElimina(env, tabella, id);
-    await segnaModifica(env, tabella, amministratore);
+    await segnaModifica(env, tabella, moderatore);
     return rispostaDati({ ok: true, id });
   }
 
@@ -9161,6 +9305,7 @@ async function gestisciScritturaDati(request, env) {
       {
         uid: identita.uid,
         amministratore,
+        moderatore,
         esistente: datiEsistenti,
         dati: unisci ? datiRicevuti : datiNuovi,
         id
@@ -9194,6 +9339,15 @@ async function gestisciScritturaDati(request, env) {
     }
     if (tabella === "users") {
       normalizzaDatiUtente(datiNuovi);
+      if (
+        datiNuovi.role !== undefined &&
+        !RUOLI_UTENTE.has(datiNuovi.role)
+      ) {
+        return rispostaDati(
+          { ok: false, error: "Ruolo non valido." },
+          400
+        );
+      }
       const conflitto = await trovaConflittiUtente(env, {
         id,
         email: datiNuovi.email,
@@ -9217,7 +9371,7 @@ async function gestisciScritturaDati(request, env) {
       }
       throw errore;
     }
-    await segnaModifica(env, tabella, amministratore);
+    await segnaModifica(env, tabella, moderatore);
     return rispostaDati({ ok: true, id });
   }
 
@@ -9234,6 +9388,7 @@ async function gestisciScritturaDati(request, env) {
     {
       uid: identita.uid,
       amministratore,
+      moderatore,
       esistente: datiEsistenti,
       dati: datiRicevuti,
       id
@@ -9251,6 +9406,15 @@ async function gestisciScritturaDati(request, env) {
   );
   if (tabella === "users") {
     normalizzaDatiUtente(datiAggiornati);
+    if (
+      datiRicevuti.role !== undefined &&
+      !RUOLI_UTENTE.has(datiRicevuti.role)
+    ) {
+      return rispostaDati(
+        { ok: false, error: "Ruolo non valido." },
+        400
+      );
+    }
     const conflitto = await trovaConflittiUtente(env, {
       id,
       email: datiAggiornati.email,
@@ -9274,7 +9438,7 @@ async function gestisciScritturaDati(request, env) {
     }
     throw errore;
   }
-  await segnaModifica(env, tabella, amministratore);
+  await segnaModifica(env, tabella, moderatore);
   return rispostaDati({ ok: true, id });
 }
 
@@ -9522,6 +9686,27 @@ function ripulisciMittenti(valore) {
   return elencoMittenti(valore).join(",");
 }
 
+/*
+ * Frasi libere scritte dall'admin nel Centro eventi: una per riga,
+ * vengono date all'IA che genera gli eventi. Limite: 40 righe,
+ * 3000 caratteri.
+ */
+const ISTRUZIONI_EVENTI_CARATTERI_MASSIMI = 3000;
+
+function pulisciIstruzioniEventi(valore) {
+  return String(
+    valore === undefined || valore === null ? "" : valore
+  )
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((riga) => riga.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 40)
+    .join("\n")
+    .slice(0, ISTRUZIONI_EVENTI_CARATTERI_MASSIMI)
+    .trim();
+}
+
 async function leggiConfigGmailEventi({
   env,
   accessToken
@@ -9603,6 +9788,9 @@ async function leggiConfigGmailEventi({
     ),
     ultimoEsitoDrive: String(
       valoreFirestore(campi.ultimoEsitoDrive) || ""
+    ),
+    istruzioni: pulisciIstruzioniEventi(
+      valoreFirestore(campi.istruzioni) || ""
     )
   };
 }
@@ -9613,6 +9801,11 @@ async function salvaConfigGmailEventi({
   configurazione
 }) {
   const campi = {
+    istruzioni: {
+      stringValue: pulisciIstruzioniEventi(
+        configurazione.istruzioni || ""
+      )
+    },
     mittenti: {
       stringValue: configurazione.mittenti || ""
     },
@@ -9666,28 +9859,58 @@ async function salvaConfigGmailEventi({
 function promptEventiGmail({
   categorie,
   oggi,
-  massimoEventi = 10
+  massimoEventi = 10,
+  istruzioni = "",
+  istruzioniLink = ""
 }) {
   const elenco = categorie
     .map((categoria) => categoria.nome)
     .join(", ");
-
-  return [
+  const righe = [
     "Sei l'assistente che trova eventi nelle newsletter ricevute dalla casella di Spotted Bologna (Bologna e provincia).",
     `Oggi è il ${oggi}.`,
     "Leggi il testo dell'email e rispondi solo con un oggetto JSON valido, senza altro testo:",
-    '{"eventi":[{"titolo":"...","categoria":"...","data":"AAAA-MM-GG","ora":"HH:MM","oraFine":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
+    '{"eventi":[{"titolo":"...","categorie":["..."],"data":"AAAA-MM-GG","ora":"HH:MM","oraFine":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
     "Regole:",
     "- Metti un evento solo se l'email annuncia un evento reale con una data o una cadenza chiara (es. ogni giovedì).",
     "- data: formato AAAA-MM-GG. Se manca l'anno, usa l'anno di oggi oppure il prossimo se la data è già passata.",
     "- ora: formato HH:MM se indicata, altrimenti stringa vuota.",
     "- oraFine: formato HH:MM solo se l'email indica l'orario di fine, altrimenti stringa vuota.",
-    `- categoria: scegli tra queste: ${elenco}. Se nessuna va bene, scrivi un nome breve in italiano.`,
+    `- categorie: elenco di 1 o 2 categorie scelte tra queste: ${elenco}. Metti due categorie solo se l'evento rientra davvero in entrambe (es. cena + discoteca, concerto + discoteca). Se nessuna va bene, scrivi un nome breve in italiano.`,
     "- descrizione: massimo due frasi. luogo: più preciso possibile, con via e numero civico se ci sono.",
     '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
     "- Ignora pubblicità, offerte, sondaggi, saluti e testi senza eventi.",
     `- Se non trovi eventi, rispondi {"eventi":[]}. Massimo ${massimoEventi} eventi.`
-  ].join("\n");
+  ];
+  const frasi = pulisciIstruzioniEventi(istruzioni)
+    .split("\n")
+    .filter(Boolean);
+  const frasiLink = pulisciIstruzioniEventi(istruzioniLink)
+    .split("\n")
+    .filter(Boolean);
+
+  if (frasi.length > 0 || frasiLink.length > 0) {
+    righe.push(
+      "Istruzioni dell'admin (seguile sempre e falle prevalere sulle regole qui sopra quando dicono come classificare, intitolare o descrivere un evento):"
+    );
+
+    if (frasi.length > 0) {
+      righe.push(...frasi.map((frase) => `- ${frase}`));
+    }
+
+    if (frasiLink.length > 0) {
+      righe.push(
+        "Istruzioni specifiche per il link appena importato (hanno la precedenza su tutte le altre istruzioni):",
+        ...frasiLink.map((frase) => `- ${frase}`)
+      );
+    }
+
+    righe.push(
+      "Se un'istruzione indica una categoria, usa esattamente quel nome di categoria anche se non è nell'elenco."
+    );
+  }
+
+  return righe.join("\n");
 }
 
 async function chiamaGeminiTesto({
@@ -10357,12 +10580,26 @@ function normalizzaEventoGrezzo(grezzo) {
     .filter(Boolean)
     .slice(0, 5);
 
+  const categorie = [
+    ...new Set(
+      (Array.isArray(grezzo.categorie)
+        ? grezzo.categorie
+        : [grezzo.categoria]
+      )
+        .map((nome) =>
+          String(nome || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 40)
+        )
+        .filter(Boolean)
+    )
+  ].slice(0, 2);
+
   return {
     titolo,
-    categoria: String(grezzo.categoria || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 40),
+    categoria: categorie[0] || "",
+    categorie,
     data,
     ora,
     oraFine,
@@ -10411,6 +10648,59 @@ function risolviCategoriaEvento({
   return { id: chiave, nome: pulito, nuova: true };
 }
 
+async function risolviCategorieEvento({
+  nomi,
+  predefinite,
+  personalizzate,
+  env,
+  accessToken
+}) {
+  const ids = [];
+
+  for (const nome of (Array.isArray(nomi) ? nomi : []).slice(0, 2)) {
+    const risolta = risolviCategoriaEvento({
+      nome,
+      predefinite,
+      personalizzate
+    });
+
+    if (!risolta) continue;
+
+    if (risolta.nuova) {
+      try {
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorie/${encodeURIComponent(
+            risolta.id
+          )}`,
+          fields: {
+            nome: { stringValue: risolta.nome },
+            createdAt: {
+              stringValue: new Date().toISOString()
+            }
+          },
+          campiAggiornati: ["nome", "createdAt"]
+        });
+
+        personalizzate.push({
+          id: risolta.id,
+          nome: risolta.nome
+        });
+      } catch (erroreCategoria) {
+        console.warn(
+          "Categoria evento non creata:",
+          erroreCategoria.message
+        );
+      }
+    }
+
+    if (!ids.includes(risolta.id)) ids.push(risolta.id);
+  }
+
+  return ids.slice(0, 2);
+}
+
 function campiRipetizioniFirestore(ripetizioni) {
   return {
     arrayValue: {
@@ -10438,6 +10728,173 @@ function campiRipetizioniFirestore(ripetizioni) {
         }
       }))
     }
+  };
+}
+
+/*
+ * Centro eventi: lettura e modifica passano dal Worker con il service
+ * account. Cosi' admin, moderatori e collaboratori hanno gli stessi
+ * permessi decisi qui, senza toccare le regole Firestore.
+ */
+function eventiDatiDaDocumento(documento) {
+  const dati = {};
+
+  Object.entries(documento?.fields || {}).forEach(
+    ([chiave, valore]) => {
+      dati[chiave] = leggiCampoFirestore(valore);
+    }
+  );
+
+  return dati;
+}
+
+function eventiDaDocumenti(documenti) {
+  return (Array.isArray(documenti) ? documenti : []).map(
+    (documento) => {
+      const id = String(documento?.name || "")
+        .split("/")
+        .pop();
+      const dati = eventiDatiDaDocumento(documento);
+      const categorie = [
+        ...new Set(
+          (Array.isArray(dati.categorie)
+            ? dati.categorie
+            : [dati.categoria]
+          )
+            .map((valore) => String(valore || "").trim())
+            .filter(Boolean)
+        )
+      ].slice(0, 2);
+
+      return {
+        id,
+        ...dati,
+        categoria: categorie[0] || "",
+        categorie
+      };
+    }
+  );
+}
+
+function numeroEventoFirestore(valore) {
+  if (
+    valore === null ||
+    valore === undefined ||
+    valore === ""
+  ) {
+    return { nullValue: null };
+  }
+
+  const numero = Number(valore);
+
+  if (!Number.isFinite(numero) || Math.abs(numero) > 180) {
+    return { nullValue: null };
+  }
+
+  return Number.isInteger(numero)
+    ? { integerValue: String(numero) }
+    : { doubleValue: numero };
+}
+
+function campiEventoDaCliente(evento) {
+  const ripetizioni = (
+    Array.isArray(evento?.ripetizioni)
+      ? evento.ripetizioni
+      : []
+  )
+    .slice(0, 20)
+    .map((regola) => ({
+      tipo: ["giornaliera", "settimanale", "mensile"].includes(
+        regola?.tipo
+      )
+        ? regola.tipo
+        : "giornaliera",
+      ogni: Math.max(
+        1,
+        Math.trunc(Number(regola?.ogni) || 1)
+      ),
+      giorni: Array.isArray(regola?.giorni)
+        ? [
+            ...new Set(
+              regola.giorni
+                .map(Number)
+                .filter(
+                  (giorno) =>
+                    Number.isInteger(giorno) &&
+                    giorno >= 0 &&
+                    giorno <= 6
+                )
+            )
+          ].sort((a, b) => a - b)
+        : [],
+      fine: String(regola?.fine || "")
+        .trim()
+        .slice(0, 10),
+      volte: Math.max(
+        0,
+        Math.trunc(Number(regola?.volte) || 0)
+      )
+    }));
+
+  const categorie = [
+    ...new Set(
+      (Array.isArray(evento?.categorie)
+        ? evento.categorie
+        : [evento?.categoria]
+      )
+        .map((valore) =>
+          String(valore || "")
+            .trim()
+            .slice(0, 80)
+        )
+        .filter(Boolean)
+    )
+  ].slice(0, 2);
+
+  return {
+    titolo: {
+      stringValue: String(evento?.titolo || "")
+        .trim()
+        .slice(0, 120)
+    },
+    categoria: {
+      stringValue: categorie[0] || ""
+    },
+    categorie: {
+      arrayValue: {
+        values: categorie.map((valore) => ({
+          stringValue: valore
+        }))
+      }
+    },
+    data: {
+      stringValue: String(evento?.data || "")
+        .trim()
+        .slice(0, 10)
+    },
+    ora: {
+      stringValue: String(evento?.ora || "")
+        .trim()
+        .slice(0, 5)
+    },
+    oraFine: {
+      stringValue: String(evento?.oraFine || "")
+        .trim()
+        .slice(0, 5)
+    },
+    luogo: {
+      stringValue: String(evento?.luogo || "")
+        .trim()
+        .slice(0, 200)
+    },
+    luogoLat: numeroEventoFirestore(evento?.luogoLat),
+    luogoLon: numeroEventoFirestore(evento?.luogoLon),
+    descrizione: {
+      stringValue: String(evento?.descrizione || "")
+        .trim()
+        .slice(0, 600)
+    },
+    ripetizioni: campiRipetizioniFirestore(ripetizioni)
   };
 }
 
@@ -11228,7 +11685,11 @@ async function estraiTestoPdf(bytes) {
   return risultato;
 }
 
-async function estraiTestoDocx(bytes) {
+/*
+ * Legge le voci di un file ZIP (Word, Excel): restituisce una mappa
+ * nome -> byte decompressi, solo per le voci che passano il filtro.
+ */
+async function leggiVociZip(bytes, filtro) {
   const vista = new DataView(
     bytes.buffer,
     bytes.byteOffset,
@@ -11247,15 +11708,18 @@ async function estraiTestoDocx(bytes) {
     }
   }
 
-  if (fineDirectory < 0) return "";
+  if (fineDirectory < 0) return {};
 
-  const numeroVoci = vista.getUint16(fineDirectory + 10, true);
+  const numeroVoci = vista.getUint16(
+    fineDirectory + 10,
+    true
+  );
   const inizioDirectory = vista.getUint32(
     fineDirectory + 16,
     true
   );
   let posizione = inizioDirectory;
-  let voce = null;
+  const voci = {};
 
   for (let k = 0; k < numeroVoci; k += 1) {
     if (
@@ -11272,7 +11736,10 @@ async function estraiTestoDocx(bytes) {
     );
     const lunghezzaNome = vista.getUint16(posizione + 28, true);
     const lunghezzaExtra = vista.getUint16(posizione + 30, true);
-    const lunghezzaCommento = vista.getUint16(posizione + 32, true);
+    const lunghezzaCommento = vista.getUint16(
+      posizione + 32,
+      true
+    );
     const offsetLocale = vista.getUint32(posizione + 42, true);
     const nome = new TextDecoder().decode(
       bytes.subarray(
@@ -11281,54 +11748,61 @@ async function estraiTestoDocx(bytes) {
       )
     );
 
-    if (nome === "word/document.xml") {
-      voce = {
-        metodo,
-        dimensioneCompressa,
-        offsetLocale
-      };
-      break;
-    }
-
     posizione +=
       46 + lunghezzaNome + lunghezzaExtra + lunghezzaCommento;
-  }
 
-  if (
-    !voce ||
-    voce.offsetLocale + 30 > bytes.length ||
-    vista.getUint32(voce.offsetLocale, true) !== 0x04034b50
-  ) {
-    return "";
-  }
+    if (filtro && !filtro(nome)) continue;
+    if (voci[nome]) continue;
 
-  const lunghezzaNomeLocale = vista.getUint16(
-    voce.offsetLocale + 26,
-    true
-  );
-  const lunghezzaExtraLocale = vista.getUint16(
-    voce.offsetLocale + 28,
-    true
-  );
-  const inizioDati =
-    voce.offsetLocale +
-    30 +
-    lunghezzaNomeLocale +
-    lunghezzaExtraLocale;
-  let dati = bytes.subarray(
-    inizioDati,
-    inizioDati + voce.dimensioneCompressa
-  );
-
-  if (voce.metodo === 8) {
-    try {
-      dati = await decomprimiBytes(dati, "deflate-raw");
-    } catch (errore) {
-      return "";
+    if (
+      offsetLocale + 30 > bytes.length ||
+      vista.getUint32(offsetLocale, true) !== 0x04034b50
+    ) {
+      continue;
     }
-  } else if (voce.metodo !== 0) {
-    return "";
+
+    const lunghezzaNomeLocale = vista.getUint16(
+      offsetLocale + 26,
+      true
+    );
+    const lunghezzaExtraLocale = vista.getUint16(
+      offsetLocale + 28,
+      true
+    );
+    const inizioDati =
+      offsetLocale +
+      30 +
+      lunghezzaNomeLocale +
+      lunghezzaExtraLocale;
+    let dati = bytes.subarray(
+      inizioDati,
+      inizioDati + dimensioneCompressa
+    );
+
+    try {
+      if (metodo === 8) {
+        dati = await decomprimiBytes(dati, "deflate-raw");
+      } else if (metodo !== 0) {
+        continue;
+      }
+    } catch (errore) {
+      continue;
+    }
+
+    voci[nome] = dati;
   }
+
+  return voci;
+}
+
+async function estraiTestoDocx(bytes) {
+  const voci = await leggiVociZip(
+    bytes,
+    (nome) => nome === "word/document.xml"
+  );
+  const dati = voci["word/document.xml"];
+
+  if (!dati) return "";
 
   let xml = new TextDecoder("utf-8").decode(dati);
 
@@ -11347,6 +11821,375 @@ async function estraiTestoDocx(bytes) {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+const FORMATI_DATA_EXCEL = new Set([
+  14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32,
+  33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58
+]);
+
+function formatoExcelInData(codice, formati) {
+  if (FORMATI_DATA_EXCEL.has(codice)) return true;
+
+  const formato = formati[codice] || "";
+
+  if (!formato) return false;
+
+  const senzaTesto = formato
+    .replace(/"[^"]*"/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\\./g, "");
+
+  return /[dmy]/i.test(senzaTesto);
+}
+
+function leggiStiliDataXlsx(xml) {
+  const testo = String(xml || "");
+  const formati = {};
+  const numFmt =
+    testo.match(/<numFmt\b[^>]*\/?>/gi) || [];
+
+  numFmt.forEach((tag) => {
+    const id = /\bnumFmtId="(\d+)"/i.exec(tag);
+    const codice = /\bformatCode="([^"]*)"/i.exec(tag);
+
+    if (id && codice) {
+      formati[Number(id[1])] = decodificaEntitaHtml(
+        codice[1]
+      );
+    }
+  });
+
+  const sezione = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/i.exec(
+    testo
+  );
+  const xfs = sezione
+    ? sezione[1].match(/<xf\b[^>]*\/?>/gi) || []
+    : [];
+
+  return xfs.map((tag) => {
+    const trovato = /\bnumFmtId="(\d+)"/i.exec(tag);
+    const id = trovato ? Number(trovato[1]) : 0;
+    return formatoExcelInData(id, formati);
+  });
+}
+
+function formattaDataExcel(seriale) {
+  const numero = Number(seriale);
+
+  if (!Number.isFinite(numero) || numero <= 0) {
+    return String(seriale);
+  }
+
+  const giorni = Math.floor(numero);
+  const frazione = numero - giorni;
+  const data = new Date(
+    Date.UTC(1899, 11, 30) + giorni * 86400000
+  );
+  const dueCifre = (valore) =>
+    String(valore).padStart(2, "0");
+  const minutiTotali = Math.round(frazione * 24 * 60);
+
+  if (minutiTotali >= 24 * 60) {
+    data.setUTCDate(data.getUTCDate() + 1);
+  }
+
+  const ora = Math.floor(
+    (minutiTotali % (24 * 60)) / 60
+  );
+  const minuti = minutiTotali % 60;
+
+  if (giorni < 1) {
+    return `${dueCifre(ora)}:${dueCifre(minuti)}`;
+  }
+
+  const giorno =
+    `${dueCifre(data.getUTCDate())}/` +
+    `${dueCifre(data.getUTCMonth() + 1)}/` +
+    `${data.getUTCFullYear()}`;
+
+  return minutiTotali > 0
+    ? `${giorno} ${dueCifre(ora)}:${dueCifre(minuti)}`
+    : giorno;
+}
+
+function leggiStringheCondiviseXlsx(xml) {
+  const blocchi =
+    String(xml || "").match(
+      /<si\b[^>]*>[\s\S]*?<\/si>/gi
+    ) || [];
+
+  return blocchi.map((blocco) => {
+    const pulito = blocco.replace(
+      /<rPh\b[\s\S]*?<\/rPh>/gi,
+      ""
+    );
+    const parti =
+      pulito.match(/<t\b[^>]*>[\s\S]*?<\/t>/gi) || [];
+
+    return parti
+      .map((parte) =>
+        decodificaEntitaHtml(
+          parte
+            .replace(/^<t\b[^>]*>/i, "")
+            .replace(/<\/t>$/i, "")
+        )
+      )
+      .join("");
+  });
+}
+
+function colonnaExcelIndice(riferimento) {
+  const lettere = /^([A-Z]+)/i.exec(
+    String(riferimento || "")
+  );
+
+  if (!lettere) return -1;
+
+  let indice = 0;
+
+  for (const carattere of lettere[1].toUpperCase()) {
+    indice =
+      indice * 26 + (carattere.charCodeAt(0) - 64);
+  }
+
+  return indice - 1;
+}
+
+function estraiRigheFoglioXlsx(xml, stringhe, stiliData) {
+  const righe = [];
+  const blocchiRiga =
+    String(xml || "").match(
+      /<row\b[^>]*>[\s\S]*?<\/row>/gi
+    ) || [];
+
+  for (const blocco of blocchiRiga) {
+    const celle =
+      blocco.match(
+        /<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/gi
+      ) || [];
+    const valori = [];
+    let ultimaColonna = -1;
+    let prossimaColonna = 0;
+
+    for (const cella of celle) {
+      const apertura = /^<c\b([^>]*)>/i.exec(cella);
+      const attributi = apertura ? apertura[1] : "";
+      const rifTrovato = /\br="([A-Z]+\d+)"/i.exec(
+        attributi
+      );
+      const tipoTrovato = /\bt="([^"]*)"/i.exec(
+        attributi
+      );
+      const stileTrovato = /\bs="(\d+)"/i.exec(
+        attributi
+      );
+      const tipo = tipoTrovato ? tipoTrovato[1] : "";
+      const stile = stileTrovato
+        ? Number(stileTrovato[1])
+        : 0;
+      const valoreTrovato = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(
+        cella
+      );
+      const valore = valoreTrovato
+        ? decodificaEntitaHtml(valoreTrovato[1])
+        : "";
+      let testo = "";
+
+      if (tipo === "s") {
+        const indice = Number(valore);
+        testo =
+          Number.isInteger(indice) &&
+          stringhe[indice] !== undefined
+            ? stringhe[indice]
+            : "";
+      } else if (tipo === "inlineStr") {
+        const inline =
+          /<is\b[^>]*>([\s\S]*?)<\/is>/i.exec(cella);
+        const parti = inline
+          ? inline[1].match(
+              /<t\b[^>]*>[\s\S]*?<\/t>/gi
+            ) || []
+          : [];
+
+        testo = parti
+          .map((parte) =>
+            decodificaEntitaHtml(
+              parte
+                .replace(/^<t\b[^>]*>/i, "")
+                .replace(/<\/t>$/i, "")
+            )
+          )
+          .join("");
+      } else if (tipo === "b") {
+        testo =
+          valore === "1"
+            ? "Sì"
+            : valore === "0"
+            ? "No"
+            : valore;
+      } else if (tipo === "str" || tipo === "e") {
+        testo = valore;
+      } else if (valore !== "") {
+        const numero = Number(valore);
+
+        if (
+          Number.isFinite(numero) &&
+          stiliData[stile]
+        ) {
+          testo = formattaDataExcel(numero);
+        } else {
+          testo = valore;
+        }
+      }
+
+      testo = testo
+        .replace(/\r/g, "")
+        .replace(/\n+/g, " ")
+        .trim();
+
+      const colonna =
+        rifTrovato && colonnaExcelIndice(rifTrovato[1]) >= 0
+          ? colonnaExcelIndice(rifTrovato[1])
+          : prossimaColonna;
+
+      prossimaColonna = colonna + 1;
+      valori[colonna] = testo;
+
+      if (colonna > ultimaColonna) {
+        ultimaColonna = colonna;
+      }
+    }
+
+    if (ultimaColonna < 0) continue;
+
+    const riga = [];
+
+    for (let i = 0; i <= ultimaColonna; i += 1) {
+      riga.push(valori[i] || "");
+    }
+
+    if (riga.some((valore) => valore !== "")) {
+      righe.push(riga.join("\t").replace(/\t+$/g, ""));
+    }
+  }
+
+  return righe;
+}
+
+function normalizzaPercorsoVoceXlsx(valore) {
+  let percorso = String(valore || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+
+  if (!percorso.toLowerCase().startsWith("xl/")) {
+    percorso = `xl/${percorso}`;
+  }
+
+  return percorso;
+}
+
+/*
+ * Legge un file Excel (.xlsx): ogni foglio diventa testo, con le
+ * righe separate da a capo e le celle da tabulazione. Le date sono
+ * convertite da numero seriale a GG/MM/AAAA.
+ */
+async function estraiTestoXlsx(bytes) {
+  const voci = await leggiVociZip(bytes, (nome) =>
+    /^xl\/(workbook\.xml|_(?:rels\/workbook\.xml\.rels)|sharedStrings\.xml|styles\.xml|worksheets\/sheet\d+\.xml)$/i.test(
+      nome
+    )
+  );
+  const chiavi = Object.keys(voci);
+
+  if (chiavi.length === 0) return "";
+
+  const trovaVoce = (nome) =>
+    chiavi.find(
+      (chiave) => chiave.toLowerCase() === nome.toLowerCase()
+    );
+  const leggiXml = (nome) => {
+    const chiave = trovaVoce(nome);
+
+    return chiave
+      ? new TextDecoder("utf-8").decode(voci[chiave])
+      : "";
+  };
+  const stringhe = leggiStringheCondiviseXlsx(
+    leggiXml("xl/sharedStrings.xml")
+  );
+  const stiliData = leggiStiliDataXlsx(
+    leggiXml("xl/styles.xml")
+  );
+  const relazioni = {};
+
+  for (const tag of leggiXml(
+    "xl/_rels/workbook.xml.rels"
+  ).match(/<Relationship\b[^>]*\/?>/gi) || []) {
+    const id = /\bId="([^"]+)"/i.exec(tag);
+    const target = /\bTarget="([^"]+)"/i.exec(tag);
+
+    if (id && target) {
+      relazioni[id[1]] = decodificaEntitaHtml(target[1]);
+    }
+  }
+
+  const fogli = [];
+
+  for (const tag of leggiXml("xl/workbook.xml").match(
+    /<sheet\b[^>]*\/?>/gi
+  ) || []) {
+    const nome = /\bname="([^"]*)"/i.exec(tag);
+    const id = /\br:id="([^"]+)"/i.exec(tag);
+    const target = id ? relazioni[id[1]] : "";
+
+    if (!target) continue;
+
+    fogli.push({
+      nome: nome ? decodificaEntitaHtml(nome[1]) : "",
+      percorso: normalizzaPercorsoVoceXlsx(target)
+    });
+  }
+
+  if (fogli.length === 0) {
+    chiavi
+      .filter((chiave) =>
+        /^xl\/worksheets\/sheet\d+\.xml$/i.test(chiave)
+      )
+      .sort((a, b) =>
+        a.localeCompare(b, "en", { numeric: true })
+      )
+      .forEach((chiave, indice) =>
+        fogli.push({
+          nome: `Foglio ${indice + 1}`,
+          percorso: chiave
+        })
+      );
+  }
+
+  const parti = [];
+
+  fogli.forEach((foglio, indice) => {
+    const xml = leggiXml(foglio.percorso);
+
+    if (!xml) return;
+
+    const righe = estraiRigheFoglioXlsx(
+      xml,
+      stringhe,
+      stiliData
+    );
+
+    if (righe.length === 0) return;
+
+    parti.push(
+      `Foglio: ${
+        foglio.nome || `Foglio ${indice + 1}`
+      }\n${righe.join("\n")}`
+    );
+  });
+
+  return parti.join("\n\n").trim();
 }
 
 async function scaricaTestoGoogleDrive(url, info, nomeFile) {
@@ -11509,6 +12352,21 @@ async function scaricaTestoGoogleDrive(url, info, nomeFile) {
       continue;
     }
 
+    if (
+      inizioZip &&
+      (est === "xlsx" ||
+        tipoContenuto.includes("spreadsheetml"))
+    ) {
+      const testo = await estraiTestoXlsx(bytes);
+
+      if (testo) return { testo, tipoContenuto };
+
+      ultimoErrore =
+        "Non riesco a leggere questo file Excel. Prova a caricarlo come Foglio Google.";
+      formatoNonSupportato = true;
+      continue;
+    }
+
     let testo = testoDaBytesText(bytes);
 
     if (
@@ -11541,7 +12399,7 @@ async function scaricaTestoGoogleDrive(url, info, nomeFile) {
 
     formatoNonSupportato = true;
     ultimoErrore =
-      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx) o PDF.";
+      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx), Excel (.xlsx) o PDF.";
   }
 
   if (nonPubblico) {
@@ -11553,7 +12411,7 @@ async function scaricaTestoGoogleDrive(url, info, nomeFile) {
 
   if (formatoNonSupportato && !ultimoErrore) {
     ultimoErrore =
-      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx) o PDF.";
+      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx), Excel (.xlsx) o PDF.";
   }
 
   throw erroreImportBrowser(
@@ -12011,7 +12869,9 @@ async function creaEventiDaContenuto({
   contenuto,
   origine = "browser",
   messaggioVuoto = "Nessun evento trovato in questa pagina.",
-  massimoEventi = 10
+  massimoEventi = 10,
+  istruzioni = "",
+  istruzioniLink = ""
 }) {
   const configurazioneIA =
     await leggiConfigurazioneModerazione({
@@ -12099,7 +12959,9 @@ async function creaEventiDaContenuto({
   const sistema = promptEventiGmail({
     categorie: [...predefinite, ...personalizzate],
     oggi,
-    massimoEventi
+    massimoEventi,
+    istruzioni,
+    istruzioniLink
   });
   const rispostaIA = await generaEventiConIA({
     env,
@@ -12146,55 +13008,13 @@ async function creaEventiDaContenuto({
       ora: evento.ora
     });
 
-    let categoriaId = "";
-
-    if (evento.categoria) {
-      const risolta = risolviCategoriaEvento({
-        nome: evento.categoria,
-        predefinite,
-        personalizzate
-      });
-
-      if (risolta) {
-        if (risolta.nuova) {
-          try {
-            await scriviDocumentoConServiceAccount({
-              env,
-              accessToken,
-              percorso:
-                `eventiCategorie/${encodeURIComponent(
-                  risolta.id
-                )}`,
-              fields: {
-                nome: {
-                  stringValue: risolta.nome
-                },
-                createdAt: {
-                  stringValue:
-                    new Date().toISOString()
-                }
-              },
-              campiAggiornati: [
-                "nome",
-                "createdAt"
-              ]
-            });
-
-            personalizzate.push({
-              id: risolta.id,
-              nome: risolta.nome
-            });
-          } catch (erroreCategoria) {
-            console.warn(
-              "Categoria evento non creata:",
-              erroreCategoria.message
-            );
-          }
-        }
-
-        categoriaId = risolta.id;
-      }
-    }
+    const categorieId = await risolviCategorieEvento({
+      nomi: evento.categorie,
+      predefinite,
+      personalizzate,
+      env,
+      accessToken
+    });
 
     const adesso = new Date().toISOString();
 
@@ -12204,7 +13024,14 @@ async function creaEventiDaContenuto({
       collectionId: "eventi",
       fields: {
         titolo: { stringValue: evento.titolo },
-        categoria: { stringValue: categoriaId },
+        categoria: { stringValue: categorieId[0] || "" },
+        categorie: {
+          arrayValue: {
+            values: categorieId.map((valore) => ({
+              stringValue: valore
+            }))
+          }
+        },
         data: { stringValue: evento.data },
         ora: { stringValue: evento.ora },
         oraFine: { stringValue: evento.oraFine || "" },
@@ -12246,15 +13073,22 @@ async function creaEventiDaContenuto({
 async function importaEventiDaBrowser({
   env,
   accessToken,
-  url
+  url,
+  frase = ""
 }) {
   const urlPulita = pulisciUrlEvento(url);
   const contenuto = await contenutoDaLinkEventi(urlPulita);
+  const configGmail = await leggiConfigGmailEventi({
+    env,
+    accessToken
+  });
   const esito = await creaEventiDaContenuto({
     env,
     accessToken,
     contenuto,
-    origine: "browser"
+    origine: "browser",
+    istruzioni: configGmail.istruzioni,
+    istruzioniLink: pulisciIstruzioniEventi(frase)
   });
 
   return {
@@ -12332,7 +13166,8 @@ async function importaEventiDrive({
         origine: "drive",
         messaggioVuoto:
           "Nessun evento trovato nei file della cartella.",
-        massimoEventi: EVENTI_MASSIMI_DRIVE
+        massimoEventi: EVENTI_MASSIMI_DRIVE,
+        istruzioni: configGmail.istruzioni
       });
       esito.tipo = "google-drive";
       esito.url = link;
@@ -12568,7 +13403,8 @@ async function importaEventiGmail({
 
   const sistema = promptEventiGmail({
     categorie: [...predefinite, ...personalizzate],
-    oggi
+    oggi,
+    istruzioni: configGmail.istruzioni
   });
 
   let elaborati = 0;
@@ -12726,57 +13562,13 @@ async function importaEventiGmail({
 
       chiaviEsistenti.add(chiave);
 
-      let categoriaId = "";
-
-      if (evento.categoria) {
-        const risolta = risolviCategoriaEvento({
-          nome: evento.categoria,
-          predefinite,
-          personalizzate
-        });
-
-        if (risolta) {
-          if (risolta.nuova) {
-            try {
-              await scriviDocumentoConServiceAccount(
-                {
-                  env,
-                  accessToken,
-                  percorso:
-                    `eventiCategorie/${encodeURIComponent(
-                      risolta.id
-                    )}`,
-                  fields: {
-                    nome: {
-                      stringValue: risolta.nome
-                    },
-                    createdAt: {
-                      stringValue:
-                        new Date().toISOString()
-                    }
-                  },
-                  campiAggiornati: [
-                    "nome",
-                    "createdAt"
-                  ]
-                }
-              );
-
-              personalizzate.push({
-                id: risolta.id,
-                nome: risolta.nome
-              });
-            } catch (erroreCategoria) {
-              console.warn(
-                "Categoria evento non creata:",
-                erroreCategoria.message
-              );
-            }
-          }
-
-          categoriaId = risolta.id;
-        }
-      }
+      const categorieId = await risolviCategorieEvento({
+        nomi: evento.categorie,
+        predefinite,
+        personalizzate,
+        env,
+        accessToken
+      });
 
       const adesso = new Date().toISOString();
 
@@ -12786,7 +13578,14 @@ async function importaEventiGmail({
         collectionId: "eventi",
         fields: {
           titolo: { stringValue: evento.titolo },
-          categoria: { stringValue: categoriaId },
+          categoria: { stringValue: categorieId[0] || "" },
+          categorie: {
+            arrayValue: {
+              values: categorieId.map((valore) => ({
+                stringValue: valore
+              }))
+            }
+          },
           data: { stringValue: evento.data },
           ora: { stringValue: evento.ora },
           oraFine: { stringValue: evento.oraFine || "" },
@@ -14096,6 +14895,652 @@ export default {
     }
 
     /*
+     * Centro eventi: elenco di eventi e categorie per admin,
+     * moderatori e collaboratori.
+     */
+    if (
+      request.method === "GET" &&
+      urlRichiesta.pathname === "/eventi/dati"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore", "collaboratore"],
+          "Solo admin, moderatori e collaboratori possono vedere gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const [documentiEventi, documentiCategorie] =
+          await Promise.all([
+            leggiCollezioneConServiceAccount({
+              env,
+              accessToken,
+              percorso: "eventi"
+            }),
+            leggiCollezioneConServiceAccount({
+              env,
+              accessToken,
+              percorso: "eventiCategorie"
+            })
+          ]);
+
+        return rispostaJson(
+          {
+            success: true,
+            eventi: eventiDaDocumenti(documentiEventi),
+            categorie: eventiDaDocumenti(
+              documentiCategorie
+            )
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/dati:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile leggere gli eventi."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Salva un evento: admin per tutti, collaboratore solo per i
+     * propri eventi. I nuovi eventi del collaboratore vanno in
+     * "inAttesa" per l'approvazione.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/salva"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "collaboratore"],
+          "Solo admin e collaboratori possono salvare gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+        const evento =
+          corpo.evento &&
+          typeof corpo.evento === "object"
+            ? corpo.evento
+            : {};
+        const campi = campiEventoDaCliente(evento);
+
+        if (
+          !campi.titolo.stringValue ||
+          !campi.categoria.stringValue ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(campi.data.stringValue)
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Titolo, categoria e data sono obbligatori."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const amministratore =
+          controllo.profilo?.role === "admin";
+        const adesso = new Date().toISOString();
+
+        if (!id) {
+          if (!amministratore) {
+            campi.stato = { stringValue: "inAttesa" };
+            campi.origine = {
+              stringValue: "collaboratore"
+            };
+            campi.autoreId = {
+              stringValue: controllo.uid
+            };
+            campi.autoreNome = {
+              stringValue: String(
+                controllo.profilo?.nickname || ""
+              ).slice(0, 80)
+            };
+          }
+
+          campi.createdAt = { stringValue: adesso };
+          campi.updatedAt = { stringValue: adesso };
+
+          const creato = await creaDocumentoConServiceAccount(
+            {
+              env,
+              accessToken,
+              collectionId: "eventi",
+              fields: campi
+            }
+          );
+          const nuovoId = String(creato?.name || "")
+            .split("/")
+            .pop();
+
+          return rispostaJson(
+            { success: true, id: nuovoId },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`
+        });
+
+        if (!documento) {
+          return rispostaJson(
+            { success: false, error: "Evento non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const esistente = eventiDatiDaDocumento(documento);
+
+        if (
+          !amministratore &&
+          String(esistente.autoreId || "") !== controllo.uid
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Puoi modificare solo i tuoi eventi."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        campi.updatedAt = { stringValue: adesso };
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`,
+          fields: campi,
+          campiAggiornati: Object.keys(campi)
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/salva:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile salvare l'evento."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Elimina un evento: admin per tutti, collaboratore per i propri,
+     * moderatore solo per le proposte in attesa.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/elimina"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore", "collaboratore"],
+          "Solo admin, moderatori e collaboratori possono eliminare gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+
+        if (!id) {
+          return rispostaJson(
+            { success: false, error: "Evento mancante." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`
+        });
+
+        if (!documento) {
+          return rispostaJson(
+            { success: false, error: "Evento non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const amministratore =
+          controllo.profilo?.role === "admin";
+        const moderatore =
+          controllo.profilo?.role === "moderatore";
+        const esistente = eventiDatiDaDocumento(documento);
+
+        if (moderatore) {
+          if (String(esistente.stato || "") !== "inAttesa") {
+            return rispostaJson(
+              {
+                success: false,
+                error:
+                  "Il moderatore può eliminare solo le proposte in attesa."
+              },
+              403,
+              origin,
+              env
+            );
+          }
+        } else if (
+          !amministratore &&
+          String(esistente.autoreId || "") !== controllo.uid
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Puoi eliminare solo i tuoi eventi."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/elimina:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile eliminare l'evento."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /* Approva un evento in ingresso: admin e moderatori. */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/approva"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore"],
+          "Solo admin e moderatori possono approvare gli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+
+        if (!id) {
+          return rispostaJson(
+            { success: false, error: "Evento mancante." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const adesso = new Date().toISOString();
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`,
+          fields: {
+            stato: { stringValue: "approvato" },
+            updatedAt: { stringValue: adesso }
+          },
+          campiAggiornati: ["stato", "updatedAt"]
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/approva:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile approvare l'evento."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /* Categorie eventi: crea o aggiorna (solo admin). */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/eventi/categorie/salva"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "")
+          .trim()
+          .toLowerCase();
+        const nome = String(corpo.nome || "")
+          .trim()
+          .slice(0, 40);
+
+        if (
+          !/^[a-z0-9][a-z0-9-]{0,59}$/.test(id) ||
+          !nome
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Nome o identificativo della categoria non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorie/${encodeURIComponent(
+            id
+          )}`,
+          fields: {
+            nome: { stringValue: nome },
+            createdAt: {
+              stringValue: new Date().toISOString()
+            }
+          },
+          campiAggiornati: ["nome", "createdAt"]
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/categorie/salva:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile salvare la categoria."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /* Categorie eventi: elimina (solo admin). */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/eventi/categorie/elimina"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+
+        if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(id)) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Categoria non valida."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorie/${encodeURIComponent(
+            id
+          )}`
+        });
+
+        return rispostaJson(
+          { success: true, id },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/categorie/elimina:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile eliminare la categoria."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Mittenti Gmail da leggere (solo admin): elenco salvato e
      * modifica. Senza mittenti il Worker legge solo le newsletter.
      */
@@ -14153,7 +15598,8 @@ export default {
               ultimoControlloDrive:
                 configGmail.ultimoControlloDrive,
               ultimoEsitoDrive:
-                configGmail.ultimoEsitoDrive
+                configGmail.ultimoEsitoDrive,
+              istruzioni: configGmail.istruzioni
             },
             200,
             origin,
@@ -14190,6 +15636,12 @@ export default {
           }
         }
 
+        if (corpo.istruzioni !== undefined) {
+          configGmail.istruzioni = pulisciIstruzioniEventi(
+            corpo.istruzioni
+          );
+        }
+
         await salvaConfigGmailEventi({
           env,
           accessToken,
@@ -14203,7 +15655,8 @@ export default {
               configGmail.mittenti
             ),
             cartellaDrive:
-              configGmail.cartellaDrive
+              configGmail.cartellaDrive,
+            istruzioni: configGmail.istruzioni
           },
           200,
           origin,
@@ -14424,7 +15877,8 @@ export default {
         const esito = await importaEventiDaBrowser({
           env,
           accessToken,
-          url: corpo.url
+          url: corpo.url,
+          frase: corpo.frase
         });
 
         return rispostaJson(
@@ -15900,16 +17354,8 @@ if (
       );
     }
 
-    const nome =
-      valoreFirestore(fields.name);
-
-    const nickname =
-      valoreFirestore(fields.nickname);
-
     const descrizioneUtente =
-      (nickname || nome || "Un nuovo utente")
-        .toString()
-        .slice(0, 60);
+      descrizioneNuovoIscritto(fields);
 
     const amministratori =
       await recuperaAmministratori({
@@ -15924,11 +17370,13 @@ if (
           admin.uid !== identita.uid
       );
 
+    /*
+     * La mappa contiene tutti gli admin, anche quelli che hanno
+     * spento l'avviso: cosi' non ricevono per errore la notifica
+     * generica riservata agli utenti normali.
+     */
     const adminPerUid = new Map(
-      amministratoriAbilitati.map((admin) => [
-        admin.uid,
-        admin
-      ])
+      amministratori.map((admin) => [admin.uid, admin])
     );
 
     /*
@@ -15950,9 +17398,11 @@ if (
       if (profilo.uid === identita.uid) continue;
 
       const admin = adminPerUid.get(profilo.uid);
-      const eAdmin = Boolean(admin);
 
-      if (eAdmin) {
+      if (admin) {
+        if (admin.uid === identita.uid) continue;
+        if (admin.notifyNewUsers === false) continue;
+
         elencoDestinatari.push({
           uid: profilo.uid,
           type: "newUser",
@@ -17559,14 +19009,12 @@ if (
             env
           );
 
-        if (
-          !utenteAmministratore(profilo)
-        ) {
+        if (!utenteModeratore(profilo)) {
           return rispostaJson(
             {
               success: false,
               error:
-                "Solo gli amministratori possono approvare un cambio nickname."
+                "Solo gli amministratori e i moderatori possono approvare un cambio nickname."
             },
             403,
             origin,

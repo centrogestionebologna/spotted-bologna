@@ -577,6 +577,12 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
 
   const [isAdmin, setIsAdmin] = useState(false);
+  const [ruolo, setRuolo] = useState("user");
+  const isModeratore = ruolo === "moderatore";
+  const isCollaboratore = ruolo === "collaboratore";
+  const puoModerare = isAdmin || isModeratore;
+  const puoAccedereEventi =
+    isAdmin || isModeratore || isCollaboratore;
 
   /*
    * Pagina admin: si apre con uno swipe verso destra dal bordo
@@ -602,9 +608,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     useState(false);
 
   /*
-   * Centro eventi: per ora solo admin. Si apre con uno swipe verso
-   * sinistra ancora una volta dalla schermata Direct (chat e gruppi)
-   * e si chiude con uno swipe verso destra.
+   * Centro eventi: admin, moderatori e collaboratori. Si apre con
+   * uno swipe verso sinistra ancora una volta dalla schermata Direct
+   * (chat e gruppi) e si chiude con uno swipe verso destra.
    */
   const [paginaEventiAperta, setPaginaEventiAperta] =
     useState(false);
@@ -615,7 +621,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     Boolean(user) && (!savedNickname || passoNotifiche);
 
   const apriAdminHub = (sezione = "community") => {
-    setAdminHubSezione(sezione);
+    setAdminHubSezione(isAdmin ? sezione : "pending");
     setAdminHubAperto(true);
   };
 
@@ -722,8 +728,8 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       if (adminHubAperto || paginaEventiAperta) return;
 
       if (schermataDirect) {
-        /* Ancora a sinistra dal Direct: centro eventi, solo admin. */
-        if (isAdmin) {
+        /* Ancora a sinistra dal Direct: centro eventi per i ruoli abilitati. */
+        if (puoAccedereEventi) {
           setPaginaEventiAperta(true);
         }
 
@@ -751,9 +757,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
     if (adminHubAperto) return;
 
-    /* Nel feed la dashboard community si apre solo per gli admin. */
-    if (isAdmin) {
-      apriAdminHub("community");
+    /* Nel feed il centro di controllo si apre per admin e moderatori. */
+    if (puoModerare) {
+      apriAdminHub(isAdmin ? "community" : "pending");
     }
   };
 
@@ -876,12 +882,23 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     };
   }, [adminHubAperto]);
 
-  /* Il centro eventi vive solo dentro il Direct e solo per gli admin. */
+  /* Il centro eventi vive solo dentro il Direct e per i ruoli abilitati. */
   useEffect(() => {
-    if (!schermataDirect || !isAdmin) {
+    if (!schermataDirect || !puoAccedereEventi) {
       setPaginaEventiAperta(false);
     }
-  }, [schermataDirect, isAdmin]);
+  }, [schermataDirect, puoAccedereEventi]);
+
+  /* Il moderatore non ha la dashboard Community: resta su Pending. */
+  useEffect(() => {
+    if (
+      !isAdmin &&
+      (adminHubSezione === "community" ||
+        adminHubSezione === "pubblicati")
+    ) {
+      setAdminHubSezione("pending");
+    }
+  }, [isAdmin, adminHubSezione]);
 
   /*
    * Manutenzione: quando è attiva il sito risponde solo agli admin.
@@ -1281,6 +1298,8 @@ useEffect(() => {
 
       if (!currentUser) {
         uidUtenteCaricatoRef.current = null;
+        setIsAdmin(false);
+        setRuolo("user");
         setAvvioConcluso(true);
         if (primaValutazioneAuth) setOspiteConfermato(true);
         return;
@@ -1298,6 +1317,7 @@ useEffect(() => {
         setAvvioConcluso(false);
         setSavedNickname("");
         setIsAdmin(false);
+        setRuolo("user");
       }
 
       const timeoutProfilo = utenteCambiato
@@ -1359,15 +1379,19 @@ if (userSnap.exists()) {
     return;
   }
 
-  if (
-  userSnap.data().role ===
-  "admin"
-) {
-  setIsAdmin(true);
-  caricaPendingPosts();
-  caricaParoleVietate();
+  const ruoloProfilo = userSnap.data().role || "user";
+  setRuolo(ruoloProfilo);
 
-}
+  if (ruoloProfilo === "admin") {
+    setIsAdmin(true);
+    caricaPendingPosts();
+    caricaParoleVietate();
+  } else {
+    setIsAdmin(false);
+    if (ruoloProfilo === "moderatore") {
+      caricaPendingPosts();
+    }
+  }
 
   if (
     userSnap.data().nickname
@@ -1674,6 +1698,44 @@ useEffect(() => {
 }, [isAdmin]);
 
 /*
+ * Al moderatore serve l'elenco utenti per i nomi negli spotted
+ * pending: lo legge una volta dal Worker.
+ */
+useEffect(() => {
+  if (!isModeratore) return undefined;
+
+  let attivo = true;
+
+  getDocs(collection(db, "users"))
+    .then((snapshot) => {
+      if (!attivo) return;
+
+      const lista = snapshot.docs.map((docu) => ({
+        id: docu.id,
+        ...docu.data()
+      }));
+
+      lista.sort(
+        (a, b) =>
+          new Date(b.createdAt || 0) -
+          new Date(a.createdAt || 0)
+      );
+
+      setUtenti(lista);
+    })
+    .catch((errore) => {
+      console.warn(
+        "Utenti non caricati per il moderatore:",
+        errore
+      );
+    });
+
+  return () => {
+    attivo = false;
+  };
+}, [isModeratore]);
+
+/*
  * La dashboard conta i follow di tutti gli utenti: la collezione
  * intera si legge solo quando serve, cioe' per un admin.
  */
@@ -1963,7 +2025,7 @@ const caricaPost = async () => {
   };
 
   useEffect(() => {
-    if (!isAdmin || !user) return undefined;
+    if (!puoModerare || !user) return undefined;
 
     /*
      * Le notifiche dei pending le manda solo il Worker (/notify-pending):
@@ -1996,14 +2058,14 @@ const caricaPost = async () => {
     );
 
     return () => unsubscribe();
-  }, [isAdmin, user]);
+  }, [puoModerare, user]);
 
   /*
    * Memoria dei pending rifiutati: resta agli admin come promemoria di
    * cosa è stato scartato e perché.
    */
   useEffect(() => {
-    if (!isAdmin || !user) return undefined;
+    if (!puoModerare || !user) return undefined;
 
     const rifiutatiQuery = query(
       collection(db, "pendingRifiutati"),
@@ -2028,7 +2090,7 @@ const caricaPost = async () => {
         );
       }
     );
-  }, [isAdmin, user]);
+  }, [puoModerare, user]);
 
   /* Il registro generale: solo gli admin lo leggono. */
   useEffect(() => {
@@ -2399,17 +2461,18 @@ const caricaPost = async () => {
 
   return false;
 }
-if (
-  userSnap.data().role ===
-  "admin"
-) {
+const ruoloProfilo = userSnap.data().role || "user";
+setRuolo(ruoloProfilo);
+
+if (ruoloProfilo === "admin") {
   setIsAdmin(true);
-
   caricaPendingPosts();
-
-
   caricaParoleVietate();
-
+} else {
+  setIsAdmin(false);
+  if (ruoloProfilo === "moderatore") {
+    caricaPendingPosts();
+  }
 }
 
 const datiUtente = userSnap.data();
@@ -4696,11 +4759,53 @@ const logout = async () => {
   setSavedNickname("");
 
   setIsAdmin(false);
+  setRuolo("user");
 
   setPassoNotifiche(false);
   setMessaggioPushOnboarding("");
   setPushOnboardingFallita(false);
 
+};
+const cambiaRuolo = async (uid, nuovoRuolo) => {
+  if (!isAdmin || !uid) return false;
+
+  const ruoliConsentiti = [
+    "user",
+    "collaboratore",
+    "moderatore"
+  ];
+
+  if (!ruoliConsentiti.includes(nuovoRuolo)) {
+    return false;
+  }
+
+  try {
+    await updateDoc(doc(db, "users", uid), {
+      role: nuovoRuolo
+    });
+
+    setUtenti((correnti) =>
+      correnti.map((utente) =>
+        (utente.id || utente.uid) === uid
+          ? { ...utente, role: nuovoRuolo }
+          : utente
+      )
+    );
+
+    registraEvento({
+      azione: "Cambio ruolo",
+      dettaglio: `${uid} → ${nuovoRuolo}`,
+      autore: savedNickname || "Admin",
+      autoreId: user?.uid || "",
+      categoria: "admin"
+    });
+
+    return true;
+  } catch (errore) {
+    console.error("Cambio ruolo non riuscito:", errore);
+    alert("Non è stato possibile cambiare il ruolo.");
+    return false;
+  }
 };
 const toggleBan = async (
   uid,
@@ -5434,7 +5539,7 @@ useEffect(() => {
  * Elenco delle richieste da approvare: lo vede solo l'admin.
  */
 useEffect(() => {
-  if (!isAdmin) {
+  if (!puoModerare) {
     setRichiesteNickname([]);
     return undefined;
   }
@@ -5469,7 +5574,7 @@ useEffect(() => {
   );
 
   return () => unsubscribe();
-}, [isAdmin]);
+}, [puoModerare]);
 
 /*
  * Il feed e' una lista sola: comunicazioni di servizio e spotted stanno
@@ -5853,7 +5958,7 @@ const richiediCambioNickname = async (
 const approvaRichiestaNickname = async (
   richiesta
 ) => {
-  if (!isAdmin || !richiesta) return;
+  if (!puoModerare || !richiesta) return;
 
   if (
     !window.confirm(
@@ -5903,7 +6008,7 @@ const approvaRichiestaNickname = async (
 const rifiutaRichiestaNickname = async (
   richiesta
 ) => {
-  if (!isAdmin || !richiesta) return;
+  if (!puoModerare || !richiesta) return;
 
   try {
     await updateDoc(
@@ -7588,7 +7693,7 @@ return (
   </>
 )}
 
-{isAdmin && adminHubAperto && (
+{puoModerare && adminHubAperto && (
   <div
     className="admin-hub"
     role="dialog"
@@ -7620,18 +7725,20 @@ return (
       role="tablist"
       aria-label="Sezioni admin"
     >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={adminHubSezione === "community"}
-        className={`admin-hub-tab ${
-          adminHubSezione === "community" ? "is-active" : ""
-        }`}
-        onClick={() => setAdminHubSezione("community")}
-      >
-        <span aria-hidden="true">📊</span>
-        Community
-      </button>
+      {isAdmin && (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminHubSezione === "community"}
+          className={`admin-hub-tab ${
+            adminHubSezione === "community" ? "is-active" : ""
+          }`}
+          onClick={() => setAdminHubSezione("community")}
+        >
+          <span aria-hidden="true">📊</span>
+          Community
+        </button>
+      )}
 
       <button
         type="button"
@@ -7650,27 +7757,31 @@ return (
         </span>
       </button>
 
-      <button
-        type="button"
-        role="tab"
-        aria-selected={adminHubSezione === "pubblicati"}
-        className={`admin-hub-tab ${
-          adminHubSezione === "pubblicati" ? "is-active" : ""
-        }`}
-        onClick={() => setAdminHubSezione("pubblicati")}
-      >
-        <span aria-hidden="true">📸</span>
-        Pubblicati
+      {isAdmin && (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminHubSezione === "pubblicati"}
+          className={`admin-hub-tab ${
+            adminHubSezione === "pubblicati" ? "is-active" : ""
+          }`}
+          onClick={() =>
+            setAdminHubSezione("pubblicati")
+          }
+        >
+          <span aria-hidden="true">📸</span>
+          Pubblicati
 
-        <span className="admin-hub-badge">
-          {posts.length}
-        </span>
-      </button>
+          <span className="admin-hub-badge">
+            {posts.length}
+          </span>
+        </button>
+      )}
     </div>
 
     <div className="admin-hub-body">
 
-      {adminHubSezione === "community" && (
+      {adminHubSezione === "community" && isAdmin && (
         <CommunityDashboard
           utenti={utenti}
           posts={posts}
@@ -7711,6 +7822,7 @@ return (
           salvaInstagramHashtags={
             salvaInstagramHashtags
           }
+          cambiaRuolo={cambiaRuolo}
           onVaiModerazione={() =>
             setAdminHubSezione("pending")
           }
@@ -7795,7 +7907,7 @@ return (
         </>
       )}
 
-      {adminHubSezione === "pubblicati" && (
+      {adminHubSezione === "pubblicati" && isAdmin && (
         <section className="admin-hub-card">
           {posts
             .slice(0, postScreenshotVisibili)
@@ -8580,9 +8692,15 @@ setRicercaSpotted(e.target.value)
   </div>
 )}
 
-{/* Centro eventi: solo admin, sopra il Direct. */}
-{isAdmin && schermataDirect && paginaEventiAperta && (
-  <CentroEventi />
+{/* Centro eventi: admin, moderatori e collaboratori, sopra il Direct. */}
+{puoAccedereEventi && schermataDirect && paginaEventiAperta && (
+  <CentroEventi
+    ruolo={ruolo}
+    utente={{
+      uid: user?.uid || "",
+      nickname: savedNickname || ""
+    }}
+  />
 )}
 
 {/* Controllo dello spotted in corso: evita invii ripetuti. */}

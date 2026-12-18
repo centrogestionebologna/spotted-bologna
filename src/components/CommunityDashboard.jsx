@@ -103,6 +103,16 @@ const COLORI_AVATAR = [
 
 const chiaveUtente = (utente) => utente?.uid || utente?.id || "";
 
+const ETICHETTE_RUOLO = {
+  admin: "Admin",
+  moderatore: "Moderatore",
+  collaboratore: "Collaboratore",
+  user: "Utente"
+};
+
+const etichettaRuolo = (ruolo) =>
+  ETICHETTE_RUOLO[ruolo] || "Utente";
+
 const dataDaValore = (valore) => {
   if (!valore) return null;
 
@@ -300,6 +310,7 @@ function ModaleUtente({
   caricaDispositiviPush,
   toggleBan,
   eliminaUtente,
+  cambiaRuolo = async () => false,
   onClose,
   descriviNewsletter,
   descriviSiNo,
@@ -309,6 +320,11 @@ function ModaleUtente({
   const push =
     dispositiviPush[uid] ?? utente.pushDevices;
   const extra = altriDatiUtente(utente) || [];
+  const [ruoloScelto, setRuoloScelto] = useState(
+    utente.role || "user"
+  );
+  const [cambioRuoloInCorso, setCambioRuoloInCorso] =
+    useState(false);
 
   useEffect(() => {
     const gestisciTasto = (evento) => {
@@ -369,7 +385,7 @@ function ModaleUtente({
                     utente.role === "admin" ? "is-admin" : ""
                   }`}
                 >
-                  {utente.role === "admin" ? "Admin" : "Utente"}
+                  {etichettaRuolo(utente.role)}
                 </span>
 
                 <span
@@ -484,6 +500,48 @@ function ModaleUtente({
             </section>
           )}
 
+          {utente.role !== "admin" && (
+            <section className="community-modal-section">
+              <h4>Ruolo</h4>
+
+              <p className="community-modal-note">
+                Il collaboratore aggiunge e modifica i propri
+                eventi. Il moderatore gestisce Pending e approva
+                gli eventi in ingresso.
+              </p>
+
+              <select
+                className="community-role-select"
+                value={ruoloScelto}
+                disabled={cambioRuoloInCorso}
+                aria-label="Ruolo dell'utente"
+                onChange={async (evento) => {
+                  const nuovoRuolo = evento.target.value;
+                  setRuoloScelto(nuovoRuolo);
+                  setCambioRuoloInCorso(true);
+                  const salvato = await cambiaRuolo(
+                    uid,
+                    nuovoRuolo
+                  );
+                  if (!salvato) {
+                    setRuoloScelto(
+                      utente.role || "user"
+                    );
+                  }
+                  setCambioRuoloInCorso(false);
+                }}
+              >
+                <option value="user">Utente</option>
+                <option value="collaboratore">
+                  Collaboratore
+                </option>
+                <option value="moderatore">
+                  Moderatore
+                </option>
+              </select>
+            </section>
+          )}
+
           <section className="community-modal-section">
             <h4>Dati account</h4>
 
@@ -587,6 +645,7 @@ function CommunityDashboard({
   caricaDispositiviPush = () => {},
   toggleBan = () => {},
   eliminaUtente = () => {},
+  cambiaRuolo = async () => false,
   descriviNewsletter = (valore) =>
     opzioneNewsletter(valore).etichetta,
   descriviSiNo = (valore, predefinito = false) =>
@@ -674,18 +733,12 @@ function CommunityDashboard({
         if (!testo.includes(testoRicerca)) return false;
       }
 
-      if (
-        filtroRuolo === "admin" &&
-        utente.role !== "admin"
-      ) {
-        return false;
-      }
-
-      if (
-        filtroRuolo === "utenti" &&
-        utente.role === "admin"
-      ) {
-        return false;
+      if (filtroRuolo !== "tutti") {
+        if (filtroRuolo === "utenti") {
+          if (utente.role === "admin") return false;
+        } else if ((utente.role || "user") !== filtroRuolo) {
+          return false;
+        }
       }
 
       if (filtroStato === "attivi" && utente.banned) {
@@ -975,6 +1028,10 @@ function CommunityDashboard({
             >
               <option value="tutti">Tutti i ruoli</option>
               <option value="admin">Solo admin</option>
+              <option value="moderatore">Moderatori</option>
+              <option value="collaboratore">
+                Collaboratori
+              </option>
               <option value="utenti">Solo utenti</option>
             </select>
 
@@ -1114,9 +1171,7 @@ function CommunityDashboard({
                                   : "is-active"
                               }`}
                             >
-                              {utente.role === "admin"
-                                ? "Admin"
-                                : "Utente"}
+                              {etichettaRuolo(utente.role)}
                               {utente.banned ? " · bannato" : ""}
                             </span>
                           </td>
@@ -1569,6 +1624,7 @@ function CommunityDashboard({
           caricaDispositiviPush={caricaDispositiviPush}
           toggleBan={toggleBan}
           eliminaUtente={gestisciEliminazione}
+          cambiaRuolo={cambiaRuolo}
           onClose={() => setUtenteApertoId(null)}
           descriviNewsletter={descriviNewsletter}
           descriviSiNo={descriviSiNo}
