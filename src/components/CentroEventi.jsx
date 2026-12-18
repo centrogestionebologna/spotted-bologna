@@ -402,6 +402,11 @@ function CentroEventi() {
     useState("");
   const [gmailCollegato, setGmailCollegato] = useState(null);
 
+  const [frasiIa, setFrasiIa] = useState("");
+  const [salvandoFrasi, setSalvandoFrasi] = useState(false);
+  const [esitoFrasi, setEsitoFrasi] = useState("");
+  const [erroreFrasi, setErroreFrasi] = useState("");
+
   const [cartellaDrive, setCartellaDrive] = useState("");
   const [salvandoCartella, setSalvandoCartella] =
     useState(false);
@@ -505,6 +510,7 @@ function CentroEventi() {
           ? dati.gmailCollegato
           : null
       );
+      setFrasiIa(dati.istruzioni || "");
       setCartellaDrive(dati.cartellaDrive || "");
       setUltimoControlloDrive(
         dati.ultimoControlloDrive || ""
@@ -933,6 +939,43 @@ function CentroEventi() {
     await salvaMittenti(
       mittenti.filter((voce) => voce !== indirizzo)
     );
+  };
+
+  const salvaFrasiIa = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    setEsitoFrasi("");
+    setErroreFrasi("");
+    setSalvandoFrasi(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail/config",
+        {
+          method: "POST",
+          body: JSON.stringify({ istruzioni: frasiIa })
+        }
+      );
+
+      setFrasiIa(
+        typeof dati?.istruzioni === "string"
+          ? dati.istruzioni
+          : frasiIa
+      );
+      setEsitoFrasi(
+        "Frasi salvate. L'IA le usa nei prossimi controlli."
+      );
+    } catch (erroreSalvataggioFrasi) {
+      console.error(
+        "Errore nel salvataggio delle frasi per l'IA:",
+        erroreSalvataggioFrasi
+      );
+      setErroreFrasi(
+        erroreSalvataggioFrasi.message ||
+          "Non è stato possibile salvare le frasi."
+      );
+    } finally {
+      setSalvandoFrasi(false);
+    }
   };
 
   const importaGmail = async () => {
@@ -1385,6 +1428,60 @@ function CentroEventi() {
 
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
+          <h2>Frasi per l'IA</h2>
+        </div>
+
+        <p className="eventi-aiuto">
+          Scrivi una frase per riga. L'IA le segue quando crea gli
+          eventi da Gmail, Google Drive e dai link, per esempio per
+          scegliere la categoria o correggere il titolo. Esempio:
+          «Tutti gli eventi che vengono da example.com sono
+          discoteca».
+        </p>
+
+        <form
+          className="eventi-frasi-form"
+          onSubmit={salvaFrasiIa}
+        >
+          <textarea
+            value={frasiIa}
+            onChange={(evento) =>
+              setFrasiIa(evento.target.value)
+            }
+            placeholder={
+              "Tutti gli eventi che vengono da example.com sono discoteca\nMetti la categoria Aperitivo per gli eventi del giovedì"
+            }
+            aria-label="Frasi per l'IA che generano gli eventi"
+            rows={4}
+            maxLength={3000}
+            disabled={salvandoFrasi}
+          />
+          <button
+            type="submit"
+            className="eventi-btn eventi-btn-principale"
+            disabled={salvandoFrasi}
+          >
+            {salvandoFrasi
+              ? "Salvataggio..."
+              : "Salva frasi"}
+          </button>
+        </form>
+
+        {esitoFrasi && (
+          <p className="eventi-import-esito" role="status">
+            {esitoFrasi}
+          </p>
+        )}
+
+        {erroreFrasi && (
+          <p className="eventi-errore" role="alert">
+            {erroreFrasi}
+          </p>
+        )}
+      </section>
+
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
           <h2>Categorie</h2>
 
           <button
@@ -1573,8 +1670,8 @@ function CentroEventi() {
           pubblico (o reel) oppure di un file o una cartella Google
           Drive condivisi con «Chiunque abbia il link». Leggo il testo
           di documenti, fogli, presentazioni, file di testo, Word
-          (.docx) e PDF e creo gli eventi da controllare, come per le
-          newsletter.
+          (.docx), Excel (.xlsx) e PDF e creo gli eventi da
+          controllare, come per le newsletter.
         </p>
 
         <form

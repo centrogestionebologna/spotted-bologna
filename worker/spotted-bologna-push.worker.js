@@ -9507,6 +9507,27 @@ function ripulisciMittenti(valore) {
   return elencoMittenti(valore).join(",");
 }
 
+/*
+ * Frasi libere scritte dall'admin nel Centro eventi: una per riga,
+ * vengono date all'IA che genera gli eventi. Limite: 40 righe,
+ * 3000 caratteri.
+ */
+const ISTRUZIONI_EVENTI_CARATTERI_MASSIMI = 3000;
+
+function pulisciIstruzioniEventi(valore) {
+  return String(
+    valore === undefined || valore === null ? "" : valore
+  )
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((riga) => riga.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .slice(0, 40)
+    .join("\n")
+    .slice(0, ISTRUZIONI_EVENTI_CARATTERI_MASSIMI)
+    .trim();
+}
+
 async function leggiConfigGmailEventi({
   env,
   accessToken
@@ -9588,6 +9609,9 @@ async function leggiConfigGmailEventi({
     ),
     ultimoEsitoDrive: String(
       valoreFirestore(campi.ultimoEsitoDrive) || ""
+    ),
+    istruzioni: pulisciIstruzioniEventi(
+      valoreFirestore(campi.istruzioni) || ""
     )
   };
 }
@@ -9598,6 +9622,11 @@ async function salvaConfigGmailEventi({
   configurazione
 }) {
   const campi = {
+    istruzioni: {
+      stringValue: pulisciIstruzioniEventi(
+        configurazione.istruzioni || ""
+      )
+    },
     mittenti: {
       stringValue: configurazione.mittenti || ""
     },
@@ -9651,13 +9680,13 @@ async function salvaConfigGmailEventi({
 function promptEventiGmail({
   categorie,
   oggi,
-  massimoEventi = 10
+  massimoEventi = 10,
+  istruzioni = ""
 }) {
   const elenco = categorie
     .map((categoria) => categoria.nome)
     .join(", ");
-
-  return [
+  const righe = [
     "Sei l'assistente che trova eventi nelle newsletter ricevute dalla casella di Spotted Bologna (Bologna e provincia).",
     `Oggi è il ${oggi}.`,
     "Leggi il testo dell'email e rispondi solo con un oggetto JSON valido, senza altro testo:",
@@ -9671,7 +9700,20 @@ function promptEventiGmail({
     '- ripetizioni: solo se l\'email lo dice chiaramente. Formato: {"tipo":"settimanale","ogni":1,"giorni":[4],"fine":"","volte":0}. tipo: "giornaliera" (ogni N giorni), "settimanale" (ogni N settimane nei giorni indicati: 0=domenica, 1=lunedì, ..., 6=sabato), "mensile" (ogni N mesi). fine: AAAA-MM-GG o vuota. volte: 0 = senza limite.',
     "- Ignora pubblicità, offerte, sondaggi, saluti e testi senza eventi.",
     `- Se non trovi eventi, rispondi {"eventi":[]}. Massimo ${massimoEventi} eventi.`
-  ].join("\n");
+  ];
+  const frasi = pulisciIstruzioniEventi(istruzioni)
+    .split("\n")
+    .filter(Boolean);
+
+  if (frasi.length > 0) {
+    righe.push(
+      "Istruzioni dell'admin (seguile sempre e falle prevalere sulle regole qui sopra quando dicono come classificare, intitolare o descrivere un evento):",
+      ...frasi.map((frase) => `- ${frase}`),
+      "Se un'istruzione indica una categoria, usa esattamente quel nome di categoria anche se non è nell'elenco."
+    );
+  }
+
+  return righe.join("\n");
 }
 
 async function chiamaGeminiTesto({
@@ -11083,7 +11125,11 @@ async function estraiTestoPdf(bytes) {
   return risultato;
 }
 
-async function estraiTestoDocx(bytes) {
+/*
+ * Legge le voci di un file ZIP (Word, Excel): restituisce una mappa
+ * nome -> byte decompressi, solo per le voci che passano il filtro.
+ */
+async function leggiVociZip(bytes, filtro) {
   const vista = new DataView(
     bytes.buffer,
     bytes.byteOffset,
@@ -11102,15 +11148,18 @@ async function estraiTestoDocx(bytes) {
     }
   }
 
-  if (fineDirectory < 0) return "";
+  if (fineDirectory < 0) return {};
 
-  const numeroVoci = vista.getUint16(fineDirectory + 10, true);
+  const numeroVoci = vista.getUint16(
+    fineDirectory + 10,
+    true
+  );
   const inizioDirectory = vista.getUint32(
     fineDirectory + 16,
     true
   );
   let posizione = inizioDirectory;
-  let voce = null;
+  const voci = {};
 
   for (let k = 0; k < numeroVoci; k += 1) {
     if (
@@ -11127,7 +11176,10 @@ async function estraiTestoDocx(bytes) {
     );
     const lunghezzaNome = vista.getUint16(posizione + 28, true);
     const lunghezzaExtra = vista.getUint16(posizione + 30, true);
-    const lunghezzaCommento = vista.getUint16(posizione + 32, true);
+    const lunghezzaCommento = vista.getUint16(
+      posizione + 32,
+      true
+    );
     const offsetLocale = vista.getUint32(posizione + 42, true);
     const nome = new TextDecoder().decode(
       bytes.subarray(
@@ -11136,54 +11188,61 @@ async function estraiTestoDocx(bytes) {
       )
     );
 
-    if (nome === "word/document.xml") {
-      voce = {
-        metodo,
-        dimensioneCompressa,
-        offsetLocale
-      };
-      break;
-    }
-
     posizione +=
       46 + lunghezzaNome + lunghezzaExtra + lunghezzaCommento;
-  }
 
-  if (
-    !voce ||
-    voce.offsetLocale + 30 > bytes.length ||
-    vista.getUint32(voce.offsetLocale, true) !== 0x04034b50
-  ) {
-    return "";
-  }
+    if (filtro && !filtro(nome)) continue;
+    if (voci[nome]) continue;
 
-  const lunghezzaNomeLocale = vista.getUint16(
-    voce.offsetLocale + 26,
-    true
-  );
-  const lunghezzaExtraLocale = vista.getUint16(
-    voce.offsetLocale + 28,
-    true
-  );
-  const inizioDati =
-    voce.offsetLocale +
-    30 +
-    lunghezzaNomeLocale +
-    lunghezzaExtraLocale;
-  let dati = bytes.subarray(
-    inizioDati,
-    inizioDati + voce.dimensioneCompressa
-  );
-
-  if (voce.metodo === 8) {
-    try {
-      dati = await decomprimiBytes(dati, "deflate-raw");
-    } catch (errore) {
-      return "";
+    if (
+      offsetLocale + 30 > bytes.length ||
+      vista.getUint32(offsetLocale, true) !== 0x04034b50
+    ) {
+      continue;
     }
-  } else if (voce.metodo !== 0) {
-    return "";
+
+    const lunghezzaNomeLocale = vista.getUint16(
+      offsetLocale + 26,
+      true
+    );
+    const lunghezzaExtraLocale = vista.getUint16(
+      offsetLocale + 28,
+      true
+    );
+    const inizioDati =
+      offsetLocale +
+      30 +
+      lunghezzaNomeLocale +
+      lunghezzaExtraLocale;
+    let dati = bytes.subarray(
+      inizioDati,
+      inizioDati + dimensioneCompressa
+    );
+
+    try {
+      if (metodo === 8) {
+        dati = await decomprimiBytes(dati, "deflate-raw");
+      } else if (metodo !== 0) {
+        continue;
+      }
+    } catch (errore) {
+      continue;
+    }
+
+    voci[nome] = dati;
   }
+
+  return voci;
+}
+
+async function estraiTestoDocx(bytes) {
+  const voci = await leggiVociZip(
+    bytes,
+    (nome) => nome === "word/document.xml"
+  );
+  const dati = voci["word/document.xml"];
+
+  if (!dati) return "";
 
   let xml = new TextDecoder("utf-8").decode(dati);
 
@@ -11202,6 +11261,375 @@ async function estraiTestoDocx(bytes) {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+const FORMATI_DATA_EXCEL = new Set([
+  14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32,
+  33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58
+]);
+
+function formatoExcelInData(codice, formati) {
+  if (FORMATI_DATA_EXCEL.has(codice)) return true;
+
+  const formato = formati[codice] || "";
+
+  if (!formato) return false;
+
+  const senzaTesto = formato
+    .replace(/"[^"]*"/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\\./g, "");
+
+  return /[dmy]/i.test(senzaTesto);
+}
+
+function leggiStiliDataXlsx(xml) {
+  const testo = String(xml || "");
+  const formati = {};
+  const numFmt =
+    testo.match(/<numFmt\b[^>]*\/?>/gi) || [];
+
+  numFmt.forEach((tag) => {
+    const id = /\bnumFmtId="(\d+)"/i.exec(tag);
+    const codice = /\bformatCode="([^"]*)"/i.exec(tag);
+
+    if (id && codice) {
+      formati[Number(id[1])] = decodificaEntitaHtml(
+        codice[1]
+      );
+    }
+  });
+
+  const sezione = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/i.exec(
+    testo
+  );
+  const xfs = sezione
+    ? sezione[1].match(/<xf\b[^>]*\/?>/gi) || []
+    : [];
+
+  return xfs.map((tag) => {
+    const trovato = /\bnumFmtId="(\d+)"/i.exec(tag);
+    const id = trovato ? Number(trovato[1]) : 0;
+    return formatoExcelInData(id, formati);
+  });
+}
+
+function formattaDataExcel(seriale) {
+  const numero = Number(seriale);
+
+  if (!Number.isFinite(numero) || numero <= 0) {
+    return String(seriale);
+  }
+
+  const giorni = Math.floor(numero);
+  const frazione = numero - giorni;
+  const data = new Date(
+    Date.UTC(1899, 11, 30) + giorni * 86400000
+  );
+  const dueCifre = (valore) =>
+    String(valore).padStart(2, "0");
+  const minutiTotali = Math.round(frazione * 24 * 60);
+
+  if (minutiTotali >= 24 * 60) {
+    data.setUTCDate(data.getUTCDate() + 1);
+  }
+
+  const ora = Math.floor(
+    (minutiTotali % (24 * 60)) / 60
+  );
+  const minuti = minutiTotali % 60;
+
+  if (giorni < 1) {
+    return `${dueCifre(ora)}:${dueCifre(minuti)}`;
+  }
+
+  const giorno =
+    `${dueCifre(data.getUTCDate())}/` +
+    `${dueCifre(data.getUTCMonth() + 1)}/` +
+    `${data.getUTCFullYear()}`;
+
+  return minutiTotali > 0
+    ? `${giorno} ${dueCifre(ora)}:${dueCifre(minuti)}`
+    : giorno;
+}
+
+function leggiStringheCondiviseXlsx(xml) {
+  const blocchi =
+    String(xml || "").match(
+      /<si\b[^>]*>[\s\S]*?<\/si>/gi
+    ) || [];
+
+  return blocchi.map((blocco) => {
+    const pulito = blocco.replace(
+      /<rPh\b[\s\S]*?<\/rPh>/gi,
+      ""
+    );
+    const parti =
+      pulito.match(/<t\b[^>]*>[\s\S]*?<\/t>/gi) || [];
+
+    return parti
+      .map((parte) =>
+        decodificaEntitaHtml(
+          parte
+            .replace(/^<t\b[^>]*>/i, "")
+            .replace(/<\/t>$/i, "")
+        )
+      )
+      .join("");
+  });
+}
+
+function colonnaExcelIndice(riferimento) {
+  const lettere = /^([A-Z]+)/i.exec(
+    String(riferimento || "")
+  );
+
+  if (!lettere) return -1;
+
+  let indice = 0;
+
+  for (const carattere of lettere[1].toUpperCase()) {
+    indice =
+      indice * 26 + (carattere.charCodeAt(0) - 64);
+  }
+
+  return indice - 1;
+}
+
+function estraiRigheFoglioXlsx(xml, stringhe, stiliData) {
+  const righe = [];
+  const blocchiRiga =
+    String(xml || "").match(
+      /<row\b[^>]*>[\s\S]*?<\/row>/gi
+    ) || [];
+
+  for (const blocco of blocchiRiga) {
+    const celle =
+      blocco.match(
+        /<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/gi
+      ) || [];
+    const valori = [];
+    let ultimaColonna = -1;
+    let prossimaColonna = 0;
+
+    for (const cella of celle) {
+      const apertura = /^<c\b([^>]*)>/i.exec(cella);
+      const attributi = apertura ? apertura[1] : "";
+      const rifTrovato = /\br="([A-Z]+\d+)"/i.exec(
+        attributi
+      );
+      const tipoTrovato = /\bt="([^"]*)"/i.exec(
+        attributi
+      );
+      const stileTrovato = /\bs="(\d+)"/i.exec(
+        attributi
+      );
+      const tipo = tipoTrovato ? tipoTrovato[1] : "";
+      const stile = stileTrovato
+        ? Number(stileTrovato[1])
+        : 0;
+      const valoreTrovato = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(
+        cella
+      );
+      const valore = valoreTrovato
+        ? decodificaEntitaHtml(valoreTrovato[1])
+        : "";
+      let testo = "";
+
+      if (tipo === "s") {
+        const indice = Number(valore);
+        testo =
+          Number.isInteger(indice) &&
+          stringhe[indice] !== undefined
+            ? stringhe[indice]
+            : "";
+      } else if (tipo === "inlineStr") {
+        const inline =
+          /<is\b[^>]*>([\s\S]*?)<\/is>/i.exec(cella);
+        const parti = inline
+          ? inline[1].match(
+              /<t\b[^>]*>[\s\S]*?<\/t>/gi
+            ) || []
+          : [];
+
+        testo = parti
+          .map((parte) =>
+            decodificaEntitaHtml(
+              parte
+                .replace(/^<t\b[^>]*>/i, "")
+                .replace(/<\/t>$/i, "")
+            )
+          )
+          .join("");
+      } else if (tipo === "b") {
+        testo =
+          valore === "1"
+            ? "Sì"
+            : valore === "0"
+            ? "No"
+            : valore;
+      } else if (tipo === "str" || tipo === "e") {
+        testo = valore;
+      } else if (valore !== "") {
+        const numero = Number(valore);
+
+        if (
+          Number.isFinite(numero) &&
+          stiliData[stile]
+        ) {
+          testo = formattaDataExcel(numero);
+        } else {
+          testo = valore;
+        }
+      }
+
+      testo = testo
+        .replace(/\r/g, "")
+        .replace(/\n+/g, " ")
+        .trim();
+
+      const colonna =
+        rifTrovato && colonnaExcelIndice(rifTrovato[1]) >= 0
+          ? colonnaExcelIndice(rifTrovato[1])
+          : prossimaColonna;
+
+      prossimaColonna = colonna + 1;
+      valori[colonna] = testo;
+
+      if (colonna > ultimaColonna) {
+        ultimaColonna = colonna;
+      }
+    }
+
+    if (ultimaColonna < 0) continue;
+
+    const riga = [];
+
+    for (let i = 0; i <= ultimaColonna; i += 1) {
+      riga.push(valori[i] || "");
+    }
+
+    if (riga.some((valore) => valore !== "")) {
+      righe.push(riga.join("\t").replace(/\t+$/g, ""));
+    }
+  }
+
+  return righe;
+}
+
+function normalizzaPercorsoVoceXlsx(valore) {
+  let percorso = String(valore || "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+
+  if (!percorso.toLowerCase().startsWith("xl/")) {
+    percorso = `xl/${percorso}`;
+  }
+
+  return percorso;
+}
+
+/*
+ * Legge un file Excel (.xlsx): ogni foglio diventa testo, con le
+ * righe separate da a capo e le celle da tabulazione. Le date sono
+ * convertite da numero seriale a GG/MM/AAAA.
+ */
+async function estraiTestoXlsx(bytes) {
+  const voci = await leggiVociZip(bytes, (nome) =>
+    /^xl\/(workbook\.xml|_(?:rels\/workbook\.xml\.rels)|sharedStrings\.xml|styles\.xml|worksheets\/sheet\d+\.xml)$/i.test(
+      nome
+    )
+  );
+  const chiavi = Object.keys(voci);
+
+  if (chiavi.length === 0) return "";
+
+  const trovaVoce = (nome) =>
+    chiavi.find(
+      (chiave) => chiave.toLowerCase() === nome.toLowerCase()
+    );
+  const leggiXml = (nome) => {
+    const chiave = trovaVoce(nome);
+
+    return chiave
+      ? new TextDecoder("utf-8").decode(voci[chiave])
+      : "";
+  };
+  const stringhe = leggiStringheCondiviseXlsx(
+    leggiXml("xl/sharedStrings.xml")
+  );
+  const stiliData = leggiStiliDataXlsx(
+    leggiXml("xl/styles.xml")
+  );
+  const relazioni = {};
+
+  for (const tag of leggiXml(
+    "xl/_rels/workbook.xml.rels"
+  ).match(/<Relationship\b[^>]*\/?>/gi) || []) {
+    const id = /\bId="([^"]+)"/i.exec(tag);
+    const target = /\bTarget="([^"]+)"/i.exec(tag);
+
+    if (id && target) {
+      relazioni[id[1]] = decodificaEntitaHtml(target[1]);
+    }
+  }
+
+  const fogli = [];
+
+  for (const tag of leggiXml("xl/workbook.xml").match(
+    /<sheet\b[^>]*\/?>/gi
+  ) || []) {
+    const nome = /\bname="([^"]*)"/i.exec(tag);
+    const id = /\br:id="([^"]+)"/i.exec(tag);
+    const target = id ? relazioni[id[1]] : "";
+
+    if (!target) continue;
+
+    fogli.push({
+      nome: nome ? decodificaEntitaHtml(nome[1]) : "",
+      percorso: normalizzaPercorsoVoceXlsx(target)
+    });
+  }
+
+  if (fogli.length === 0) {
+    chiavi
+      .filter((chiave) =>
+        /^xl\/worksheets\/sheet\d+\.xml$/i.test(chiave)
+      )
+      .sort((a, b) =>
+        a.localeCompare(b, "en", { numeric: true })
+      )
+      .forEach((chiave, indice) =>
+        fogli.push({
+          nome: `Foglio ${indice + 1}`,
+          percorso: chiave
+        })
+      );
+  }
+
+  const parti = [];
+
+  fogli.forEach((foglio, indice) => {
+    const xml = leggiXml(foglio.percorso);
+
+    if (!xml) return;
+
+    const righe = estraiRigheFoglioXlsx(
+      xml,
+      stringhe,
+      stiliData
+    );
+
+    if (righe.length === 0) return;
+
+    parti.push(
+      `Foglio: ${
+        foglio.nome || `Foglio ${indice + 1}`
+      }\n${righe.join("\n")}`
+    );
+  });
+
+  return parti.join("\n\n").trim();
 }
 
 async function scaricaTestoGoogleDrive(url, info, nomeFile) {
@@ -11364,6 +11792,21 @@ async function scaricaTestoGoogleDrive(url, info, nomeFile) {
       continue;
     }
 
+    if (
+      inizioZip &&
+      (est === "xlsx" ||
+        tipoContenuto.includes("spreadsheetml"))
+    ) {
+      const testo = await estraiTestoXlsx(bytes);
+
+      if (testo) return { testo, tipoContenuto };
+
+      ultimoErrore =
+        "Non riesco a leggere questo file Excel. Prova a caricarlo come Foglio Google.";
+      formatoNonSupportato = true;
+      continue;
+    }
+
     let testo = testoDaBytesText(bytes);
 
     if (
@@ -11396,7 +11839,7 @@ async function scaricaTestoGoogleDrive(url, info, nomeFile) {
 
     formatoNonSupportato = true;
     ultimoErrore =
-      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx) o PDF.";
+      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx), Excel (.xlsx) o PDF.";
   }
 
   if (nonPubblico) {
@@ -11408,7 +11851,7 @@ async function scaricaTestoGoogleDrive(url, info, nomeFile) {
 
   if (formatoNonSupportato && !ultimoErrore) {
     ultimoErrore =
-      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx) o PDF.";
+      "Questo tipo di file non è supportato: usa Documenti Google, Fogli Google, Presentazioni, file di testo (.txt, .md, .csv), Word (.docx), Excel (.xlsx) o PDF.";
   }
 
   throw erroreImportBrowser(
@@ -11866,7 +12309,8 @@ async function creaEventiDaContenuto({
   contenuto,
   origine = "browser",
   messaggioVuoto = "Nessun evento trovato in questa pagina.",
-  massimoEventi = 10
+  massimoEventi = 10,
+  istruzioni = ""
 }) {
   const configurazioneIA =
     await leggiConfigurazioneModerazione({
@@ -11954,7 +12398,8 @@ async function creaEventiDaContenuto({
   const sistema = promptEventiGmail({
     categorie: [...predefinite, ...personalizzate],
     oggi,
-    massimoEventi
+    massimoEventi,
+    istruzioni
   });
   const rispostaIA = await generaEventiConIA({
     env,
@@ -12102,11 +12547,16 @@ async function importaEventiDaBrowser({
 }) {
   const urlPulita = pulisciUrlEvento(url);
   const contenuto = await contenutoDaLinkEventi(urlPulita);
+  const configGmail = await leggiConfigGmailEventi({
+    env,
+    accessToken
+  });
   const esito = await creaEventiDaContenuto({
     env,
     accessToken,
     contenuto,
-    origine: "browser"
+    origine: "browser",
+    istruzioni: configGmail.istruzioni
   });
 
   return {
@@ -12184,7 +12634,8 @@ async function importaEventiDrive({
         origine: "drive",
         messaggioVuoto:
           "Nessun evento trovato nei file della cartella.",
-        massimoEventi: EVENTI_MASSIMI_DRIVE
+        massimoEventi: EVENTI_MASSIMI_DRIVE,
+        istruzioni: configGmail.istruzioni
       });
       esito.tipo = "google-drive";
       esito.url = link;
@@ -12420,7 +12871,8 @@ async function importaEventiGmail({
 
   const sistema = promptEventiGmail({
     categorie: [...predefinite, ...personalizzate],
-    oggi
+    oggi,
+    istruzioni: configGmail.istruzioni
   });
 
   let elaborati = 0;
@@ -13317,7 +13769,8 @@ export default {
               ultimoControlloDrive:
                 configGmail.ultimoControlloDrive,
               ultimoEsitoDrive:
-                configGmail.ultimoEsitoDrive
+                configGmail.ultimoEsitoDrive,
+              istruzioni: configGmail.istruzioni
             },
             200,
             origin,
@@ -13354,6 +13807,12 @@ export default {
           }
         }
 
+        if (corpo.istruzioni !== undefined) {
+          configGmail.istruzioni = pulisciIstruzioniEventi(
+            corpo.istruzioni
+          );
+        }
+
         await salvaConfigGmailEventi({
           env,
           accessToken,
@@ -13367,7 +13826,8 @@ export default {
               configGmail.mittenti
             ),
             cartellaDrive:
-              configGmail.cartellaDrive
+              configGmail.cartellaDrive,
+            istruzioni: configGmail.istruzioni
           },
           200,
           origin,
