@@ -6,6 +6,8 @@ import {
   useState
 } from "react";
 
+import { createPortal } from "react-dom";
+
 import { auth } from "../firebase";
 import MappaEventi from "./MappaEventi";
 import {
@@ -784,6 +786,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
   const [eventi, setEventi] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
+  const [categorieEliminate, setCategorieEliminate] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState("");
 
@@ -871,6 +874,12 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         Array.isArray(dati.eventi) ? dati.eventi : []
       ).map((evento) => ({ ...evento }));
 
+      setCategorieEliminate(
+        (Array.isArray(dati.categorieEliminate)
+          ? dati.categorieEliminate
+          : []
+        ).map((id) => String(id || ""))
+      );
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
       setErrore("");
@@ -926,12 +935,23 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   }, [caricaConfigGmail, isAdmin]);
 
   const categorie = useMemo(() => {
-    const elenco = CATEGORIE_PREDEFINITE.map((categoria) => ({
+    const eliminate = new Set(categorieEliminate);
+    const customAttive = categorieCustom.filter(
+      (categoria) => !eliminate.has(categoria.id)
+    );
+    const customIds = new Set(
+      customAttive.map((categoria) => categoria.id)
+    );
+    const elenco = CATEGORIE_PREDEFINITE.filter(
+      (categoria) =>
+        !eliminate.has(categoria.id) &&
+        !customIds.has(categoria.id)
+    ).map((categoria) => ({
       ...categoria,
       predefinita: true
     }));
 
-    categorieCustom.forEach((categoria) => {
+    customAttive.forEach((categoria) => {
       elenco.push({
         id: categoria.id,
         nome: categoria.nome,
@@ -940,7 +960,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     });
 
     return elenco;
-  }, [categorieCustom]);
+  }, [categorieCustom, categorieEliminate]);
 
   const nomiCategorie = useMemo(() => {
     const mappa = new Map();
@@ -1797,8 +1817,6 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   };
 
   const eliminaCategoria = async (categoria) => {
-    if (categoria.predefinita) return;
-
     if (
       !window.confirm(
         `Rimuovere la categoria "${categoria.nome}"? Gli eventi restano, ma senza categoria.`
@@ -1812,7 +1830,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         "/eventi/categorie/elimina",
         {
           method: "POST",
-          body: JSON.stringify({ id: categoria.id })
+          body: JSON.stringify({
+            id: categoria.id,
+            nome: categoria.nome
+          })
         }
       );
 
@@ -1876,51 +1897,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         </div>
 
         <p className="eventi-aiuto">
-          Ogni giorno il Worker controlla da solo le newsletter in
-          Gmail e i file della cartella Google Drive. Gli eventi
-          trovati arrivano tra gli eventi con l'etichetta «Da
-          controllare».
+          Ogni giorno il Worker controlla da solo i file della
+          cartella Google Drive. Gli eventi trovati arrivano tra gli
+          eventi con l'etichetta «Da controllare».
         </p>
-
-        <div className="eventi-auto-riga">
-          <div className="eventi-auto-testo">
-            <strong>Gmail</strong>
-            <p className="eventi-aiuto">
-              {gmailCollegato === true
-                ? "Collegato in lettura."
-                : gmailCollegato === false
-                ? "Non collegato: mancano i segreti Gmail nel Worker."
-                : "Stato non letto."}{" "}
-              {ultimoControlloGmail
-                ? `Ultimo controllo: ${formattaControlloGmail(
-                    ultimoControlloGmail
-                  )}.`
-                : "Nessun controllo ancora."}{" "}
-              {ultimoEsitoGmail}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            className="eventi-btn"
-            onClick={importaGmail}
-            disabled={importando || salvandoMittente}
-          >
-            {importando ? "Controllo..." : "Controlla ora"}
-          </button>
-        </div>
-
-        {esitoImport && (
-          <p className="eventi-import-esito" role="status">
-            {esitoImport}
-          </p>
-        )}
-
-        {erroreImport && (
-          <p className="eventi-errore" role="alert">
-            {erroreImport}
-          </p>
-        )}
 
         <div className="eventi-auto-riga">
           <div className="eventi-auto-testo">
@@ -2011,7 +1991,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           eventi da Gmail, Google Drive e dai link, per esempio per
           scegliere la categoria o correggere il titolo. Esempio:
           «Tutti gli eventi che vengono da example.com sono
-          discoteca».
+          Dj set».
         </p>
 
         <form
@@ -2024,7 +2004,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
               setFrasiIa(evento.target.value)
             }
             placeholder={
-              "Tutti gli eventi che vengono da example.com sono discoteca\nMetti la categoria Aperitivo per gli eventi del giovedì"
+              "Tutti gli eventi che vengono da example.com sono Dj set\nMetti la categoria Aperitivo per gli eventi del giovedì"
             }
             aria-label="Frasi per l'IA che generano gli eventi"
             rows={4}
@@ -2115,7 +2095,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                 </span>
               </button>
 
-              {isAdmin && !categoria.predefinita && (
+              {isAdmin && (
                 <button
                   type="button"
                   className="eventi-categoria-rimuovi"
@@ -2172,17 +2152,6 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           role="group"
           aria-label="Filtra per giorno"
         >
-          <button
-            type="button"
-            className={`eventi-categoria${
-              giornoAttivo === "tutti" ? " is-attiva" : ""
-            }`}
-            onClick={() => setGiornoAttivo("tutti")}
-          >
-            Tutti
-            <span>{eventi.length}</span>
-          </button>
-
           {giorniDisponibili.map((iso) => (
             <button
               key={iso}
@@ -2191,7 +2160,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                 giornoAttivo === iso ? " is-attiva" : ""
               }`}
               aria-pressed={giornoAttivo === iso}
-              onClick={() => setGiornoAttivo(iso)}
+              onClick={() =>
+                setGiornoAttivo(
+                  giornoAttivo === iso ? "tutti" : iso
+                )
+              }
             >
               {etichettaGiornoBreve(iso, oggiCorrente)}
               <span>{conteggioGiorni.get(iso) || 0}</span>
@@ -2199,6 +2172,60 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           ))}
         </div>
       </section>
+
+      {isAdmin && (
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>Gmail (controllo manuale)</h2>
+          <span className="eventi-auto-ogni">Solo a mano</span>
+        </div>
+
+        <p className="eventi-aiuto">
+          Le email non vengono controllate in automatico. Tocca
+          «Controlla ora» per cercare eventi nelle newsletter.
+        </p>
+
+        <div className="eventi-auto-riga">
+          <div className="eventi-auto-testo">
+            <strong>Gmail</strong>
+            <p className="eventi-aiuto">
+              {gmailCollegato === true
+                ? "Collegato in lettura."
+                : gmailCollegato === false
+                ? "Non collegato: mancano i segreti Gmail nel Worker."
+                : "Stato non letto."}{" "}
+              {ultimoControlloGmail
+                ? `Ultimo controllo: ${formattaControlloGmail(
+                    ultimoControlloGmail
+                  )}.`
+                : "Nessun controllo ancora."}{" "}
+              {ultimoEsitoGmail}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="eventi-btn"
+            onClick={importaGmail}
+            disabled={importando || salvandoMittente}
+          >
+            {importando ? "Controllo..." : "Controlla ora"}
+          </button>
+        </div>
+
+        {esitoImport && (
+          <p className="eventi-import-esito" role="status">
+            {esitoImport}
+          </p>
+        )}
+
+        {erroreImport && (
+          <p className="eventi-errore" role="alert">
+            {erroreImport}
+          </p>
+        )}
+      </section>
+      )}
 
       {isAdmin && (
       <section className="eventi-sezione">
@@ -2318,7 +2345,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             onChange={(evento) =>
               setFraseBrowser(evento.target.value)
             }
-            placeholder="Frase per questo link (es. tutti gli eventi sono discoteca)"
+            placeholder="Frase per questo link (es. tutti gli eventi sono Dj set)"
             aria-label="Frase per l'IA valida solo per questo link"
             maxLength={500}
             disabled={importandoBrowser}
@@ -2337,7 +2364,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         <p className="eventi-aiuto">
           La frase accanto al link vale solo per questa importazione
           e ha la precedenza sulle frasi generali. Esempio: «Tutti
-          gli eventi sono discoteca».
+          gli eventi sono Dj set».
         </p>
 
         {esitoBrowser && (
@@ -2432,16 +2459,44 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           </div>
         )}
 
-        {eventoInModifica && (
-          <form
-            className="eventi-form"
-            onSubmit={salvaEvento}
-          >
-            <h3>
-              {eventoInModifica === "nuovo"
-                ? "Nuovo evento"
-                : "Modifica evento"}
-            </h3>
+        {eventoInModifica &&
+          createPortal(
+            <div
+              className="eventi-modale-sfondo"
+              onMouseDown={(evento) => {
+                if (evento.target === evento.currentTarget) {
+                  chiudiForm();
+                }
+              }}
+            >
+              <form
+                className="eventi-form eventi-modale"
+                role="dialog"
+                aria-modal="true"
+                aria-label={
+                  eventoInModifica === "nuovo"
+                    ? "Nuovo evento"
+                    : "Modifica evento"
+                }
+                onSubmit={salvaEvento}
+              >
+            <div className="eventi-modale-testa">
+              <h3>
+                {eventoInModifica === "nuovo"
+                  ? "Nuovo evento"
+                  : "Modifica evento"}
+              </h3>
+
+              <button
+                type="button"
+                className="eventi-modale-chiudi"
+                aria-label="Chiudi"
+                onClick={chiudiForm}
+                disabled={salvataggio}
+              >
+                ×
+              </button>
+            </div>
 
             {!isAdmin && (
               <p className="eventi-aiuto">
@@ -2809,8 +2864,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                 Annulla
               </button>
             </div>
-          </form>
-        )}
+              </form>
+            </div>,
+            document.body
+          )}
 
         {caricamento && (
           <p className="eventi-vuoto">
@@ -2836,10 +2893,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           </p>
         )}
 
-        {!caricamento &&
-          eventiFiltrati.map((evento) => (
-            <article
-              key={evento.id}
+        {!caricamento && eventiFiltrati.length > 0 && (
+          <div className="eventi-lista">
+            {eventiFiltrati.map((evento) => (
+              <article
+                key={evento.id}
               className={`evento-card${
                 evento.prossime.length === 0
                   ? " is-concluso"
@@ -2943,8 +3001,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                   </p>
                 )}
 
-            </article>
-          ))}
+              </article>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

@@ -9448,13 +9448,13 @@ async function gestisciScritturaDati(request, env) {
 }
 
 /* ------------------------------------------------------------------ *
- * Centro eventi: import automatico dalle newsletter Gmail
+ * Centro eventi: import degli eventi
  *
- * Il Worker legge le newsletter recenti dalla casella Gmail
- * collegata (solo lettura), fa estrarre gli eventi all'IA gia'
- * configurata per la moderazione e li salva nella collezione
- * "eventi" con stato "inAttesa". Cosi' l'admin li controlla nel
- * Centro eventi prima di approvarli.
+ * In automatico il Worker controlla ogni giorno solo la cartella
+ * Google Drive condivisa. Gmail si puo' controllare a mano dal
+ * Centro eventi. L'IA gia' configurata per la moderazione estrae gli
+ * eventi e li salva nella collezione "eventi" con stato "inAttesa".
+ * Cosi' l'admin li controlla nel Centro eventi prima di approvarli.
  * ------------------------------------------------------------------ */
 
 const GMAIL_MESSAGGI_MASSIMI = 10;
@@ -9468,14 +9468,72 @@ const DRIVE_IMPRONTE_MASSIME = 50;
 const TIMEOUT_IA_EVENTI_MS = 45000;
 
 const CATEGORIE_EVENTI_PREDEFINITE = [
-  { id: "corsa", nome: "Corsa" },
-  { id: "pallavolo", nome: "Pallavolo" },
-  { id: "cene-sociali", nome: "Cene sociali" },
-  { id: "discoteca", nome: "Discoteca" },
-  { id: "aperitivo", nome: "Aperitivo" },
-  { id: "trekking", nome: "Trekking" },
-  { id: "cinema", nome: "Cinema" },
-  { id: "concerto", nome: "Concerto" }
+  {
+    id: "serate-a-tema",
+    nome: "Serate a tema",
+    descrizione:
+      "karaoke, quiz, giochi da tavolo, escape room, giochi, meetup, tandem linguistici, open mic, cabaret e stand up comedy"
+  },
+  {
+    id: "dj-set",
+    nome: "Dj set",
+    descrizione:
+      "serate in discoteca e club, feste e party, DJ set in locali e beach bar, serate elettronica/techno/house/reggaeton, feste di Capodanno e Halloween in locale"
+  },
+  {
+    id: "musica-live",
+    nome: "Musica live",
+    descrizione:
+      "concerti di ogni genere: pop, rock, jazz, classica, indie, folk, metal, rap/hip hop; festival musicali, opera e lirica, musica dal vivo nei locali, serate con band e cantautori, concerti nelle piazze e nei parchi"
+  },
+  {
+    id: "arte-e-cultura",
+    nome: "Arte e cultura",
+    descrizione:
+      "mostre, musei e aperture speciali, gallerie e vernissage, fotografia, teatro e musical, danza e balletto, circo e arti di strada, presentazioni di libri e reading, poesia, fumetti e illustrazione, architettura e design, visite guidate e tour storici, rievocazioni storiche, conferenze, talk, dibattiti, festival della scienza, astronomia"
+  },
+  {
+    id: "cinema",
+    nome: "Cinema",
+    descrizione:
+      "anteprime, rassegne, cinema all'aperto, festival del cinema, proiezioni speciali, cineforum, documentari"
+  },
+  {
+    id: "cibo",
+    nome: "Cibo",
+    descrizione:
+      "street food, festival gastronomici, degustazioni di vino, birra, olio, formaggi e cioccolato, corsi di cucina, cene evento e chef ospiti, mercati contadini e dei produttori, brunch"
+  },
+  {
+    id: "aperitivo",
+    nome: "Aperitivo",
+    descrizione:
+      "aperitivi a tema, aperitivi con musica, serate nei locali con drink, wine bar, happy hour, serate di cocktail"
+  },
+  {
+    id: "sport",
+    nome: "Sport",
+    descrizione:
+      "partite e eventi sportivi come calcio, basket, pallavolo e rugby, tornei amatoriali, ciclismo e cicloturismo, sport acquatici, arti marziali, yoga, pilates e meditazione, fitness all'aperto, eSport e gaming"
+  },
+  {
+    id: "corsa",
+    nome: "Corsa",
+    descrizione:
+      "maratone e mezze maratone, corse non competitive e camminate di beneficenza, corse in notturna, trail running, staffette, gruppi di corsa"
+  },
+  {
+    id: "trekking",
+    nome: "Trekking",
+    descrizione:
+      "escursioni e passeggiate guidate, gite in natura, birdwatching, eventi nei parchi e in montagna, picnic all'aperto, eventi in spiaggia o al lago"
+  },
+  {
+    id: "festivita-mercatini-fiere-e-sagre",
+    nome: "Festività, mercatini, fiere e sagre",
+    descrizione:
+      "Natale e Capodanno, Carnevale, Pasqua, Halloween, feste patronali, eventi religiosi e tradizionali, mercatini di Natale, vintage, antiquariato e artigianato, fiere di settore, libri e hobby, sagre e feste di paese, swap party e mercatini dell'usato, eventi di quartiere"
+  }
 ];
 
 function gmailConfigurato(env) {
@@ -9861,6 +9919,74 @@ async function salvaConfigGmailEventi({
   });
 }
 
+/*
+ * Categorie attive: le predefinite non eliminate, piu' quelle
+ * personalizzate create dall'admin. Le categorie eliminate restano
+ * fuori anche se un evento o l'IA le propone di nuovo.
+ */
+async function leggiCategorieEventiAttive({
+  env,
+  accessToken
+}) {
+  const eliminate = new Set();
+  const personalizzate = [];
+
+  try {
+    const documentiEliminati =
+      await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso: "eventiCategorieEliminate"
+      });
+
+    documentiEliminati.forEach((documento) => {
+      const id = String(documento.name || "")
+        .split("/")
+        .pop();
+
+      if (id) eliminate.add(id);
+    });
+  } catch (errore) {
+    console.warn(
+      "Categorie eliminate non lette:",
+      errore.message
+    );
+  }
+
+  try {
+    const documentiCategorie =
+      await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso: "eventiCategorie"
+      });
+
+    documentiCategorie.forEach((documento) => {
+      const id = String(documento.name || "")
+        .split("/")
+        .pop();
+      const nome = String(
+        valoreFirestore(documento.fields?.nome) || ""
+      ).trim();
+
+      if (id && nome && !eliminate.has(id)) {
+        personalizzate.push({ id, nome });
+      }
+    });
+  } catch (errore) {
+    console.warn(
+      "Categorie eventi non lette:",
+      errore.message
+    );
+  }
+
+  const predefinite = CATEGORIE_EVENTI_PREDEFINITE.filter(
+    (categoria) => !eliminate.has(categoria.id)
+  );
+
+  return { predefinite, personalizzate, eliminate };
+}
+
 function promptEventiGmail({
   categorie,
   oggi,
@@ -9869,8 +9995,12 @@ function promptEventiGmail({
   istruzioniLink = ""
 }) {
   const elenco = categorie
-    .map((categoria) => categoria.nome)
-    .join(", ");
+    .map((categoria) =>
+      categoria.descrizione
+        ? `${categoria.nome} (${categoria.descrizione})`
+        : categoria.nome
+    )
+    .join("; ");
   const righe = [
     "Sei l'assistente che trova eventi nelle newsletter ricevute dalla casella di Spotted Bologna (Bologna e provincia).",
     `Oggi è il ${oggi}.`,
@@ -9881,7 +10011,7 @@ function promptEventiGmail({
     "- data: formato AAAA-MM-GG. Se manca l'anno, usa l'anno di oggi oppure il prossimo se la data è già passata.",
     "- ora: formato HH:MM se indicata, altrimenti stringa vuota.",
     "- oraFine: formato HH:MM solo se l'email indica l'orario di fine, altrimenti stringa vuota.",
-    `- categorie: elenco di 1 o 2 categorie scelte tra queste: ${elenco}. Metti due categorie solo se l'evento rientra davvero in entrambe (es. cena + discoteca, concerto + discoteca). Se nessuna va bene, scrivi un nome breve in italiano.`,
+    `- categorie: elenco di 1 o 2 categorie scelte tra queste: ${elenco}. Usa il nome esatto di una di queste categorie e non inventarne di nuove. Metti due categorie solo se l'evento rientra davvero in entrambe (es. cibo + dj set, musica live + dj set).`,
     "- luogo: nome del locale, della struttura o della piazza con la via se c'è (es. «Montagnola, Bologna» o «Via Indipendenza 1, Bologna»). Non inventare l'indirizzo se non è scritto nel testo.",
     "- Se un evento non ha un luogo (nemmeno il nome del posto), non inserirlo nell'elenco.",
     "- descrizione: massimo due frasi.",
@@ -10667,6 +10797,7 @@ async function risolviCategorieEvento({
   nomi,
   predefinite,
   personalizzate,
+  eliminate = new Set(),
   env,
   accessToken
 }) {
@@ -10680,6 +10811,7 @@ async function risolviCategorieEvento({
     });
 
     if (!risolta) continue;
+    if (risolta.nuova && eliminate.has(risolta.id)) continue;
 
     if (risolta.nuova) {
       try {
@@ -12935,37 +13067,8 @@ async function creaEventiDaContenuto({
     );
   }
 
-  const predefinite = CATEGORIE_EVENTI_PREDEFINITE;
-  const personalizzate = [];
-
-  try {
-    const documentiCategorie =
-      await leggiCollezioneConServiceAccount({
-        env,
-        accessToken,
-        percorso: "eventiCategorie"
-      });
-
-    documentiCategorie.forEach((documento) => {
-      const nome = String(
-        valoreFirestore(documento.fields?.nome) || ""
-      ).trim();
-
-      if (nome) {
-        personalizzate.push({
-          id: String(documento.name || "")
-            .split("/")
-            .pop(),
-          nome
-        });
-      }
-    });
-  } catch (errore) {
-    console.warn(
-      "Categorie eventi non lette:",
-      errore.message
-    );
-  }
+  const { predefinite, personalizzate, eliminate } =
+    await leggiCategorieEventiAttive({ env, accessToken });
 
   const eventiEsistenti = [];
 
@@ -13057,6 +13160,7 @@ async function creaEventiDaContenuto({
       nomi: evento.categorie,
       predefinite,
       personalizzate,
+      eliminate,
       env,
       accessToken
     });
@@ -13336,38 +13440,8 @@ async function importaEventiGmail({
     );
   }
 
-  const predefinite =
-    CATEGORIE_EVENTI_PREDEFINITE;
-  const personalizzate = [];
-
-  try {
-    const documentiCategorie =
-      await leggiCollezioneConServiceAccount({
-        env,
-        accessToken,
-        percorso: "eventiCategorie"
-      });
-
-    documentiCategorie.forEach((documento) => {
-      const nome = String(
-        valoreFirestore(documento.fields?.nome) || ""
-      ).trim();
-
-      if (nome) {
-        personalizzate.push({
-          id: String(documento.name || "")
-            .split("/")
-            .pop(),
-          nome
-        });
-      }
-    });
-  } catch (errore) {
-    console.warn(
-      "Categorie eventi non lette:",
-      errore.message
-    );
-  }
+  const { predefinite, personalizzate, eliminate } =
+    await leggiCategorieEventiAttive({ env, accessToken });
 
   const chiaviEsistenti = new Set();
 
@@ -13617,6 +13691,7 @@ async function importaEventiGmail({
         nomi: evento.categorie,
         predefinite,
         personalizzate,
+        eliminate,
         env,
         accessToken
       });
@@ -13715,57 +13790,6 @@ async function importaEventiGmail({
   return esito;
 }
 
-/* Controllo automatico: una volta ogni 20 ore circa. */
-async function importaEventiGmailAutomatica(env) {
-  if (!gmailConfigurato(env)) return;
-
-  const serviceAccount = JSON.parse(
-    env.FIREBASE_SERVICE_ACCOUNT
-  );
-  const accessToken = await ottieniAccessToken(
-    serviceAccount
-  );
-  const configGmail = await leggiConfigGmailEventi({
-    env,
-    accessToken
-  });
-
-  if (configGmail.ultimoControllo) {
-    const ultimo = Date.parse(
-      configGmail.ultimoControllo
-    );
-
-    if (
-      Number.isFinite(ultimo) &&
-      Date.now() - ultimo <
-        ORE_INTERVALLO_GMAIL * 60 * 60 * 1000
-    ) {
-      return;
-    }
-  }
-
-  const configurazioneIA =
-    await leggiConfigurazioneModerazione({
-      env,
-      accessToken
-    });
-
-  if (
-    !moderazioneDisponibile({
-      env,
-      configurazione: configurazioneIA
-    })
-  ) {
-    return;
-  }
-
-  await importaEventiGmail({
-    env,
-    accessToken,
-    opzioni: { giorni: 2, massimoMessaggi: 5 }
-  });
-}
-
 /* Controllo automatico della cartella Drive: circa una volta al giorno. */
 async function importaEventiDriveAutomatica(env) {
   const serviceAccount = JSON.parse(
@@ -13818,20 +13842,10 @@ async function importaEventiDriveAutomatica(env) {
 }
 
 /*
- * Controllo giornaliero di Gmail e Google Drive. I due controlli
- * girano uno dopo l'altro perche' salvano lo stesso documento di
- * configurazione.
+ * Controllo giornaliero automatico: solo la cartella Google Drive.
+ * Gmail si controlla solo a mano dal Centro eventi.
  */
 async function eseguiControlliAutomaticiEventi(env) {
-  try {
-    await importaEventiGmailAutomatica(env);
-  } catch (errore) {
-    console.error(
-      "Errore controllo automatico Gmail:",
-      errore
-    );
-  }
-
   try {
     await importaEventiDriveAutomatica(env);
   } catch (errore) {
@@ -15006,8 +15020,9 @@ export default {
       );
 
     /*
-     * Una volta al giorno cerca eventi nelle newsletter Gmail e
-     * nella cartella Google Drive, e li salva come "inAttesa".
+     * Una volta al giorno cerca eventi nella cartella Google Drive
+     * condivisa e li salva come "inAttesa". Le email non si
+     * controllano in automatico.
      */
     const controlliEventi =
       eseguiControlliAutomaticiEventi(env).catch(
@@ -15460,19 +15475,27 @@ export default {
         const accessToken = await ottieniAccessToken(
           serviceAccount
         );
-        const [documentiEventi, documentiCategorie] =
-          await Promise.all([
-            leggiCollezioneConServiceAccount({
-              env,
-              accessToken,
-              percorso: "eventi"
-            }),
-            leggiCollezioneConServiceAccount({
-              env,
-              accessToken,
-              percorso: "eventiCategorie"
-            })
-          ]);
+        const [
+          documentiEventi,
+          documentiCategorie,
+          documentiEliminati
+        ] = await Promise.all([
+          leggiCollezioneConServiceAccount({
+            env,
+            accessToken,
+            percorso: "eventi"
+          }),
+          leggiCollezioneConServiceAccount({
+            env,
+            accessToken,
+            percorso: "eventiCategorie"
+          }),
+          leggiCollezioneConServiceAccount({
+            env,
+            accessToken,
+            percorso: "eventiCategorieEliminate"
+          })
+        ]);
 
         return rispostaJson(
           {
@@ -15480,7 +15503,14 @@ export default {
             eventi: eventiDaDocumenti(documentiEventi),
             categorie: eventiDaDocumenti(
               documentiCategorie
-            )
+            ),
+            categorieEliminate: documentiEliminati
+              .map((documento) =>
+                String(documento.name || "")
+                  .split("/")
+                  .pop()
+              )
+              .filter(Boolean)
           },
           200,
           origin,
@@ -16158,6 +16188,15 @@ export default {
           campiAggiornati: ["nome", "createdAt"]
         });
 
+        /* Se la categoria era stata eliminata, ora torna attiva. */
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorieEliminate/${encodeURIComponent(
+            id
+          )}`
+        });
+
         return rispostaJson(
           { success: true, id },
           200,
@@ -16212,6 +16251,9 @@ export default {
           .json()
           .catch(() => ({}));
         const id = String(corpo.id || "").trim();
+        const nome = String(corpo.nome || "")
+          .trim()
+          .slice(0, 40);
 
         if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(id)) {
           return rispostaJson(
@@ -16238,6 +16280,26 @@ export default {
           percorso: `eventiCategorie/${encodeURIComponent(
             id
           )}`
+        });
+
+        /*
+         * Vale anche per le categorie predefinite: il segnaposto
+         * eliminato le toglie dal Centro eventi e dall'IA finche'
+         * l'admin non ne crea una nuova con lo stesso nome.
+         */
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventiCategorieEliminate/${encodeURIComponent(
+            id
+          )}`,
+          fields: {
+            nome: { stringValue: nome },
+            eliminataAt: {
+              stringValue: new Date().toISOString()
+            }
+          },
+          campiAggiornati: ["nome", "eliminataAt"]
         });
 
         return rispostaJson(

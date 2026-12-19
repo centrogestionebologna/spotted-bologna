@@ -4,14 +4,72 @@
  */
 
 export const CATEGORIE_PREDEFINITE = [
-  { id: "corsa", nome: "Corsa" },
-  { id: "pallavolo", nome: "Pallavolo" },
-  { id: "cene-sociali", nome: "Cene sociali" },
-  { id: "discoteca", nome: "Discoteca" },
-  { id: "aperitivo", nome: "Aperitivo" },
-  { id: "trekking", nome: "Trekking" },
-  { id: "cinema", nome: "Cinema" },
-  { id: "concerto", nome: "Concerto" }
+  {
+    id: "serate-a-tema",
+    nome: "Serate a tema",
+    descrizione:
+      "karaoke, quiz, giochi da tavolo, escape room, giochi, meetup, tandem linguistici, open mic, cabaret e stand up comedy"
+  },
+  {
+    id: "dj-set",
+    nome: "Dj set",
+    descrizione:
+      "serate in discoteca e club, feste e party, DJ set in locali e beach bar, serate elettronica/techno/house/reggaeton, feste di Capodanno e Halloween in locale"
+  },
+  {
+    id: "musica-live",
+    nome: "Musica live",
+    descrizione:
+      "concerti di ogni genere: pop, rock, jazz, classica, indie, folk, metal, rap/hip hop; festival musicali, opera e lirica, musica dal vivo nei locali, serate con band e cantautori, concerti nelle piazze e nei parchi"
+  },
+  {
+    id: "arte-e-cultura",
+    nome: "Arte e cultura",
+    descrizione:
+      "mostre, musei e aperture speciali, gallerie e vernissage, fotografia, teatro e musical, danza e balletto, circo e arti di strada, presentazioni di libri e reading, poesia, fumetti e illustrazione, architettura e design, visite guidate e tour storici, rievocazioni storiche, conferenze, talk, dibattiti, festival della scienza, astronomia"
+  },
+  {
+    id: "cinema",
+    nome: "Cinema",
+    descrizione:
+      "anteprime, rassegne, cinema all'aperto, festival del cinema, proiezioni speciali, cineforum, documentari"
+  },
+  {
+    id: "cibo",
+    nome: "Cibo",
+    descrizione:
+      "street food, festival gastronomici, degustazioni di vino, birra, olio, formaggi e cioccolato, corsi di cucina, cene evento e chef ospiti, mercati contadini e dei produttori, brunch"
+  },
+  {
+    id: "aperitivo",
+    nome: "Aperitivo",
+    descrizione:
+      "aperitivi a tema, aperitivi con musica, serate nei locali con drink, wine bar, happy hour, serate di cocktail"
+  },
+  {
+    id: "sport",
+    nome: "Sport",
+    descrizione:
+      "partite e eventi sportivi come calcio, basket, pallavolo e rugby, tornei amatoriali, ciclismo e cicloturismo, sport acquatici, arti marziali, yoga, pilates e meditazione, fitness all'aperto, eSport e gaming"
+  },
+  {
+    id: "corsa",
+    nome: "Corsa",
+    descrizione:
+      "maratone e mezze maratone, corse non competitive e camminate di beneficenza, corse in notturna, trail running, staffette, gruppi di corsa"
+  },
+  {
+    id: "trekking",
+    nome: "Trekking",
+    descrizione:
+      "escursioni e passeggiate guidate, gite in natura, birdwatching, eventi nei parchi e in montagna, picnic all'aperto, eventi in spiaggia o al lago"
+  },
+  {
+    id: "festivita-mercatini-fiere-e-sagre",
+    nome: "Festività, mercatini, fiere e sagre",
+    descrizione:
+      "Natale e Capodanno, Carnevale, Pasqua, Halloween, feste patronali, eventi religiosi e tradizionali, mercatini di Natale, vintage, antiquariato e artigianato, fiere di settore, libri e hobby, sagre e feste di paese, swap party e mercatini dell'usato, eventi di quartiere"
+  }
 ];
 
 export const GIORNI_SETTIMANA = [

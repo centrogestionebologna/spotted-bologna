@@ -11313,18 +11313,29 @@ details summary {
 
 .eventi-categorie {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px;
+
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.eventi-categorie::-webkit-scrollbar {
+  display: none;
 }
 
 .eventi-categoria-wrap {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 2px;
 }
 
 .eventi-categoria {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
 
@@ -11337,6 +11348,7 @@ details summary {
   color: #c9c9d2;
   font-size: 12.5px;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -11414,6 +11426,62 @@ details summary {
   border: 1px solid #2b2b33;
   border-radius: 12px;
   background: #101014;
+}
+
+.eventi-modale-sfondo {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+
+  padding: 18px 10px 28px;
+
+  background: rgba(0, 0, 0, 0.74);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.eventi-modale {
+  width: min(100%, 560px);
+  margin: 0 auto;
+  padding: 14px;
+
+  border-radius: 16px;
+  background: #101014;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+}
+
+.eventi-modale-testa {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+
+  margin-bottom: 10px;
+}
+
+.eventi-modale-testa h3 {
+  margin: 0;
+}
+
+.eventi-modale-chiudi {
+  flex: 0 0 auto;
+
+  width: 30px;
+  height: 30px;
+  padding: 0;
+
+  border: 1px solid #2f2f38;
+  border-radius: 50%;
+  background: #1c1c22;
+
+  color: #e7e7ee;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .eventi-form h3 {
@@ -11705,6 +11773,24 @@ details summary {
 .eventi-salva:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.eventi-lista {
+  display: flex;
+  gap: 10px;
+
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 0 6px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+
+.eventi-lista .evento-card {
+  flex: 0 0 min(84vw, 300px);
+  min-width: 0;
+  margin-top: 0;
+  scroll-snap-align: start;
 }
 
 .evento-card {
@@ -12231,5 +12317,262 @@ details summary {
 @media (max-width: 560px) {
   .eventi-mappa {
     height: 340px;
+  }
+}
+
+/* Dashboard Community: rifiniture per il telefono. */
+@media (max-width: 640px) {
+  .community-dashboard {
+    gap: 10px;
+    margin-top: 0;
+  }
+
+  .community-dashboard-head {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0;
+  }
+
+  .community-dashboard-head > div {
+    min-width: 0;
+  }
+
+  .community-dashboard-head .community-eyebrow,
+  .community-dashboard-subtitle {
+    display: none;
+  }
+
+  .community-dashboard-head h2 {
+    font-size: 19px;
+  }
+
+  .community-status {
+    align-self: center;
+    padding: 4px 8px;
+    font-size: 9px;
+  }
+
+  .community-tabs {
+    gap: 2px;
+    padding: 3px;
+  }
+
+  .community-tab {
+    padding: 7px 10px;
+    font-size: 11.5px;
+  }
+
+  .community-card-head {
+    margin-bottom: 10px;
+  }
+
+  .community-card-head h3 {
+    font-size: 13.5px;
+  }
+
+  .community-users-table {
+    min-width: 0;
+  }
+
+  .community-users-table thead {
+    display: none;
+  }
+
+  .community-users-table td.community-col-newsletter,
+  .community-users-table td.community-col-prefs,
+  .community-users-table td.community-col-push,
+  .community-users-table td.community-col-date {
+    display: none;
+  }
+
+  .community-users-table,
+  .community-users-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .community-users-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px 8px;
+
+    padding: 10px 12px;
+
+    border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  }
+
+  .community-users-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .community-users-table td {
+    display: block;
+    padding: 0;
+
+    border: 0;
+    min-width: 0;
+  }
+
+  .community-users-table td:nth-child(1) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .community-users-table td:nth-child(2) {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .community-users-table td.community-col-activity {
+    grid-column: 1;
+    grid-row: 2;
+    padding-left: 37px;
+  }
+
+  .community-users-table td:last-child {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+  }
+
+  .community-user-text strong {
+    font-size: 12px;
+  }
+
+  .community-user-text small {
+    max-width: 210px;
+  }
+
+  .community-avatar {
+    flex-basis: 28px;
+
+    width: 28px;
+    height: 28px;
+
+    font-size: 10px;
+  }
+
+  .community-toolbar {
+    gap: 6px;
+  }
+
+  .community-toolbar select {
+    flex: 1 1 calc(50% - 3px);
+
+    min-height: 34px;
+  }
+
+  .community-pagination {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .community-pagination > div {
+    justify-content: space-between;
+  }
+
+  .usage-panel {
+    gap: 12px;
+  }
+
+  .usage-head h3 {
+    font-size: 16px;
+  }
+
+  .usage-head p {
+    font-size: 12px;
+  }
+
+  .usage-topbar {
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .usage-periodi {
+    width: 100%;
+  }
+
+  .usage-periodo-btn {
+    flex: 1 1 0;
+
+    padding: 7px 6px;
+
+    font-size: 11.5px;
+  }
+
+  .usage-topbar-actions {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .usage-refresh {
+    flex: 1 1 auto;
+  }
+
+  .usage-kpis {
+    margin: 0 -2px;
+    padding: 2px 2px 6px;
+
+    scrollbar-width: none;
+  }
+
+  .usage-kpis::-webkit-scrollbar {
+    display: none;
+  }
+
+  .usage-kpis .usage-kpi {
+    flex: 0 0 78%;
+
+    padding: 12px;
+  }
+
+  .usage-kpi strong {
+    font-size: 23px;
+  }
+
+  .usage-card {
+    padding: 12px;
+
+    border-radius: 14px;
+  }
+
+  .usage-card-head {
+    flex-direction: column;
+    gap: 3px;
+    margin-bottom: 10px;
+  }
+
+  .usage-charts {
+    gap: 10px;
+  }
+
+  .usage-todo {
+    padding: 11px 12px;
+  }
+
+  .usage-chart-tabs {
+    max-width: 100%;
+  }
+
+  .usage-chart-tab {
+    padding: 6px 8px;
+
+    font-size: 11px;
+  }
+
+  .usage-table th,
+  .usage-table td {
+    padding: 6px 6px;
+
+    font-size: 11.5px;
+  }
+
+  .usage-sheet {
+    padding: 14px 12px;
   }
 }
