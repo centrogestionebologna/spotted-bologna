@@ -10019,8 +10019,16 @@ async function leggiCategorieEventiAttive({
       const nome = String(
         valoreFirestore(documento.fields?.nome) || ""
       ).trim();
+      const idPredefinito = CATEGORIE_EVENTI_PREDEFINITE.some(
+        (categoria) => categoria.id === id
+      );
 
-      if (id && nome && !eliminate.has(id)) {
+      if (
+        id &&
+        nome &&
+        !eliminate.has(id) &&
+        !idPredefinito
+      ) {
         personalizzate.push({ id, nome });
       }
     });
@@ -11067,13 +11075,38 @@ function eventiDatiDaDocumento(documento) {
   return dati;
 }
 
-function eventiDaDocumenti(documenti) {
+function elencoUtentiEvento(valore) {
+  return [
+    ...new Set(
+      (Array.isArray(valore) ? valore : [])
+        .map((voce) => String(voce || "").trim())
+        .filter(Boolean)
+    )
+  ].slice(0, 2000);
+}
+
+function eventiDaDocumenti(documenti, uidUtente = "") {
+  const uid = String(uidUtente || "");
+
   return (Array.isArray(documenti) ? documenti : []).map(
     (documento) => {
       const id = String(documento?.name || "")
         .split("/")
         .pop();
-      const dati = eventiDatiDaDocumento(documento);
+      const datiGrezzi = eventiDatiDaDocumento(documento);
+      const likeUtenti = elencoUtentiEvento(
+        datiGrezzi.likeUtenti
+      );
+      const dislikeUtenti = elencoUtentiEvento(
+        datiGrezzi.dislikeUtenti
+      );
+      const segnalatoDa = elencoUtentiEvento(
+        datiGrezzi.segnalatoDa
+      );
+      const dati = { ...datiGrezzi };
+      delete dati.likeUtenti;
+      delete dati.dislikeUtenti;
+      delete dati.segnalatoDa;
       const categorie = [
         ...new Set(
           (Array.isArray(dati.categorie)
@@ -11089,7 +11122,17 @@ function eventiDaDocumenti(documenti) {
         id,
         ...dati,
         categoria: categorie[0] || "",
-        categorie
+        categorie,
+        like: likeUtenti.length,
+        dislike: dislikeUtenti.length,
+        segnalazioni: segnalatoDa.length,
+        mioLike: uid ? likeUtenti.includes(uid) : false,
+        mioDislike: uid
+          ? dislikeUtenti.includes(uid)
+          : false,
+        miaSegnalazione: uid
+          ? segnalatoDa.includes(uid)
+          : false
       };
     }
   );
@@ -15682,7 +15725,10 @@ export default {
         return rispostaJson(
           {
             success: true,
-            eventi: eventiDaDocumenti(documentiEventi),
+            eventi: eventiDaDocumenti(
+              documentiEventi,
+              controllo.uid
+            ),
             categorie: eventiDaDocumenti(
               documentiCategorie
             ),
@@ -16299,6 +16345,183 @@ export default {
       }
     }
 
+    /*
+     * Like, dislike e segnala di un evento: li usano admin,
+     * moderatori e collaboratori del Centro eventi. Si salvano gli
+     * uid, cosi' la stessa persona puo' togliere il proprio voto.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/reazione"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore", "collaboratore"],
+          "Solo admin, moderatori e collaboratori possono reagire agli eventi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+        const azione = String(corpo.azione || "")
+          .trim()
+          .toLowerCase();
+
+        if (
+          !id ||
+          !["like", "dislike", "segnala"].includes(azione)
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Evento o azione non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`
+        });
+
+        if (!documento) {
+          return rispostaJson(
+            { success: false, error: "Evento non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const esistente = eventiDatiDaDocumento(documento);
+        const uid = controllo.uid;
+        let likeUtenti = elencoUtentiEvento(
+          esistente.likeUtenti
+        );
+        let dislikeUtenti = elencoUtentiEvento(
+          esistente.dislikeUtenti
+        );
+        let segnalatoDa = elencoUtentiEvento(
+          esistente.segnalatoDa
+        );
+
+        if (azione === "like") {
+          if (likeUtenti.includes(uid)) {
+            likeUtenti = likeUtenti.filter(
+              (voce) => voce !== uid
+            );
+          } else {
+            likeUtenti = [...likeUtenti, uid];
+            dislikeUtenti = dislikeUtenti.filter(
+              (voce) => voce !== uid
+            );
+          }
+        } else if (azione === "dislike") {
+          if (dislikeUtenti.includes(uid)) {
+            dislikeUtenti = dislikeUtenti.filter(
+              (voce) => voce !== uid
+            );
+          } else {
+            dislikeUtenti = [...dislikeUtenti, uid];
+            likeUtenti = likeUtenti.filter(
+              (voce) => voce !== uid
+            );
+          }
+        } else if (segnalatoDa.includes(uid)) {
+          segnalatoDa = segnalatoDa.filter(
+            (voce) => voce !== uid
+          );
+        } else {
+          segnalatoDa = [...segnalatoDa, uid];
+        }
+
+        const arrayFirestore = (elenco) => ({
+          arrayValue: {
+            values: elenco.map((voce) => ({
+              stringValue: voce
+            }))
+          }
+        });
+        const adesso = new Date().toISOString();
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`,
+          fields: {
+            likeUtenti: arrayFirestore(likeUtenti),
+            dislikeUtenti: arrayFirestore(dislikeUtenti),
+            segnalatoDa: arrayFirestore(segnalatoDa),
+            updatedAt: { stringValue: adesso }
+          },
+          campiAggiornati: [
+            "likeUtenti",
+            "dislikeUtenti",
+            "segnalatoDa",
+            "updatedAt"
+          ]
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            id,
+            like: likeUtenti.length,
+            dislike: dislikeUtenti.length,
+            segnalazioni: segnalatoDa.length,
+            mioLike: likeUtenti.includes(uid),
+            mioDislike: dislikeUtenti.includes(uid),
+            miaSegnalazione: segnalatoDa.includes(uid)
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/reazione:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile salvare la reazione."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
     /* Categorie eventi: crea o aggiorna (solo admin). */
     if (
       request.method === "POST" &&
@@ -16354,20 +16577,57 @@ export default {
         const accessToken = await ottieniAccessToken(
           serviceAccount
         );
+        const percorsoCategoria = `eventiCategorie/${encodeURIComponent(
+          id
+        )}`;
+        let documentoCategoria = null;
+
+        try {
+          documentoCategoria =
+            await leggiDocumentoConServiceAccount({
+              env,
+              accessToken,
+              percorso: percorsoCategoria
+            });
+        } catch (erroreLetturaCategoria) {
+          documentoCategoria = null;
+        }
+
+        const createdAtEsistente = String(
+          valoreFirestore(
+            documentoCategoria?.fields?.createdAt
+          ) || ""
+        );
+        const campiCategoria = {
+          nome: { stringValue: nome },
+          createdAt: {
+            stringValue:
+              createdAtEsistente ||
+              new Date().toISOString()
+          }
+        };
+        const campiAggiornatiCategoria = [
+          "nome",
+          "createdAt"
+        ];
+
+        if (corpo.emoji !== undefined) {
+          const emoji = Array.from(
+            String(corpo.emoji ?? "").trim()
+          )
+            .slice(0, 8)
+            .join("");
+
+          campiCategoria.emoji = { stringValue: emoji };
+          campiAggiornatiCategoria.push("emoji");
+        }
 
         await scriviDocumentoConServiceAccount({
           env,
           accessToken,
-          percorso: `eventiCategorie/${encodeURIComponent(
-            id
-          )}`,
-          fields: {
-            nome: { stringValue: nome },
-            createdAt: {
-              stringValue: new Date().toISOString()
-            }
-          },
-          campiAggiornati: ["nome", "createdAt"]
+          percorso: percorsoCategoria,
+          fields: campiCategoria,
+          campiAggiornati: campiAggiornatiCategoria
         });
 
         /* Se la categoria era stata eliminata, ora torna attiva. */

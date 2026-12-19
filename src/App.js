@@ -720,7 +720,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
      */
     if (
       elemento &&
-      (elemento.closest(".eventi-categorie, .eventi-lista") ||
+      (elemento.closest(
+        ".eventi-categorie, .eventi-lista, .eventi-fila-wrap"
+      ) ||
         trovaFilaOrizzontale(elemento))
     ) {
       swipePagina.current = null;

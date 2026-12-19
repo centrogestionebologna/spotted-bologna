@@ -11214,6 +11214,7 @@ details summary {
 
 .eventi-sezione-testa {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -11227,6 +11228,32 @@ details summary {
   gap: 8px;
 
   margin-bottom: 10px;
+}
+
+.eventi-testa-azioni {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.eventi-totale-eventi {
+  padding: 5px 10px;
+
+  border: 1px solid #2c2c36;
+  border-radius: 999px;
+  background: #18181e;
+
+  color: #c9c9d2;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.eventi-totale-eventi strong {
+  color: #f4d77a;
+  font-size: 13px;
 }
 
 .eventi-sezione-testa h2 {
@@ -11326,6 +11353,66 @@ details summary {
   display: none;
 }
 
+.eventi-fila-wrap {
+  position: relative;
+}
+
+.eventi-freccia {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 28px;
+  height: 28px;
+  padding: 0;
+
+  border: 1px solid #3a3a48;
+  border-radius: 50%;
+  background: rgba(22, 22, 28, 0.94);
+
+  color: #f4d77a;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transform: translateY(-50%);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.eventi-freccia:active {
+  background: #2a2a35;
+}
+
+.eventi-freccia.is-sinistra {
+  left: -6px;
+}
+
+.eventi-freccia.is-destra {
+  right: -6px;
+  animation: eventi-freccia-invito 1.8s ease-in-out infinite;
+}
+
+@keyframes eventi-freccia-invito {
+  0%,
+  100% {
+    transform: translateY(-50%) translateX(0);
+  }
+
+  50% {
+    transform: translateY(-50%) translateX(3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eventi-freccia.is-destra {
+    animation: none;
+  }
+}
+
 .eventi-categoria-wrap {
   display: inline-flex;
   flex: 0 0 auto;
@@ -11387,6 +11474,82 @@ details summary {
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
+}
+
+.eventi-emoji-modifica {
+  margin-top: 10px;
+  padding: 9px 10px;
+
+  border: 1px solid #26262e;
+  border-radius: 12px;
+  background: #111116;
+}
+
+.eventi-emoji-modifica summary {
+  color: #f4d77a;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+
+.eventi-emoji-modifica summary::-webkit-details-marker {
+  display: none;
+}
+
+.eventi-emoji-modifica[open] summary {
+  margin-bottom: 8px;
+}
+
+.eventi-emoji-modifica .eventi-aiuto {
+  margin-bottom: 8px;
+}
+
+.eventi-emoji-elenco {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eventi-emoji-riga {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eventi-emoji-nome {
+  flex: 1;
+  min-width: 0;
+
+  color: #d7d7e0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.eventi-emoji-input {
+  flex: 0 0 auto;
+
+  width: 68px;
+  padding: 6px 8px;
+
+  border: 1px solid #2d2d36;
+  border-radius: 9px;
+  background: #17171c;
+
+  color: #fff;
+  font-size: 16px;
+  text-align: center;
+}
+
+.eventi-emoji-input:focus {
+  outline: none;
+  border-color: #f4c542;
+}
+
+.eventi-emoji-riga .eventi-btn {
+  padding: 6px 10px;
+  font-size: 11.5px;
 }
 
 .eventi-nuova-categoria {
@@ -12047,6 +12210,81 @@ details summary {
   color: #a9a9b4;
 }
 
+.evento-card-reazioni {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+
+  margin-top: 10px;
+  padding-top: 9px;
+
+  border-top: 1px solid #202028;
+}
+
+.evento-reazione {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+
+  padding: 5px 9px;
+
+  border: 1px solid #2c2c36;
+  border-radius: 999px;
+  background: #17171d;
+
+  color: #c9c9d4;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.evento-reazione:hover {
+  background: #22222b;
+}
+
+.evento-reazione:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.evento-reazione strong {
+  color: #a9a9b6;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.evento-reazione.is-like.is-attiva {
+  border-color: #4ade80;
+  background: rgba(74, 222, 128, 0.14);
+  color: #86efac;
+}
+
+.evento-reazione.is-like.is-attiva strong {
+  color: #86efac;
+}
+
+.evento-reazione.is-dislike.is-attiva {
+  border-color: #f87171;
+  background: rgba(248, 113, 113, 0.14);
+  color: #fca5a5;
+}
+
+.evento-reazione.is-dislike.is-attiva strong {
+  color: #fca5a5;
+}
+
+.evento-reazione.is-segnala.is-attiva {
+  border-color: #fb923c;
+  background: rgba(251, 146, 60, 0.16);
+  color: #fdba74;
+}
+
+.evento-reazione.is-segnala.is-attiva strong {
+  color: #fdba74;
+}
+
 .evento-card a {
   display: inline-block;
   margin-top: 4px;
@@ -12095,6 +12333,10 @@ details summary {
 }
 
 /* Centro eventi: mappa degli eventi (solo admin) */
+.eventi-mappa-sezione {
+  scroll-margin-top: 74px;
+}
+
 .eventi-mappa-solo-admin {
   padding: 3px 9px;
   border-radius: 999px;
@@ -12104,51 +12346,184 @@ details summary {
   font-weight: 700;
 }
 
+.eventi-mappa-wrap {
+  --mappa-sfondo: #121218;
+  --mappa-mappa: #16161e;
+  --mappa-bordo: #2a2a35;
+  --mappa-testo: #f3f4f6;
+  --mappa-tenue: #a1a1aa;
+  --mappa-accento: #f4c542;
+  --mappa-controllo: rgba(24, 24, 31, 0.94);
+  --mappa-controllo-hover: #2a2a35;
+  --mappa-popup-sfondo: #1b1b23;
+  --mappa-popup-bordo: #33333f;
+  --mappa-popup-testo: #f4f4f6;
+  --mappa-popup-tenue: #b6b6c2;
+  --mappa-popup-chip-sfondo: rgba(244, 197, 66, 0.2);
+  --mappa-popup-chip-testo: #f7d76d;
+  --mappa-popup-link: #7dd3fc;
+
+  position: relative;
+  padding: 12px;
+
+  border: 1px solid var(--mappa-bordo);
+  border-radius: 16px;
+  background:
+    radial-gradient(
+      120% 120% at 0% 0%,
+      rgba(244, 197, 66, 0.12),
+      transparent 55%
+    ),
+    var(--mappa-sfondo);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  transition: background 0.25s ease, border-color 0.25s ease,
+    box-shadow 0.25s ease;
+  overscroll-behavior: contain;
+}
+
+.eventi-mappa-wrap.is-chiaro {
+  --mappa-sfondo: #f6f8fb;
+  --mappa-mappa: #e8eef5;
+  --mappa-bordo: #d5dee9;
+  --mappa-testo: #18202c;
+  --mappa-tenue: #5b6778;
+  --mappa-accento: #d99a00;
+  --mappa-controllo: rgba(255, 255, 255, 0.96);
+  --mappa-controllo-hover: #eef2f7;
+  --mappa-popup-sfondo: #ffffff;
+  --mappa-popup-bordo: #dbe3ed;
+  --mappa-popup-testo: #111827;
+  --mappa-popup-tenue: #4b5563;
+  --mappa-popup-chip-sfondo: #fef3c7;
+  --mappa-popup-chip-testo: #92400e;
+  --mappa-popup-link: #0e7490;
+
+  background:
+    radial-gradient(
+      120% 120% at 0% 0%,
+      rgba(244, 197, 66, 0.18),
+      transparent 55%
+    ),
+    var(--mappa-sfondo);
+  box-shadow: 0 12px 32px rgba(31, 41, 55, 0.12);
+}
+
 .eventi-mappa-testa {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
-  color: #9a9aa2;
+  gap: 8px 10px;
+  margin-bottom: 10px;
+  color: var(--mappa-tenue);
   font-size: 12px;
 }
 
+.eventi-mappa-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.eventi-mappa-conteggio {
+  color: var(--mappa-testo);
+  font-weight: 700;
+}
+
 .eventi-mappa-stato {
-  color: #f4d77a;
+  color: var(--mappa-accento);
   text-align: right;
+}
+
+.eventi-mappa-tema {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--mappa-bordo);
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.eventi-mappa-tema-btn {
+  padding: 5px 10px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mappa-tenue);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.eventi-mappa-tema-btn.is-attivo {
+  background: var(--mappa-accento);
+  color: #181207;
 }
 
 .eventi-mappa {
   width: 100%;
-  height: 420px;
-  border: 1px solid #23232a;
-  border-radius: 12px;
+  height: 460px;
+  border: 1px solid var(--mappa-bordo);
+  border-radius: 14px;
   overflow: hidden;
-  background: #1a1a1f;
+  background: var(--mappa-mappa);
   z-index: 0;
   touch-action: none;
 }
 
 .eventi-mappa .leaflet-container {
-  background: #1a1a1f;
+  background: var(--mappa-mappa);
   font-family: inherit;
   touch-action: none;
   user-select: none;
 }
 
-.eventi-mappa-wrap {
-  overscroll-behavior: contain;
+.eventi-mappa-wrap.is-chiaro .leaflet-tile-pane {
+  filter: saturate(1.05);
+}
+
+.eventi-mappa-aiuto {
+  margin: 9px 2px 0;
+  color: var(--mappa-tenue);
+}
+
+.eventi-mappa .leaflet-control-zoom {
+  margin: 12px !important;
+  border: 1px solid var(--mappa-bordo) !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.25) !important;
+}
+
+.eventi-mappa .leaflet-control-zoom a {
+  width: 34px !important;
+  height: 34px !important;
+  border-bottom-color: var(--mappa-bordo) !important;
+  background: var(--mappa-controllo) !important;
+  color: var(--mappa-testo) !important;
+  font-size: 18px !important;
+  font-weight: 600;
+  line-height: 34px !important;
+}
+
+.eventi-mappa .leaflet-control-zoom a:hover {
+  background: var(--mappa-controllo-hover) !important;
 }
 
 .eventi-mappa .leaflet-control-attribution {
-  background: rgba(15, 15, 18, 0.78);
-  color: #bbb;
+  padding: 1px 6px;
+  border-top-left-radius: 8px;
+  background: var(--mappa-controllo);
+  color: var(--mappa-tenue);
   font-size: 10px;
 }
 
 .eventi-mappa .leaflet-control-attribution a {
-  color: #f4d77a;
+  color: var(--mappa-popup-link);
 }
 
 .mappa-pin {
@@ -12160,49 +12535,103 @@ details summary {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border: 2px solid #fff;
   border-radius: 50% 50% 50% 0;
-  background: linear-gradient(135deg, #f4c542, #fb923c);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  background: linear-gradient(135deg, #ffd65a, #f97316);
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.45),
+    0 0 0 4px rgba(244, 197, 66, 0.16);
   transform: rotate(-45deg);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.mappa-pin-punto.is-doppia {
+  width: 32px;
+  height: 32px;
+}
+
+.mappa-pin-punto.is-tripla {
+  width: 34px;
+  height: 34px;
+}
+
+.leaflet-marker-icon:hover .mappa-pin-punto {
+  transform: rotate(-45deg) scale(1.1);
+  box-shadow:
+    0 8px 20px rgba(0, 0, 0, 0.55),
+    0 0 0 6px rgba(244, 197, 66, 0.24);
 }
 
 .mappa-pin-emoji {
   display: block;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1;
   transform: rotate(45deg);
 }
 
 .mappa-pin-emoji.is-doppia {
   margin-left: -1px;
-  font-size: 9px;
+  font-size: 11px;
   letter-spacing: -1.5px;
+}
+
+.mappa-pin-emoji.is-tripla {
+  margin-left: -1px;
+  font-size: 9px;
+  letter-spacing: -2px;
+}
+
+.eventi-mappa .leaflet-popup-content-wrapper {
+  border: 1px solid var(--mappa-popup-bordo);
+  border-radius: 14px;
+  background: var(--mappa-popup-sfondo);
+  color: var(--mappa-popup-testo);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+}
+
+.eventi-mappa .leaflet-popup-content {
+  max-height: 320px;
+  margin: 12px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.45;
+  -webkit-overflow-scrolling: touch;
+}
+
+.eventi-mappa .leaflet-popup-tip {
+  background: var(--mappa-popup-sfondo);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.eventi-mappa .leaflet-container a.leaflet-popup-close-button {
+  color: var(--mappa-popup-tenue);
 }
 
 .mappa-popup {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  color: #111827;
+  gap: 6px;
+  color: var(--mappa-popup-testo);
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .mappa-popup strong {
-  font-size: 14px;
+  font-size: 15px;
+  line-height: 1.25;
 }
 
 .mappa-popup-categoria {
   align-self: flex-start;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--mappa-popup-chip-sfondo);
+  color: var(--mappa-popup-chip-testo);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 800;
+  letter-spacing: 0.3px;
   text-transform: uppercase;
 }
 
@@ -12210,20 +12639,39 @@ details summary {
   margin: 0;
 }
 
+.mappa-popup-descrizione {
+  color: var(--mappa-popup-testo);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.mappa-popup-luogo {
+  color: var(--mappa-popup-tenue);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
 .mappa-popup-date {
   font-weight: 600;
 }
 
 .mappa-popup small {
-  color: #6b7280;
+  color: var(--mappa-popup-tenue);
   font-size: 11px;
 }
 
 .mappa-popup a {
-  margin-top: 4px;
-  color: #0e7490;
+  align-self: flex-start;
+  margin-top: 2px;
+  color: var(--mappa-popup-link);
   font-weight: 700;
   text-decoration: none;
+}
+
+.mappa-popup a:hover {
+  text-decoration: underline;
 }
 
 /* Dashboard: consumi e limiti dei servizi */
@@ -12339,8 +12787,12 @@ details summary {
 }
 
 @media (max-width: 560px) {
+  .eventi-mappa-wrap {
+    padding: 9px;
+  }
+
   .eventi-mappa {
-    height: 340px;
+    height: 390px;
   }
 }
 

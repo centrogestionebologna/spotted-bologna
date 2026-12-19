@@ -3,7 +3,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
 import {
-  emojiCategoria,
+  emojiCategoria as emojiCategoriaPredefinita,
   formattaDataIso
 } from "../utils/eventi";
 
@@ -18,6 +18,32 @@ import {
 const BOLOGNA = { lat: 44.4949, lon: 11.3426 };
 const WORKER_URL =
   "https://spotted-bologna-push.centrogestionebologna.workers.dev";
+
+const TEMA_MAPPA_CHIAVE = "spotted-mappa-tema";
+const ATTRIBUZIONE_MAPPA =
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>';
+const TEMI_MAPPA = {
+  scuro: {
+    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    attribuzione: ATTRIBUZIONE_MAPPA
+  },
+  chiaro: {
+    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
+    attribuzione: ATTRIBUZIONE_MAPPA
+  }
+};
+
+const leggiTemaMappa = () => {
+  try {
+    return window.localStorage.getItem(
+      TEMA_MAPPA_CHIAVE
+    ) === "chiaro"
+      ? "chiaro"
+      : "scuro";
+  } catch (errore) {
+    return "scuro";
+  }
+};
 
 const numeroCoordinate = (valore) => {
   if (valore === null || valore === undefined || valore === "") {
@@ -94,19 +120,24 @@ async function geocodificaEvento(evento) {
 function MappaEventi({
   eventi = [],
   nomeCategoria = () => "",
+  emojiCategoria = emojiCategoriaPredefinita,
   eventoDaMostrare = null
 }) {
   const contenitoreRef = useRef(null);
   const mappaRef = useRef(null);
   const livelloRef = useRef(null);
+  const livelloTileRef = useRef(null);
   const marcatoriRef = useRef(new Map());
   const ultimoEventoRef = useRef(0);
+  const selezioneRef = useRef(0);
   const tentatiRef = useRef(new Set());
   const vistaInizialeRef = useRef(false);
+  const [tema, setTema] = useState(leggiTemaMappa);
+  const [mappaPronta, setMappaPronta] = useState(false);
   const [posizioniStimate, setPosizioniStimate] =
     useState({});
   const [geocodificaInCorso, setGeocodificaInCorso] =
-    useState(false);
+    useState(true);
   const [messaggioSelezione, setMessaggioSelezione] =
     useState("");
 
@@ -128,20 +159,14 @@ function MappaEventi({
     const mappa = L.map(contenitoreRef.current, {
       center: [BOLOGNA.lat, BOLOGNA.lon],
       zoom: 13,
-      scrollWheelZoom: true
+      scrollWheelZoom: true,
+      zoomControl: false
     });
 
-    L.tileLayer(
-      "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-      {
-        maxZoom: 19,
-        attribution:
-          '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>'
-      }
-    ).addTo(mappa);
-
+    L.control.zoom({ position: "topright" }).addTo(mappa);
     livelloRef.current = L.layerGroup().addTo(mappa);
     mappaRef.current = mappa;
+    setMappaPronta(true);
 
     const timer = window.setTimeout(
       () => mappa.invalidateSize(),
@@ -153,8 +178,39 @@ function MappaEventi({
       mappa.remove();
       mappaRef.current = null;
       livelloRef.current = null;
+      livelloTileRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const mappa = mappaRef.current;
+
+    if (!mappa || !mappaPronta) return undefined;
+
+    const configurazione =
+      TEMI_MAPPA[tema] || TEMI_MAPPA.scuro;
+
+    if (livelloTileRef.current) {
+      mappa.removeLayer(livelloTileRef.current);
+    }
+
+    const livello = L.tileLayer(configurazione.url, {
+      maxZoom: 19,
+      subdomains: "abcd",
+      attribution: configurazione.attribuzione
+    });
+
+    livello.addTo(mappa);
+    livello.bringToBack();
+    livelloTileRef.current = livello;
+
+    return () => {
+      if (livelloTileRef.current === livello) {
+        mappa.removeLayer(livello);
+        livelloTileRef.current = null;
+      }
+    };
+  }, [tema, mappaPronta]);
 
   useEffect(() => {
     let attivo = true;
@@ -243,15 +299,31 @@ function MappaEventi({
           : evento.categoria
           ? [evento.categoria]
           : [];
-      const emoji = emojiCategoria(categorieEvento[0]);
-      const doppia = Array.from(emoji).length > 1;
+      const emojiEvento = [
+        ...new Set(
+          categorieEvento.slice(0, 2).map((id) => {
+            const valore = emojiCategoria(id);
+            return String(valore || "").trim();
+          })
+        )
+      ].filter(Boolean);
+      const emoji = emojiEvento.join("") || "📍";
+      const numeroEmoji = Array.from(emoji).length;
+      const doppia = numeroEmoji > 1;
+      const tripla = numeroEmoji > 2;
+      const classiPunto = `mappa-pin-punto${
+        doppia ? " is-doppia" : ""
+      }${tripla ? " is-tripla" : ""}`;
+      const classiEmoji = `mappa-pin-emoji${
+        doppia ? " is-doppia" : ""
+      }${tripla ? " is-tripla" : ""}`;
       const icona = L.divIcon({
         className: "mappa-pin",
         html:
-          '<span class="mappa-pin-punto">' +
-          `<span class="mappa-pin-emoji${
-            doppia ? " is-doppia" : ""
-          }">${emoji}</span>` +
+          `<span class="${classiPunto}">` +
+          `<span class="${classiEmoji}">${escapeHtml(
+            emoji
+          )}</span>` +
           "</span>",
         iconSize: [30, 30],
         iconAnchor: [15, 15],
@@ -292,8 +364,15 @@ function MappaEventi({
           `<span class="mappa-popup-categoria">${escapeHtml(
             categorieTesto
           )}</span>` +
+          (evento.descrizione
+            ? `<p class="mappa-popup-descrizione">${escapeHtml(
+                evento.descrizione
+              )}</p>`
+            : "") +
           (evento.luogo
-            ? `<p>📍 ${escapeHtml(evento.luogo)}</p>`
+            ? `<p class="mappa-popup-luogo">📍 ${escapeHtml(
+                evento.luogo
+              )}</p>`
             : "") +
           (dateTesto
             ? `<p class="mappa-popup-date">🗓 ${dateTesto}</p>`
@@ -303,7 +382,11 @@ function MappaEventi({
             : "") +
           `<a href="${linkMappe}" target="_blank" rel="noreferrer">Apri in Google Maps →</a>` +
           "</div>",
-        { maxWidth: 260 }
+        {
+          maxWidth: 320,
+          minWidth: 230,
+          autoPanPadding: [26, 26]
+        }
       );
 
       marcatore.addTo(livello);
@@ -332,7 +415,7 @@ function MappaEventi({
         });
       }
     }
-  }, [eventiConPosizione, nomeCategoria]);
+  }, [eventiConPosizione, nomeCategoria, emojiCategoria]);
 
   /*
    * Tocco su un evento della lista: la mappa va sull'evento scelto
@@ -346,21 +429,75 @@ function MappaEventi({
 
     if (!mappa) return;
 
-    ultimoEventoRef.current = eventoDaMostrare.nonce;
-
+    const richiesta = selezioneRef.current + 1;
+    selezioneRef.current = richiesta;
     const voce = marcatoriRef.current.get(eventoDaMostrare.id);
 
     if (!voce) {
+      if (geocodificaInCorso) {
+        setMessaggioSelezione(
+          "Cerco l'indirizzo dell'evento..."
+        );
+        return;
+      }
+
+      ultimoEventoRef.current = eventoDaMostrare.nonce;
       setMessaggioSelezione(
         "Questo evento non è sulla mappa: non ha una data in programma o un luogo riconosciuto."
       );
       return;
     }
 
+    ultimoEventoRef.current = eventoDaMostrare.nonce;
     setMessaggioSelezione("");
-    mappa.flyTo([voce.lat, voce.lon], 17, { duration: 0.5 });
-    voce.marcatore.openPopup();
-  }, [eventoDaMostrare, eventiConPosizione]);
+
+    /*
+     * Il popup si apre a volo finito: cosi' la mappa lo tiene
+     * tutto dentro i suoi bordi, descrizione compresa.
+     */
+    let timerPopup = null;
+    const apriPopup = () => {
+      if (selezioneRef.current !== richiesta) return;
+
+      if (timerPopup) {
+        window.clearTimeout(timerPopup);
+        timerPopup = null;
+      }
+
+      mappa.off("moveend", apriPopup);
+
+      if (!mappaRef.current) return;
+
+      voce.marcatore.openPopup();
+    };
+
+    mappa.once("moveend", apriPopup);
+    timerPopup = window.setTimeout(apriPopup, 1000);
+    mappa.flyTo([voce.lat, voce.lon], 15, {
+      duration: 0.6
+    });
+  }, [
+    eventoDaMostrare,
+    eventiConPosizione,
+    geocodificaInCorso
+  ]);
+
+  const cambiaTema = (nuovoTema) => {
+    if (nuovoTema !== "chiaro" && nuovoTema !== "scuro") {
+      return;
+    }
+
+    setTema(nuovoTema);
+
+    try {
+      window.localStorage.setItem(
+        TEMA_MAPPA_CHIAVE,
+        nuovoTema
+      );
+    } catch (errore) {
+      console.warn("Tema della mappa non salvato:", errore);
+    }
+  };
 
   const senzaPosizione =
     eventiFuturi.length - eventiConPosizione.length;
@@ -371,24 +508,53 @@ function MappaEventi({
    * e' gia' bloccato in App.js quando il gesto parte dalla mappa.
    */
   return (
-    <div className="eventi-mappa-wrap">
+    <div className={`eventi-mappa-wrap is-${tema}`}>
       <div className="eventi-mappa-testa">
-        <span>
-          {eventiFuturi.length}{" "}
-          {eventiFuturi.length === 1
-            ? "evento in programma"
-            : "eventi in programma"}
-        </span>
+        <div className="eventi-mappa-info">
+          <span className="eventi-mappa-conteggio">
+            📍 {eventiFuturi.length}{" "}
+            {eventiFuturi.length === 1
+              ? "evento in programma"
+              : "eventi in programma"}
+          </span>
 
-        {geocodificaInCorso ? (
-          <span className="eventi-mappa-stato">
-            Cerco gli indirizzi...
-          </span>
-        ) : messaggioSelezione ? (
-          <span className="eventi-mappa-stato">
-            {messaggioSelezione}
-          </span>
-        ) : null}
+          {messaggioSelezione ? (
+            <span className="eventi-mappa-stato">
+              {messaggioSelezione}
+            </span>
+          ) : geocodificaInCorso ? (
+            <span className="eventi-mappa-stato">
+              Cerco gli indirizzi...
+            </span>
+          ) : null}
+        </div>
+
+        <div
+          className="eventi-mappa-tema"
+          role="group"
+          aria-label="Tema della mappa"
+        >
+          <button
+            type="button"
+            className={`eventi-mappa-tema-btn${
+              tema === "chiaro" ? " is-attivo" : ""
+            }`}
+            aria-pressed={tema === "chiaro"}
+            onClick={() => cambiaTema("chiaro")}
+          >
+            ☀️ Chiaro
+          </button>
+          <button
+            type="button"
+            className={`eventi-mappa-tema-btn${
+              tema === "scuro" ? " is-attivo" : ""
+            }`}
+            aria-pressed={tema === "scuro"}
+            onClick={() => cambiaTema("scuro")}
+          >
+            🌙 Scuro
+          </button>
+        </div>
       </div>
 
       <div
@@ -398,7 +564,7 @@ function MappaEventi({
         aria-label="Mappa degli eventi"
       />
 
-      <p className="eventi-aiuto">
+      <p className="eventi-aiuto eventi-mappa-aiuto">
         Tocca un segnaposto per vedere l'evento.
         {senzaPosizione > 0
           ? ` ${senzaPosizione} ${

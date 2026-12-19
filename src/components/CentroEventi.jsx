@@ -14,6 +14,7 @@ import {
   CATEGORIE_PREDEFINITE,
   dataDaIso,
   descriviRipetizione,
+  emojiCategoria as emojiCategoriaPredefinita,
   formattaDataIso,
   GIORNI_SETTIMANA,
   giornoSettimana,
@@ -770,6 +771,118 @@ function CampoIndirizzo({
   );
 }
 
+/*
+ * Fila che scorre in orizzontale: mostra una freccia a destra o a
+ * sinistra quando ci sono altre voci da vedere. Toccando la freccia
+ * la fila scorre di un pezzo.
+ */
+function FilaScorrevole({
+  className = "",
+  children,
+  ...attributi
+}) {
+  const nodoRef = useRef(null);
+  const [frecce, setFrecce] = useState({
+    sinistra: false,
+    destra: false
+  });
+
+  const aggiorna = useCallback(() => {
+    const nodo = nodoRef.current;
+
+    if (!nodo) return;
+
+    const sinistra = nodo.scrollLeft > 6;
+    const destra =
+      nodo.scrollLeft + nodo.clientWidth <
+      nodo.scrollWidth - 6;
+
+    setFrecce((precedenti) =>
+      precedenti.sinistra === sinistra &&
+      precedenti.destra === destra
+        ? precedenti
+        : { sinistra, destra }
+    );
+  }, []);
+
+  useEffect(() => {
+    const nodo = nodoRef.current;
+
+    if (!nodo) return undefined;
+
+    aggiorna();
+    nodo.addEventListener("scroll", aggiorna, {
+      passive: true
+    });
+
+    let osservatore = null;
+
+    if (typeof ResizeObserver !== "undefined") {
+      osservatore = new ResizeObserver(aggiorna);
+      osservatore.observe(nodo);
+    }
+
+    window.addEventListener("resize", aggiorna);
+
+    return () => {
+      nodo.removeEventListener("scroll", aggiorna);
+      window.removeEventListener("resize", aggiorna);
+      osservatore?.disconnect();
+    };
+  }, [aggiorna]);
+
+  useEffect(() => {
+    aggiorna();
+  });
+
+  const scorri = (direzione) => {
+    const nodo = nodoRef.current;
+
+    if (!nodo) return;
+
+    nodo.scrollBy({
+      left:
+        direzione *
+        Math.max(180, Math.round(nodo.clientWidth * 0.75)),
+      behavior: "smooth"
+    });
+  };
+
+  return (
+    <div className="eventi-fila-wrap">
+      {frecce.sinistra && (
+        <button
+          type="button"
+          className="eventi-freccia is-sinistra"
+          aria-label="Scorri a sinistra"
+          onClick={() => scorri(-1)}
+        >
+          ‹
+        </button>
+      )}
+
+      <div
+        ref={nodoRef}
+        className={className}
+        {...attributi}
+      >
+        {children}
+      </div>
+
+      {frecce.destra && (
+        <button
+          type="button"
+          className="eventi-freccia is-destra"
+          aria-label="Scorri a destra"
+          onClick={() => scorri(1)}
+        >
+          ›
+        </button>
+      )}
+    </div>
+  );
+}
+
 function CentroEventi({ ruolo = "admin", utente = {} }) {
   const isAdmin = ruolo === "admin";
   const puoApprovare = isAdmin || ruolo === "moderatore";
@@ -832,7 +945,16 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
   const [categoriaAttiva, setCategoriaAttiva] =
     useState("tutte");
-  const [giornoAttivo, setGiornoAttivo] = useState("tutti");
+  const [giornoAttivo, setGiornoAttivo] = useState(() =>
+    oggiIso()
+  );
+  const [reazioneInCorso, setReazioneInCorso] =
+    useState("");
+  const [emojiInModifica, setEmojiInModifica] =
+    useState({});
+  const [salvandoEmoji, setSalvandoEmoji] =
+    useState("");
+  const [erroreEmoji, setErroreEmoji] = useState("");
   const [mostraNuovaCategoria, setMostraNuovaCategoria] =
     useState(false);
   const [nuovaCategoria, setNuovaCategoria] = useState("");
@@ -860,7 +982,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     });
     mappaSezioneRef.current?.scrollIntoView({
       behavior: "smooth",
-      block: "center"
+      block: "start"
     });
   };
 
@@ -878,6 +1000,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         .map((categoria) => ({
           id: categoria.id,
           nome: String(categoria.nome),
+          emoji:
+            typeof categoria.emoji === "string"
+              ? categoria.emoji
+              : "",
           createdAt: categoria.createdAt || ""
         }));
 
@@ -957,22 +1083,33 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     const customAttive = categorieCustom.filter(
       (categoria) => !eliminate.has(categoria.id)
     );
-    const customIds = new Set(
-      customAttive.map((categoria) => categoria.id)
+    const customById = new Map(
+      customAttive.map((categoria) => [
+        categoria.id,
+        categoria
+      ])
     );
-    const elenco = CATEGORIE_PREDEFINITE.filter(
-      (categoria) =>
-        !eliminate.has(categoria.id) &&
-        !customIds.has(categoria.id)
-    ).map((categoria) => ({
-      ...categoria,
-      predefinita: true
-    }));
+    const elenco = [];
 
-    customAttive.forEach((categoria) => {
+    CATEGORIE_PREDEFINITE.forEach((categoria) => {
+      if (eliminate.has(categoria.id)) return;
+
+      const personalizzata = customById.get(categoria.id);
+      customById.delete(categoria.id);
+      elenco.push({
+        ...categoria,
+        nome: personalizzata?.nome || categoria.nome,
+        emoji:
+          personalizzata?.emoji || categoria.emoji,
+        predefinita: true
+      });
+    });
+
+    customById.forEach((categoria) => {
       elenco.push({
         id: categoria.id,
         nome: categoria.nome,
+        emoji: categoria.emoji || "📍",
         predefinita: false
       });
     });
@@ -991,6 +1128,23 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const nomeCategoria = useCallback(
     (id) => nomiCategorie.get(id) || "Senza categoria",
     [nomiCategorie]
+  );
+
+  const emojiCategorie = useMemo(() => {
+    const mappa = new Map();
+
+    categorie.forEach((categoria) => {
+      mappa.set(categoria.id, categoria.emoji || "📍");
+    });
+
+    return mappa;
+  }, [categorie]);
+
+  const emojiPerCategoria = useCallback(
+    (id) =>
+      emojiCategorie.get(id) ||
+      emojiCategoriaPredefinita(id),
+    [emojiCategorie]
   );
 
   const conteggioPerCategoria = useMemo(() => {
@@ -1380,6 +1534,55 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       setErrore(
         "Non è stato possibile approvare l'evento."
       );
+    }
+  };
+
+  const reagisciEvento = async (evento, azione) => {
+    if (!evento?.id || reazioneInCorso === evento.id) return;
+
+    setErrore("");
+    setReazioneInCorso(evento.id);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/reazione",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: evento.id,
+            azione
+          })
+        }
+      );
+
+      setEventi((precedenti) =>
+        precedenti.map((voce) =>
+          voce.id === evento.id
+            ? {
+                ...voce,
+                like: Number(dati.like) || 0,
+                dislike: Number(dati.dislike) || 0,
+                segnalazioni:
+                  Number(dati.segnalazioni) || 0,
+                mioLike: Boolean(dati.mioLike),
+                mioDislike: Boolean(dati.mioDislike),
+                miaSegnalazione: Boolean(
+                  dati.miaSegnalazione
+                )
+              }
+            : voce
+        )
+      );
+    } catch (erroreReazione) {
+      console.error(
+        "Errore nel salvataggio della reazione:",
+        erroreReazione
+      );
+      setErrore(
+        "Non è stato possibile salvare la reazione. Riprova."
+      );
+    } finally {
+      setReazioneInCorso("");
     }
   };
 
@@ -1871,6 +2074,49 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     }
   };
 
+  const salvaEmojiCategoria = async (categoria) => {
+    if (!categoria?.id || salvandoEmoji) return;
+
+    setErroreEmoji("");
+    setSalvandoEmoji(categoria.id);
+
+    const emoji = String(
+      emojiInModifica[categoria.id] ??
+        categoria.emoji ??
+        ""
+    ).trim();
+
+    try {
+      await chiamaWorkerEventi(
+        "/eventi/categorie/salva",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: categoria.id,
+            nome: categoria.nome,
+            emoji
+          })
+        }
+      );
+      setEmojiInModifica((precedenti) => {
+        const nuovo = { ...precedenti };
+        delete nuovo[categoria.id];
+        return nuovo;
+      });
+      await caricaDati();
+    } catch (erroreSalvataggioEmoji) {
+      console.error(
+        "Errore nel salvataggio dell'emoji:",
+        erroreSalvataggioEmoji
+      );
+      setErroreEmoji(
+        "Non è stato possibile salvare l'emoji. Riprova."
+      );
+    } finally {
+      setSalvandoEmoji("");
+    }
+  };
+
   const unitaRipetizione =
     form.ripetizioni.length > 0
       ? {
@@ -2076,7 +2322,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           )}
         </div>
 
-        <div className="eventi-categorie">
+        <FilaScorrevole
+          className="eventi-categorie"
+          role="group"
+          aria-label="Filtra per categoria"
+        >
           <button
             type="button"
             className={`eventi-categoria${
@@ -2106,6 +2356,9 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                   setCategoriaAttiva(categoria.id)
                 }
               >
+                {categoria.emoji
+                  ? `${categoria.emoji} `
+                  : ""}
                 {categoria.nome}
                 <span>
                   {conteggioPerCategoria.get(categoria.id) ||
@@ -2127,7 +2380,84 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
               )}
             </span>
           ))}
-        </div>
+        </FilaScorrevole>
+
+        {isAdmin && categorie.length > 0 && (
+          <details className="eventi-emoji-modifica">
+            <summary>
+              ✏️ Modifica emoji delle categorie
+            </summary>
+
+            <p className="eventi-aiuto">
+              Le emoji compaiono sui segnaposto della mappa. Se un
+              evento ha due categorie, compaiono tutte e due.
+            </p>
+
+            <div className="eventi-emoji-elenco">
+              {categorie.map((categoria) => {
+                const valore =
+                  emojiInModifica[categoria.id] !==
+                  undefined
+                    ? emojiInModifica[categoria.id]
+                    : categoria.emoji || "";
+
+                return (
+                  <form
+                    key={categoria.id}
+                    className="eventi-emoji-riga"
+                    onSubmit={(eventoModulo) => {
+                      eventoModulo.preventDefault();
+                      salvaEmojiCategoria(categoria);
+                    }}
+                  >
+                    <span className="eventi-emoji-nome">
+                      {categoria.nome}
+                    </span>
+
+                    <input
+                      type="text"
+                      className="eventi-emoji-input"
+                      value={valore}
+                      onChange={(eventoInput) =>
+                        setEmojiInModifica(
+                          (precedenti) => ({
+                            ...precedenti,
+                            [categoria.id]:
+                              eventoInput.target.value
+                          })
+                        )
+                      }
+                      placeholder="📍"
+                      maxLength={16}
+                      aria-label={`Emoji per ${categoria.nome}`}
+                      disabled={
+                        salvandoEmoji === categoria.id
+                      }
+                    />
+
+                    <button
+                      type="submit"
+                      className="eventi-btn"
+                      disabled={
+                        salvandoEmoji === categoria.id
+                      }
+                    >
+                      {salvandoEmoji === categoria.id
+                        ? "Salvo..."
+                        : "Salva"}
+                    </button>
+                  </form>
+                );
+              })}
+            </div>
+
+            {erroreEmoji && (
+              <p className="eventi-errore" role="alert">
+                {erroreEmoji}
+              </p>
+            )}
+          </details>
+        )}
 
         {isAdmin && mostraNuovaCategoria && (
           <form
@@ -2165,11 +2495,23 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           <h2>Giorno</h2>
         </div>
 
-        <div
+        <FilaScorrevole
           className="eventi-categorie"
           role="group"
           aria-label="Filtra per giorno"
         >
+          <button
+            type="button"
+            className={`eventi-categoria${
+              giornoAttivo === "tutti" ? " is-attiva" : ""
+            }`}
+            aria-pressed={giornoAttivo === "tutti"}
+            onClick={() => setGiornoAttivo("tutti")}
+          >
+            Tutti
+            <span>{eventi.length}</span>
+          </button>
+
           {giorniDisponibili.map((iso) => (
             <button
               key={iso}
@@ -2188,7 +2530,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
               <span>{conteggioGiorni.get(iso) || 0}</span>
             </button>
           ))}
-        </div>
+        </FilaScorrevole>
       </section>
 
       {isAdmin && (
@@ -2421,6 +2763,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           <MappaEventi
             eventi={eventiFiltrati}
             nomeCategoria={nomeCategoria}
+            emojiCategoria={emojiPerCategoria}
             eventoDaMostrare={eventoDaMostrareSullaMappa}
           />
         </section>
@@ -2439,22 +2782,31 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
               )}`}
           </h2>
 
-          {puoCreare && (
-            <button
-              type="button"
-              className="eventi-btn eventi-btn-principale"
-              onClick={apriNuovoEvento}
-            >
-              + Nuovo evento
-            </button>
-          )}
+          <div className="eventi-testa-azioni">
+            {isAdmin && (
+              <span className="eventi-totale-eventi">
+                Eventi totali:{" "}
+                <strong>{eventi.length}</strong>
+              </span>
+            )}
+
+            {puoCreare && (
+              <button
+                type="button"
+                className="eventi-btn eventi-btn-principale"
+                onClick={apriNuovoEvento}
+              >
+                + Nuovo evento
+              </button>
+            )}
+          </div>
         </div>
 
         <p className="eventi-aiuto">
           Gli eventi passati senza ripetizioni vengono eliminati
           automaticamente. Gli eventi con ripetizioni restano.
           {isAdmin
-            ? " Tocca un evento per zoomare sulla mappa."
+            ? " Tocca un evento per vederlo sulla mappa."
             : ""}
         </p>
 
@@ -2919,7 +3271,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         )}
 
         {!caricamento && eventiFiltrati.length > 0 && (
-          <div className="eventi-lista">
+          <FilaScorrevole className="eventi-lista">
             {eventiFiltrati.map((evento) => (
               <article
                 key={evento.id}
@@ -3040,9 +3392,72 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                   </p>
                 )}
 
+                <div className="evento-card-reazioni">
+                  <button
+                    type="button"
+                    className={`evento-reazione${
+                      evento.mioLike
+                        ? " is-attiva is-like"
+                        : ""
+                    }`}
+                    aria-pressed={Boolean(evento.mioLike)}
+                    disabled={reazioneInCorso === evento.id}
+                    onClick={() =>
+                      reagisciEvento(evento, "like")
+                    }
+                  >
+                    👍 <span>Like</span>
+                    <strong>{evento.like || 0}</strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`evento-reazione${
+                      evento.mioDislike
+                        ? " is-attiva is-dislike"
+                        : ""
+                    }`}
+                    aria-pressed={Boolean(
+                      evento.mioDislike
+                    )}
+                    disabled={reazioneInCorso === evento.id}
+                    onClick={() =>
+                      reagisciEvento(evento, "dislike")
+                    }
+                  >
+                    👎 <span>Dislike</span>
+                    <strong>{evento.dislike || 0}</strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`evento-reazione is-segnala${
+                      evento.miaSegnalazione
+                        ? " is-attiva"
+                        : ""
+                    }`}
+                    aria-pressed={Boolean(
+                      evento.miaSegnalazione
+                    )}
+                    disabled={reazioneInCorso === evento.id}
+                    onClick={() =>
+                      reagisciEvento(evento, "segnala")
+                    }
+                  >
+                    🚩{" "}
+                    <span>
+                      {evento.miaSegnalazione
+                        ? "Segnalato"
+                        : "Segnala"}
+                    </span>
+                    {(evento.segnalazioni || 0) > 0 && (
+                      <strong>{evento.segnalazioni}</strong>
+                    )}
+                  </button>
+                </div>
               </article>
             ))}
-          </div>
+          </FilaScorrevole>
         )}
       </section>
     </div>
