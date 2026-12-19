@@ -986,6 +986,9 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     });
   };
 
+  const geocodificaInSfondoRef = useRef(false);
+  const avviaGeocodificaRef = useRef(null);
+
   const caricaDati = useCallback(async () => {
     setCaricamento(true);
 
@@ -1027,6 +1030,28 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
       setErrore("");
+
+      const mancanoCoordinate = listaEventi.some((evento) => {
+        const luogoTesto = String(evento.luogo || "").trim();
+        const haCoordinate =
+          numeroCoordinate(evento.luogoLat) !== null &&
+          numeroCoordinate(evento.luogoLon) !== null;
+
+        return (
+          !haCoordinate &&
+          luogoTesto.length >= 3 &&
+          String(evento.luogoNonTrovato || "").trim() !==
+            luogoTesto
+        );
+      });
+
+      if (
+        isAdmin &&
+        mancanoCoordinate &&
+        !geocodificaInSfondoRef.current
+      ) {
+        avviaGeocodificaRef.current?.();
+      }
     } catch (erroreCaricamento) {
       console.error(
         "Errore nel caricamento del centro eventi:",
@@ -1038,7 +1063,93 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     } finally {
       setCaricamento(false);
     }
+  }, [isAdmin]);
+
+  /*
+   * Salva in background le coordinate degli eventi che non le hanno:
+   * dopo, la mappa li mostra subito senza cercarli a ogni apertura.
+   */
+  const avviaGeocodificaInSfondo = useCallback(async () => {
+    if (geocodificaInSfondoRef.current) return;
+
+    geocodificaInSfondoRef.current = true;
+
+    try {
+      for (let giro = 0; giro < 40; giro += 1) {
+        const esito = await chiamaWorkerEventi(
+          "/eventi/geocodifica",
+          {
+            method: "POST",
+            body: JSON.stringify({ limite: 20 })
+          }
+        );
+        const aggiornati = Array.isArray(
+          esito?.dettagli?.aggiornati
+        )
+          ? esito.dettagli.aggiornati
+          : [];
+        const nonTrovati = Array.isArray(
+          esito?.dettagli?.nonTrovati
+        )
+          ? esito.dettagli.nonTrovati
+          : [];
+
+        if (aggiornati.length > 0 || nonTrovati.length > 0) {
+          setEventi((precedenti) =>
+            precedenti.map((evento) => {
+              const trovato = aggiornati.find(
+                (voce) => voce.id === evento.id
+              );
+
+              if (trovato) {
+                return {
+                  ...evento,
+                  luogoLat: trovato.lat,
+                  luogoLon: trovato.lon,
+                  luogoNonTrovato: ""
+                };
+              }
+
+              const mancato = nonTrovati.find(
+                (voce) => voce.id === evento.id
+              );
+
+              if (mancato) {
+                return {
+                  ...evento,
+                  luogoLat:
+                    numeroCoordinate(mancato.lat) ?? evento.luogoLat,
+                  luogoLon:
+                    numeroCoordinate(mancato.lon) ?? evento.luogoLon,
+                  luogoNonTrovato: String(
+                    mancato.luogo || evento.luogo || ""
+                  ).slice(0, 200)
+                };
+              }
+
+              return evento;
+            })
+          );
+        }
+
+        if (Number(esito?.rimasti) <= 0) break;
+        if (aggiornati.length + nonTrovati.length === 0) {
+          break;
+        }
+      }
+    } catch (erroreGeocodifica) {
+      console.warn(
+        "Coordinate degli eventi non aggiornate:",
+        erroreGeocodifica.message
+      );
+    } finally {
+      geocodificaInSfondoRef.current = false;
+    }
   }, []);
+
+  useEffect(() => {
+    avviaGeocodificaRef.current = avviaGeocodificaInSfondo;
+  }, [avviaGeocodificaInSfondo]);
 
   useEffect(() => {
     caricaDati();
@@ -1199,8 +1310,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
               categorieDiEvento(evento).includes(
                 categoriaAttiva
               )) &&
-            (giornoAttivo === "tutti" ||
-              eventoNelGiorno(evento, giornoAttivo))
+            eventoNelGiorno(evento, giornoAttivo)
         )
         .map((evento) => ({
           ...evento,
@@ -1252,7 +1362,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
     const nuovo = eventoVuoto(iniziale);
 
-    if (giornoAttivo !== "tutti") {
+    if (dataDaIso(giornoAttivo)) {
       nuovo.data = giornoAttivo;
     }
 
@@ -1763,7 +1873,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
       setCartellaDrive(dati?.cartellaDrive || link);
       setEsitoCartella(
-        "Cartella salvata. Il controllo automatico parte ogni giorno."
+        "Cartella salvata. Il controllo automatico parte ogni giorno alle 8."
       );
     } catch (erroreCartellaSalvataggio) {
       console.error(
@@ -2157,13 +2267,16 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       <section className="eventi-sezione eventi-auto">
         <div className="eventi-sezione-testa">
           <h2>CONTROLLI AUTOMATICI</h2>
-          <span className="eventi-auto-ogni">Ogni giorno</span>
+          <span className="eventi-auto-ogni">
+            Ogni giorno alle 8
+          </span>
         </div>
 
         <p className="eventi-aiuto">
-          Ogni giorno il Worker controlla da solo i file della
-          cartella Google Drive. Gli eventi trovati arrivano tra gli
-          eventi con l'etichetta «Da controllare».
+          Ogni giorno alle 8 il Worker legge tutto il file Excel
+          della cartella Google Drive e crea gli eventi mancanti.
+          Gli eventi trovati arrivano tra gli eventi con l'etichetta
+          «Da controllare».
         </p>
 
         <div className="eventi-auto-riga">
@@ -2500,18 +2613,6 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           role="group"
           aria-label="Filtra per giorno"
         >
-          <button
-            type="button"
-            className={`eventi-categoria${
-              giornoAttivo === "tutti" ? " is-attiva" : ""
-            }`}
-            aria-pressed={giornoAttivo === "tutti"}
-            onClick={() => setGiornoAttivo("tutti")}
-          >
-            Tutti
-            <span>{eventi.length}</span>
-          </button>
-
           {giorniDisponibili.map((iso) => (
             <button
               key={iso}
@@ -2520,11 +2621,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                 giornoAttivo === iso ? " is-attiva" : ""
               }`}
               aria-pressed={giornoAttivo === iso}
-              onClick={() =>
-                setGiornoAttivo(
-                  giornoAttivo === iso ? "tutti" : iso
-                )
-              }
+              onClick={() => setGiornoAttivo(iso)}
             >
               {etichettaGiornoBreve(iso, oggiCorrente)}
               <span>{conteggioGiorni.get(iso) || 0}</span>
@@ -2755,9 +2852,8 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
           <p className="eventi-aiuto">
             Vedi sulla mappa gli eventi in programma per la
-            categoria e il giorno scelti. Gli indirizzi già
-            verificati sono esatti; gli altri vengono cercati dal
-            testo del luogo.
+            categoria e il giorno scelti. I segnaposto sono già
+            pronti: le coordinate sono salvate con gli eventi.
           </p>
 
           <MappaEventi
@@ -2765,6 +2861,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             nomeCategoria={nomeCategoria}
             emojiCategoria={emojiPerCategoria}
             eventoDaMostrare={eventoDaMostrareSullaMappa}
+            chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
           />
         </section>
       )}
@@ -2775,11 +2872,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             Eventi
             {categoriaAttiva !== "tutte" &&
               ` · ${nomeCategoria(categoriaAttiva)}`}
-            {giornoAttivo !== "tutti" &&
-              ` · ${etichettaGiornoBreve(
-                giornoAttivo,
-                oggiCorrente
-              )}`}
+            {` · ${etichettaGiornoBreve(
+              giornoAttivo,
+              oggiCorrente
+            )}`}
           </h2>
 
           <div className="eventi-testa-azioni">
@@ -3261,9 +3357,9 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         {!caricamento && eventiFiltrati.length === 0 && (
           <p className="eventi-vuoto">
             {categoriaAttiva !== "tutte" ||
-            giornoAttivo !== "tutti"
+            giornoAttivo !== oggiCorrente
               ? "Nessun evento con questi filtri."
-              : "Nessun evento in questa categoria."}
+              : "Nessun evento in programma oggi."}
             {puoCreare
               ? " Tocca «+ Nuovo evento» per aggiungerne uno."
               : ""}
