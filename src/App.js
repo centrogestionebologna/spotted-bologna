@@ -706,7 +706,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     if (
       elemento &&
       elemento.closest(
-        ".leaflet-container, .eventi-mappa-wrap, .eventi-mappa-sezione"
+        ".maplibregl-map, .eventi-mappa-wrap, .eventi-mappa-sezione"
       )
     ) {
       swipePagina.current = null;
@@ -878,7 +878,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     if (
       elemento &&
       elemento.closest(
-        ".leaflet-container, .eventi-mappa-wrap, .eventi-mappa-sezione"
+        ".maplibregl-map, .eventi-mappa-wrap, .eventi-mappa-sezione"
       )
     ) {
       swipeAdminHub.current = null;

@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
+import {
+  Map as MapLibreMap,
+  Marker,
+  NavigationControl,
+  Popup
+} from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
 
 import {
   emojiCategoria as emojiCategoriaPredefinita,
@@ -9,10 +14,11 @@ import {
 
 /*
  * Mappa degli eventi del Centro eventi (visibile solo agli admin).
- * I segnaposto usano le coordinate salvate con l'indirizzo verificato.
- * Se un evento non ha coordinate, si ricavano dal testo del luogo con
- * il Worker: Photon come primo servizio e Nominatim come riserva,
- * senza salvare nulla.
+ * Usa MapLibre GL JS e gli stili gratuiti di OpenFreeMap, senza chiavi
+ * ne' registrazione. I segnaposto usano le coordinate salvate con
+ * l'indirizzo verificato. Se un evento non ha coordinate, si ricavano
+ * dal testo del luogo con il Worker: Photon come primo servizio e
+ * Nominatim come riserva, senza salvare nulla.
  */
 
 const BOLOGNA = { lat: 44.4949, lon: 11.3426 };
@@ -20,16 +26,12 @@ const WORKER_URL =
   "https://spotted-bologna-push.centrogestionebologna.workers.dev";
 
 const TEMA_MAPPA_CHIAVE = "spotted-mappa-tema";
-const ATTRIBUZIONE_MAPPA =
-  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>';
 const TEMI_MAPPA = {
   scuro: {
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attribuzione: ATTRIBUZIONE_MAPPA
+    stile: "https://tiles.openfreemap.org/styles/dark"
   },
   chiaro: {
-    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-    attribuzione: ATTRIBUZIONE_MAPPA
+    stile: "https://tiles.openfreemap.org/styles/liberty"
   }
 };
 
@@ -117,6 +119,62 @@ async function geocodificaEvento(evento) {
   }
 }
 
+/*
+ * Sposta appena la mappa se il popup esce dai bordi: cosi' il titolo,
+ * la descrizione e il link restano sempre leggibili dentro la mappa.
+ */
+const tienePopupDentroMappa = (mappa) => {
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      try {
+        const contenitore = mappa.getContainer();
+        const nodoPopup = contenitore?.querySelector(
+          ".maplibregl-popup"
+        );
+
+        if (!contenitore || !nodoPopup) return;
+
+        const rectMappa = contenitore.getBoundingClientRect();
+        const rectPopup = nodoPopup.getBoundingClientRect();
+        const margine = 8;
+        let dx = 0;
+        let dy = 0;
+
+        if (rectPopup.left < rectMappa.left + margine) {
+          dx = rectPopup.left - (rectMappa.left + margine);
+        } else if (
+          rectPopup.right >
+          rectMappa.right - margine
+        ) {
+          dx =
+            rectPopup.right - (rectMappa.right - margine);
+        }
+
+        if (rectPopup.top < rectMappa.top + margine) {
+          dy = rectPopup.top - (rectMappa.top + margine);
+        } else if (
+          rectPopup.bottom >
+          rectMappa.bottom - margine
+        ) {
+          dy =
+            rectPopup.bottom - (rectMappa.bottom - margine);
+        }
+
+        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+
+        const centro = mappa.unproject([
+          contenitore.clientWidth / 2 - dx,
+          contenitore.clientHeight / 2 - dy
+        ]);
+
+        mappa.easeTo({ center: centro, duration: 250 });
+      } catch (errore) {
+        return;
+      }
+    });
+  });
+};
+
 function MappaEventi({
   eventi = [],
   nomeCategoria = () => "",
@@ -125,13 +183,15 @@ function MappaEventi({
 }) {
   const contenitoreRef = useRef(null);
   const mappaRef = useRef(null);
-  const livelloRef = useRef(null);
-  const livelloTileRef = useRef(null);
+  const popupApertoRef = useRef(null);
+  const stileCorrenteRef = useRef("");
   const marcatoriRef = useRef(new Map());
   const ultimoEventoRef = useRef(0);
   const selezioneRef = useRef(0);
   const tentatiRef = useRef(new Set());
   const vistaInizialeRef = useRef(false);
+  const utenteHaInteragitoRef = useRef(false);
+  const geocodificaInCorsoRef = useRef(true);
   const [tema, setTema] = useState(leggiTemaMappa);
   const [mappaPronta, setMappaPronta] = useState(false);
   const [posizioniStimate, setPosizioniStimate] =
@@ -156,60 +216,88 @@ function MappaEventi({
       return undefined;
     }
 
-    const mappa = L.map(contenitoreRef.current, {
-      center: [BOLOGNA.lat, BOLOGNA.lon],
+    const marcatori = marcatoriRef.current;
+    const stileIniziale = (
+      TEMI_MAPPA[leggiTemaMappa()] || TEMI_MAPPA.scuro
+    ).stile;
+    const mappa = new MapLibreMap({
+      container: contenitoreRef.current,
+      style: stileIniziale,
+      center: [BOLOGNA.lon, BOLOGNA.lat],
       zoom: 13,
-      scrollWheelZoom: true,
-      zoomControl: false
+      attributionControl: false,
+      dragRotate: false,
+      pitchWithRotate: false,
+      touchPitch: false
     });
 
-    L.control.zoom({ position: "topright" }).addTo(mappa);
-    livelloRef.current = L.layerGroup().addTo(mappa);
+    mappa.addControl(
+      new NavigationControl({
+        showCompass: false,
+        showZoom: true
+      }),
+      "top-right"
+    );
+    mappa.touchZoomRotate.disableRotation();
+
+    const segnaInterazione = () => {
+      utenteHaInteragitoRef.current = true;
+    };
+
+    mappa.on("dragstart", segnaInterazione);
+    mappa.on("wheel", segnaInterazione);
+    mappa.on("mousedown", segnaInterazione);
+    mappa.on("touchstart", segnaInterazione);
+
+    stileCorrenteRef.current = stileIniziale;
     mappaRef.current = mappa;
     setMappaPronta(true);
 
+    let osservatore = null;
+
+    if (typeof ResizeObserver !== "undefined") {
+      osservatore = new ResizeObserver(() => mappa.resize());
+      osservatore.observe(contenitoreRef.current);
+    }
+
     const timer = window.setTimeout(
-      () => mappa.invalidateSize(),
-      150
+      () => mappa.resize(),
+      200
     );
 
     return () => {
       window.clearTimeout(timer);
+      osservatore?.disconnect();
+
+      if (popupApertoRef.current) {
+        popupApertoRef.current.remove();
+        popupApertoRef.current = null;
+      }
+
+      marcatori.forEach((voce) =>
+        voce.marcatore.remove()
+      );
+      marcatori.clear();
       mappa.remove();
       mappaRef.current = null;
-      livelloRef.current = null;
-      livelloTileRef.current = null;
+      stileCorrenteRef.current = "";
     };
   }, []);
 
   useEffect(() => {
     const mappa = mappaRef.current;
 
-    if (!mappa || !mappaPronta) return undefined;
+    if (!mappa || !mappaPronta) return;
 
     const configurazione =
       TEMI_MAPPA[tema] || TEMI_MAPPA.scuro;
 
-    if (livelloTileRef.current) {
-      mappa.removeLayer(livelloTileRef.current);
+    if (stileCorrenteRef.current === configurazione.stile) {
+      return;
     }
 
-    const livello = L.tileLayer(configurazione.url, {
-      maxZoom: 19,
-      subdomains: "abcd",
-      attribution: configurazione.attribuzione
-    });
-
-    livello.addTo(mappa);
-    livello.bringToBack();
-    livelloTileRef.current = livello;
-
-    return () => {
-      if (livelloTileRef.current === livello) {
-        mappa.removeLayer(livello);
-        livelloTileRef.current = null;
-      }
-    };
+    stileCorrenteRef.current = configurazione.stile;
+    mappa.setStyle(configurazione.stile);
   }, [tema, mappaPronta]);
 
   useEffect(() => {
@@ -229,6 +317,7 @@ function MappaEventi({
     });
 
     if (mancanti.length === 0) {
+      geocodificaInCorsoRef.current = false;
       setGeocodificaInCorso(false);
       return undefined;
     }
@@ -236,6 +325,7 @@ function MappaEventi({
     mancanti.forEach((evento) =>
       tentatiRef.current.add(evento.id)
     );
+    geocodificaInCorsoRef.current = true;
     setGeocodificaInCorso(true);
 
     (async () => {
@@ -256,7 +346,10 @@ function MappaEventi({
         );
       }
 
-      if (attivo) setGeocodificaInCorso(false);
+      if (attivo) {
+        geocodificaInCorsoRef.current = false;
+        setGeocodificaInCorso(false);
+      }
     })();
 
     return () => {
@@ -280,16 +373,20 @@ function MappaEventi({
 
   useEffect(() => {
     const mappa = mappaRef.current;
-    const livello = livelloRef.current;
 
-    if (!mappa || !livello) return;
+    if (!mappa) return;
 
-    livello.clearLayers();
+    if (popupApertoRef.current) {
+      popupApertoRef.current.remove();
+      popupApertoRef.current = null;
+    }
+
+    marcatoriRef.current.forEach((voce) =>
+      voce.marcatore.remove()
+    );
     marcatoriRef.current.clear();
 
     if (eventiConPosizione.length === 0) return;
-
-    const punti = [];
 
     eventiConPosizione.forEach(({ evento, posizione }) => {
       const categorieEvento =
@@ -317,25 +414,24 @@ function MappaEventi({
       const classiEmoji = `mappa-pin-emoji${
         doppia ? " is-doppia" : ""
       }${tripla ? " is-tripla" : ""}`;
-      const icona = L.divIcon({
-        className: "mappa-pin",
-        html:
-          `<span class="${classiPunto}">` +
-          `<span class="${classiEmoji}">${escapeHtml(
-            emoji
-          )}</span>` +
-          "</span>",
-        iconSize: [30, 30],
-        iconAnchor: [15, 15],
-        popupAnchor: [0, -16]
-      });
-      const marcatore = L.marker(
-        [posizione.lat, posizione.lon],
-        {
-          icon: icona,
-          title: evento.titolo || "Evento"
-        }
+      const element = document.createElement("div");
+      const punto = document.createElement("span");
+      const testoEmoji = document.createElement("span");
+
+      element.className = "mappa-pin";
+      element.title = evento.titolo || "Evento";
+      element.setAttribute("role", "button");
+      element.setAttribute("tabindex", "0");
+      element.setAttribute(
+        "aria-label",
+        `${evento.titolo || "Evento"} sulla mappa`
       );
+      punto.className = classiPunto;
+      testoEmoji.className = classiEmoji;
+      testoEmoji.textContent = emoji;
+      punto.appendChild(testoEmoji);
+      element.appendChild(punto);
+
       const dateTesto = (evento.prossime || [])
         .slice(0, 3)
         .map(
@@ -357,65 +453,146 @@ function MappaEventi({
         .map((id) => nomeCategoria(id))
         .filter(Boolean)
         .join(", ");
-
-      marcatore.bindPopup(
+      const contenutoPopup =
         '<div class="mappa-popup">' +
-          `<strong>${escapeHtml(evento.titolo)}</strong>` +
-          `<span class="mappa-popup-categoria">${escapeHtml(
-            categorieTesto
-          )}</span>` +
-          (evento.descrizione
-            ? `<p class="mappa-popup-descrizione">${escapeHtml(
-                evento.descrizione
-              )}</p>`
-            : "") +
-          (evento.luogo
-            ? `<p class="mappa-popup-luogo">📍 ${escapeHtml(
-                evento.luogo
-              )}</p>`
-            : "") +
-          (dateTesto
-            ? `<p class="mappa-popup-date">🗓 ${dateTesto}</p>`
-            : "") +
-          (posizione.stimata
-            ? "<small>Posizione stimata dall'indirizzo.</small>"
-            : "") +
-          `<a href="${linkMappe}" target="_blank" rel="noreferrer">Apri in Google Maps →</a>` +
-          "</div>",
-        {
-          maxWidth: 320,
-          minWidth: 230,
-          autoPanPadding: [26, 26]
-        }
-      );
+        `<strong>${escapeHtml(evento.titolo)}</strong>` +
+        `<span class="mappa-popup-categoria">${escapeHtml(
+          categorieTesto
+        )}</span>` +
+        (evento.descrizione
+          ? `<p class="mappa-popup-descrizione">${escapeHtml(
+              evento.descrizione
+            )}</p>`
+          : "") +
+        (evento.luogo
+          ? `<p class="mappa-popup-luogo">📍 ${escapeHtml(
+              evento.luogo
+            )}</p>`
+          : "") +
+        (dateTesto
+          ? `<p class="mappa-popup-date">🗓 ${dateTesto}</p>`
+          : "") +
+        (posizione.stimata
+          ? "<small>Posizione stimata dall'indirizzo.</small>"
+          : "") +
+        `<a href="${linkMappe}" target="_blank" rel="noreferrer">Apri in Google Maps →</a>` +
+        "</div>";
+      const popup = new Popup({
+        closeButton: true,
+        closeOnClick: true,
+        maxWidth: "320px",
+        offset: 18,
+        className: "mappa-popup-bolla"
+      }).setHTML(contenutoPopup);
+      const marcatore = new Marker({
+        element,
+        anchor: "center"
+      })
+        .setLngLat([posizione.lon, posizione.lat])
+        .addTo(mappa);
 
-      marcatore.addTo(livello);
+      const apri = () => {
+        if (!mappaRef.current) return;
+
+        if (
+          popupApertoRef.current &&
+          popupApertoRef.current !== popup
+        ) {
+          popupApertoRef.current.remove();
+        }
+
+        popup
+          .setLngLat([posizione.lon, posizione.lat])
+          .addTo(mappa);
+        popupApertoRef.current = popup;
+        tienePopupDentroMappa(mappa);
+      };
+
+      element.addEventListener("click", (eventoClick) => {
+        eventoClick.stopPropagation();
+        apri();
+      });
+      element.addEventListener("keydown", (eventoTasto) => {
+        if (
+          eventoTasto.key === "Enter" ||
+          eventoTasto.key === " "
+        ) {
+          eventoTasto.preventDefault();
+          apri();
+        }
+      });
+      popup.on("close", () => {
+        if (popupApertoRef.current === popup) {
+          popupApertoRef.current = null;
+        }
+      });
+
       marcatoriRef.current.set(evento.id, {
         marcatore,
+        popup,
+        apri,
         lat: posizione.lat,
         lon: posizione.lon
       });
-      punti.push([posizione.lat, posizione.lon]);
     });
-
-    /*
-     * La vista si sceglie una sola volta, quando compaiono i primi
-     * segnaposto. Dopo, la mappa resta dove la sposta chi la usa:
-     * l'arrivo di altri eventi non la riporta indietro.
-     */
-    if (!vistaInizialeRef.current && punti.length > 0) {
-      vistaInizialeRef.current = true;
-
-      if (punti.length === 1) {
-        mappa.setView(punti[0], 14);
-      } else {
-        mappa.fitBounds(punti, {
-          padding: [30, 30],
-          maxZoom: 14
-        });
-      }
-    }
   }, [eventiConPosizione, nomeCategoria, emojiCategoria]);
+
+  /*
+   * La vista iniziale si sceglie una sola volta, quando tutti gli
+   * indirizzi sono stati cercati: cosi' la mappa mostra tutti gli
+   * eventi in programma. Dopo, resta dove la sposta chi la usa.
+   */
+  useEffect(() => {
+    if (
+      vistaInizialeRef.current ||
+      geocodificaInCorsoRef.current
+    ) {
+      return;
+    }
+
+    const mappa = mappaRef.current;
+
+    if (!mappa) return;
+
+    if (
+      utenteHaInteragitoRef.current ||
+      selezioneRef.current > 0
+    ) {
+      vistaInizialeRef.current = true;
+      return;
+    }
+
+    const punti = eventiConPosizione.map(({ posizione }) => [
+      posizione.lon,
+      posizione.lat
+    ]);
+
+    if (punti.length === 0) return;
+
+    vistaInizialeRef.current = true;
+
+    if (punti.length === 1) {
+      mappa.jumpTo({ center: punti[0], zoom: 14 });
+      return;
+    }
+
+    const lngMin = Math.min(...punti.map((p) => p[0]));
+    const lngMax = Math.max(...punti.map((p) => p[0]));
+    const latMin = Math.min(...punti.map((p) => p[1]));
+    const latMax = Math.max(...punti.map((p) => p[1]));
+
+    mappa.fitBounds(
+      [
+        [lngMin, latMin],
+        [lngMax, latMax]
+      ],
+      {
+        padding: 44,
+        maxZoom: 14,
+        duration: 0
+      }
+    );
+  }, [eventiConPosizione, geocodificaInCorso]);
 
   /*
    * Tocco su un evento della lista: la mappa va sull'evento scelto
@@ -468,13 +645,15 @@ function MappaEventi({
 
       if (!mappaRef.current) return;
 
-      voce.marcatore.openPopup();
+      voce.apri();
     };
 
     mappa.once("moveend", apriPopup);
-    timerPopup = window.setTimeout(apriPopup, 1000);
-    mappa.flyTo([voce.lat, voce.lon], 15, {
-      duration: 0.6
+    timerPopup = window.setTimeout(apriPopup, 1200);
+    mappa.flyTo({
+      center: [voce.lon, voce.lat],
+      zoom: 15,
+      duration: 600
     });
   }, [
     eventoDaMostrare,
@@ -503,9 +682,9 @@ function MappaEventi({
     eventiFuturi.length - eventiConPosizione.length;
 
   /*
-   * Niente stopPropagation qui: Leaflet ascolta mouse e dito su
-   * document per muovere e fermare la mappa. Lo swipe della pagina
-   * e' gia' bloccato in App.js quando il gesto parte dalla mappa.
+   * Niente stopPropagation qui: MapLibre ascolta mouse e dito
+   * sull'area della mappa. Lo swipe della pagina e' gia' bloccato
+   * in App.js quando il gesto parte dalla mappa.
    */
   return (
     <div className={`eventi-mappa-wrap is-${tema}`}>
@@ -557,12 +736,40 @@ function MappaEventi({
         </div>
       </div>
 
-      <div
-        ref={contenitoreRef}
-        className="eventi-mappa"
-        role="application"
-        aria-label="Mappa degli eventi"
-      />
+      <div className="eventi-mappa-riquadro">
+        <div
+          ref={contenitoreRef}
+          className="eventi-mappa"
+          role="application"
+          aria-label="Mappa degli eventi"
+        />
+
+        <div className="eventi-mappa-attrib">
+          <a
+            href="https://openfreemap.org"
+            target="_blank"
+            rel="noreferrer"
+          >
+            OpenFreeMap
+          </a>
+          {" · "}
+          <a
+            href="https://openmaptiles.org/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            © OpenMapTiles
+          </a>
+          {" · "}
+          <a
+            href="https://www.openstreetmap.org/copyright"
+            target="_blank"
+            rel="noreferrer"
+          >
+            OpenStreetMap
+          </a>
+        </div>
+      </div>
 
       <p className="eventi-aiuto eventi-mappa-aiuto">
         Tocca un segnaposto per vedere l'evento.
