@@ -12148,7 +12148,9 @@ details summary {
 }
 
 .mappa-pin-punto {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 24px;
   height: 24px;
   border: 2px solid #fff;
@@ -12156,6 +12158,19 @@ details summary {
   background: linear-gradient(135deg, #f4c542, #fb923c);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
   transform: rotate(-45deg);
+}
+
+.mappa-pin-emoji {
+  display: block;
+  font-size: 13px;
+  line-height: 1;
+  transform: rotate(45deg);
+}
+
+.mappa-pin-emoji.is-doppia {
+  margin-left: -1px;
+  font-size: 9px;
+  letter-spacing: -1.5px;
 }
 
 .mappa-popup {

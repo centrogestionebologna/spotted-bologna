@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
-import { formattaDataIso } from "../utils/eventi";
+import {
+  emojiCategoria,
+  formattaDataIso
+} from "../utils/eventi";
 
 /*
  * Mappa degli eventi del Centro eventi (visibile solo agli admin).
@@ -224,9 +227,23 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
     const punti = [];
 
     eventiConPosizione.forEach(({ evento, posizione }) => {
+      const categorieEvento =
+        Array.isArray(evento.categorie) &&
+        evento.categorie.length > 0
+          ? evento.categorie
+          : evento.categoria
+          ? [evento.categoria]
+          : [];
+      const emoji = emojiCategoria(categorieEvento[0]);
+      const doppia = Array.from(emoji).length > 1;
       const icona = L.divIcon({
         className: "mappa-pin",
-        html: '<span class="mappa-pin-punto"></span>',
+        html:
+          '<span class="mappa-pin-punto">' +
+          `<span class="mappa-pin-emoji${
+            doppia ? " is-doppia" : ""
+          }">${emoji}</span>` +
+          "</span>",
         iconSize: [30, 30],
         iconAnchor: [15, 15],
         popupAnchor: [0, -16]
@@ -255,13 +272,6 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
       const linkMappe =
         "https://www.google.com/maps/search/?api=1&query=" +
         `${posizione.lat},${posizione.lon}`;
-      const categorieEvento =
-        Array.isArray(evento.categorie) &&
-        evento.categorie.length > 0
-          ? evento.categorie
-          : evento.categoria
-          ? [evento.categoria]
-          : [];
       const categorieTesto = categorieEvento
         .map((id) => nomeCategoria(id))
         .filter(Boolean)

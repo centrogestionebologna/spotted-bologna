@@ -7,70 +7,92 @@ export const CATEGORIE_PREDEFINITE = [
   {
     id: "serate-a-tema",
     nome: "Serate a tema",
+    emoji: "🎤🎲",
     descrizione:
       "karaoke, quiz, giochi da tavolo, escape room, giochi, meetup, tandem linguistici, open mic, cabaret e stand up comedy"
   },
   {
     id: "dj-set",
     nome: "Dj set",
+    emoji: "🪩",
     descrizione:
       "serate in discoteca e club, feste e party, DJ set in locali e beach bar, serate elettronica/techno/house/reggaeton, feste di Capodanno e Halloween in locale"
   },
   {
     id: "musica-live",
     nome: "Musica live",
+    emoji: "🎸",
     descrizione:
       "concerti di ogni genere: pop, rock, jazz, classica, indie, folk, metal, rap/hip hop; festival musicali, opera e lirica, musica dal vivo nei locali, serate con band e cantautori, concerti nelle piazze e nei parchi"
   },
   {
     id: "arte-e-cultura",
     nome: "Arte e cultura",
+    emoji: "🎨",
     descrizione:
       "mostre, musei e aperture speciali, gallerie e vernissage, fotografia, teatro e musical, danza e balletto, circo e arti di strada, presentazioni di libri e reading, poesia, fumetti e illustrazione, architettura e design, visite guidate e tour storici, rievocazioni storiche, conferenze, talk, dibattiti, festival della scienza, astronomia"
   },
   {
     id: "cinema",
     nome: "Cinema",
+    emoji: "🎬",
     descrizione:
       "anteprime, rassegne, cinema all'aperto, festival del cinema, proiezioni speciali, cineforum, documentari"
   },
   {
     id: "cibo",
     nome: "Cibo",
+    emoji: "🍕",
     descrizione:
       "street food, festival gastronomici, degustazioni di vino, birra, olio, formaggi e cioccolato, corsi di cucina, cene evento e chef ospiti, mercati contadini e dei produttori, brunch"
   },
   {
     id: "aperitivo",
     nome: "Aperitivo",
+    emoji: "🍹",
     descrizione:
       "aperitivi a tema, aperitivi con musica, serate nei locali con drink, wine bar, happy hour, serate di cocktail"
   },
   {
     id: "sport",
     nome: "Sport",
+    emoji: "⚽",
     descrizione:
       "partite e eventi sportivi come calcio, basket, pallavolo e rugby, tornei amatoriali, ciclismo e cicloturismo, sport acquatici, arti marziali, yoga, pilates e meditazione, fitness all'aperto, eSport e gaming"
   },
   {
     id: "corsa",
     nome: "Corsa",
+    emoji: "🏃",
     descrizione:
       "maratone e mezze maratone, corse non competitive e camminate di beneficenza, corse in notturna, trail running, staffette, gruppi di corsa"
   },
   {
     id: "trekking",
     nome: "Trekking",
+    emoji: "🥾",
     descrizione:
       "escursioni e passeggiate guidate, gite in natura, birdwatching, eventi nei parchi e in montagna, picnic all'aperto, eventi in spiaggia o al lago"
   },
   {
     id: "festivita-mercatini-fiere-e-sagre",
     nome: "Festività, mercatini, fiere e sagre",
+    emoji: "🎉",
     descrizione:
       "Natale e Capodanno, Carnevale, Pasqua, Halloween, feste patronali, eventi religiosi e tradizionali, mercatini di Natale, vintage, antiquariato e artigianato, fiere di settore, libri e hobby, sagre e feste di paese, swap party e mercatini dell'usato, eventi di quartiere"
   }
 ];
+
+const EMOJI_CATEGORIA = new Map(
+  CATEGORIE_PREDEFINITE.map((categoria) => [
+    categoria.id,
+    categoria.emoji
+  ])
+);
+
+/* Emoji del segnaposto sulla mappa per una categoria. */
+export const emojiCategoria = (id) =>
+  EMOJI_CATEGORIA.get(String(id || "")) || "📍";
 
 export const GIORNI_SETTIMANA = [
   { valore: 1, breve: "Lun", nome: "Lunedì" },
