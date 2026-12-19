@@ -713,6 +713,20 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       return;
     }
 
+    /*
+     * Nelle file che scorrono in orizzontale (per esempio categorie,
+     * giorni ed eventi del Centro eventi) il gesto serve a scorrere:
+     * non deve cambiare pagina.
+     */
+    if (
+      elemento &&
+      (elemento.closest(".eventi-categorie, .eventi-lista") ||
+        trovaFilaOrizzontale(elemento))
+    ) {
+      swipePagina.current = null;
+      return;
+    }
+
     swipePagina.current = {
       x: punto.x,
       y: punto.y,
@@ -721,7 +735,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       suFinestra: Boolean(
         elemento &&
           elemento.closest(
-            ".pannello-sfondo, .chat-finestra, .chat-temporanea-popup, .admin-hub"
+            ".pannello-sfondo, .chat-finestra, .chat-temporanea-popup, .admin-hub, .eventi-modale-sfondo"
           )
       )
     };
