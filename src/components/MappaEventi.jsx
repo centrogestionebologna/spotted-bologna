@@ -91,16 +91,24 @@ async function geocodificaEvento(evento) {
   }
 }
 
-function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
+function MappaEventi({
+  eventi = [],
+  nomeCategoria = () => "",
+  eventoDaMostrare = null
+}) {
   const contenitoreRef = useRef(null);
   const mappaRef = useRef(null);
   const livelloRef = useRef(null);
+  const marcatoriRef = useRef(new Map());
+  const ultimoEventoRef = useRef(0);
   const tentatiRef = useRef(new Set());
   const vistaInizialeRef = useRef(false);
   const [posizioniStimate, setPosizioniStimate] =
     useState({});
   const [geocodificaInCorso, setGeocodificaInCorso] =
     useState(false);
+  const [messaggioSelezione, setMessaggioSelezione] =
+    useState("");
 
   const eventiFuturi = useMemo(
     () =>
@@ -221,6 +229,7 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
     if (!mappa || !livello) return;
 
     livello.clearLayers();
+    marcatoriRef.current.clear();
 
     if (eventiConPosizione.length === 0) return;
 
@@ -298,6 +307,11 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
       );
 
       marcatore.addTo(livello);
+      marcatoriRef.current.set(evento.id, {
+        marcatore,
+        lat: posizione.lat,
+        lon: posizione.lon
+      });
       punti.push([posizione.lat, posizione.lon]);
     });
 
@@ -320,6 +334,34 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
     }
   }, [eventiConPosizione, nomeCategoria]);
 
+  /*
+   * Tocco su un evento della lista: la mappa va sull'evento scelto
+   * e apre il suo popup. Se l'evento non e' sulla mappa, lo dice.
+   */
+  useEffect(() => {
+    if (!eventoDaMostrare || !eventoDaMostrare.id) return;
+    if (ultimoEventoRef.current === eventoDaMostrare.nonce) return;
+
+    const mappa = mappaRef.current;
+
+    if (!mappa) return;
+
+    ultimoEventoRef.current = eventoDaMostrare.nonce;
+
+    const voce = marcatoriRef.current.get(eventoDaMostrare.id);
+
+    if (!voce) {
+      setMessaggioSelezione(
+        "Questo evento non è sulla mappa: non ha una data in programma o un luogo riconosciuto."
+      );
+      return;
+    }
+
+    setMessaggioSelezione("");
+    mappa.flyTo([voce.lat, voce.lon], 17, { duration: 0.5 });
+    voce.marcatore.openPopup();
+  }, [eventoDaMostrare, eventiConPosizione]);
+
   const senzaPosizione =
     eventiFuturi.length - eventiConPosizione.length;
 
@@ -338,11 +380,15 @@ function MappaEventi({ eventi = [], nomeCategoria = () => "" }) {
             : "eventi in programma"}
         </span>
 
-        {geocodificaInCorso && (
+        {geocodificaInCorso ? (
           <span className="eventi-mappa-stato">
             Cerco gli indirizzi...
           </span>
-        )}
+        ) : messaggioSelezione ? (
+          <span className="eventi-mappa-stato">
+            {messaggioSelezione}
+          </span>
+        ) : null}
       </div>
 
       <div

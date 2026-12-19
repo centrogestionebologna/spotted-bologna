@@ -841,10 +841,28 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
   const [eventoInModifica, setEventoInModifica] =
     useState(null);
+  const [eventoDaMostrareSullaMappa, setEventoDaMostrareSullaMappa] =
+    useState(null);
+  const mappaSezioneRef = useRef(null);
+  const nonceMappaRef = useRef(0);
   const [form, setForm] = useState(eventoVuoto(""));
   const [erroreForm, setErroreForm] = useState("");
   const [salvataggio, setSalvataggio] = useState(false);
   const [azioneMassiva, setAzioneMassiva] = useState("");
+
+  const mostraEventoSullaMappa = (evento) => {
+    if (!isAdmin || !evento?.id) return;
+
+    nonceMappaRef.current += 1;
+    setEventoDaMostrareSullaMappa({
+      id: evento.id,
+      nonce: nonceMappaRef.current
+    });
+    mappaSezioneRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "center"
+    });
+  };
 
   const caricaDati = useCallback(async () => {
     setCaricamento(true);
@@ -2382,7 +2400,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       )}
 
       {isAdmin && (
-        <section className="eventi-sezione eventi-mappa-sezione">
+        <section
+          ref={mappaSezioneRef}
+          className="eventi-sezione eventi-mappa-sezione"
+        >
           <div className="eventi-sezione-testa">
             <h2>🗺️ Mappa eventi</h2>
             <span className="eventi-mappa-solo-admin">
@@ -2400,6 +2421,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           <MappaEventi
             eventi={eventiFiltrati}
             nomeCategoria={nomeCategoria}
+            eventoDaMostrare={eventoDaMostrareSullaMappa}
           />
         </section>
       )}
@@ -2431,6 +2453,9 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         <p className="eventi-aiuto">
           Gli eventi passati senza ripetizioni vengono eliminati
           automaticamente. Gli eventi con ripetizioni restano.
+          {isAdmin
+            ? " Tocca un evento per zoomare sulla mappa."
+            : ""}
         </p>
 
         {puoApprovare && eventiInAttesa.length > 0 && (
@@ -2898,16 +2923,30 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             {eventiFiltrati.map((evento) => (
               <article
                 key={evento.id}
-              className={`evento-card${
-                evento.prossime.length === 0
-                  ? " is-concluso"
-                  : ""
-              }${
-                evento.stato === "inAttesa"
-                  ? " is-in-attesa"
-                  : ""
-              }`}
-            >
+                className={`evento-card${
+                  evento.prossime.length === 0
+                    ? " is-concluso"
+                    : ""
+                }${
+                  evento.stato === "inAttesa"
+                    ? " is-in-attesa"
+                    : ""
+                }${isAdmin ? " is-selezionabile" : ""}`}
+                onClick={
+                  isAdmin
+                    ? (clickEvent) => {
+                        if (
+                          clickEvent.target instanceof Element &&
+                          clickEvent.target.closest("a, button")
+                        ) {
+                          return;
+                        }
+
+                        mostraEventoSullaMappa(evento);
+                      }
+                    : undefined
+                }
+              >
               <div className="evento-card-testa">
                 <div className="evento-card-etichette">
                   {(categorieDiEvento(evento).length > 0

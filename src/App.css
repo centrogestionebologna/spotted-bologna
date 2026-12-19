@@ -11802,6 +11802,14 @@ details summary {
   background: #101014;
 }
 
+.evento-card.is-selezionabile {
+  cursor: pointer;
+}
+
+.evento-card.is-selezionabile:active {
+  border-color: rgba(244, 197, 66, 0.55);
+}
+
 .evento-card.is-concluso {
   opacity: 0.62;
 }
@@ -12108,6 +12116,7 @@ details summary {
 
 .eventi-mappa-stato {
   color: #f4d77a;
+  text-align: right;
 }
 
 .eventi-mappa {
