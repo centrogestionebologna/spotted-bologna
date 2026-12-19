@@ -1095,6 +1095,57 @@ async function creaDocumentoConServiceAccount({
 }
 
 /*
+ * Scrive piu' documenti Firestore in un'unica richiesta. Cosi' un
+ * controllo eventi non supera il limite di richieste del Worker.
+ */
+async function eseguiCommitFirestore({
+  env,
+  accessToken,
+  scritture
+}) {
+  if (!Array.isArray(scritture) || scritture.length === 0) {
+    return null;
+  }
+
+  const scrittureValide = scritture.map((scrittura) =>
+    scrittura && scrittura.create
+      ? {
+          update: scrittura.create,
+          currentDocument: { exists: false }
+        }
+      : scrittura
+  );
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents:commit`;
+  const risposta = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ writes: scrittureValide })
+  });
+  const risultato = await risposta
+    .json()
+    .catch(() => null);
+
+  if (!risposta.ok) {
+    console.error(
+      "Errore scrittura in blocco Firestore:",
+      risultato
+    );
+
+    throw new Error(
+      "Impossibile salvare i documenti su Firestore."
+    );
+  }
+
+  return risultato;
+}
+
+/*
  * Scrive o aggiorna un documento Firestore con il service account.
  */
 async function scriviDocumentoConServiceAccount({
@@ -10087,7 +10138,7 @@ async function chiamaGeminiTesto({
         generationConfig: {
           temperature: 0,
           responseMimeType: "application/json",
-          maxOutputTokens: 4096
+          maxOutputTokens: 8192
         }
       })
     }
@@ -10323,14 +10374,16 @@ function campiMappaContatoriFirestore(mappa) {
   };
 }
 
-async function registraUsoAI({
+async function registraUsoAIConConteggi({
   env,
   accessToken,
-  fornitore,
-  funzione,
-  modello
+  voci = []
 }) {
   if (!accessToken || !env?.FIREBASE_PROJECT_ID) return;
+
+  const elenco = (Array.isArray(voci) ? voci : []).filter(Boolean);
+
+  if (elenco.length === 0) return;
 
   try {
     const giorno = dataChiaveItalia(new Date());
@@ -10351,18 +10404,25 @@ async function registraUsoAI({
     const perModello = leggiMappaContatoriFirestore(
       fields.perModello
     );
-    const chiaveFornitore = chiaveContatore(fornitore || "IA");
-    const chiaveFunzione = chiaveContatore(funzione || "Altro");
-    const chiaveModello = chiaveContatore(
-      modello || fornitore || "IA"
-    );
 
-    perFornitore[chiaveFornitore] =
-      (perFornitore[chiaveFornitore] || 0) + 1;
-    perFunzione[chiaveFunzione] =
-      (perFunzione[chiaveFunzione] || 0) + 1;
-    perModello[chiaveModello] =
-      (perModello[chiaveModello] || 0) + 1;
+    elenco.forEach((voce) => {
+      const chiaveFornitore = chiaveContatore(
+        voce.fornitore || "IA"
+      );
+      const chiaveFunzione = chiaveContatore(
+        voce.funzione || "Altro"
+      );
+      const chiaveModello = chiaveContatore(
+        voce.modello || voce.fornitore || "IA"
+      );
+
+      perFornitore[chiaveFornitore] =
+        (perFornitore[chiaveFornitore] || 0) + 1;
+      perFunzione[chiaveFunzione] =
+        (perFunzione[chiaveFunzione] || 0) + 1;
+      perModello[chiaveModello] =
+        (perModello[chiaveModello] || 0) + 1;
+    });
 
     await scriviDocumentoConServiceAccount({
       env,
@@ -10370,7 +10430,7 @@ async function registraUsoAI({
       percorso,
       fields: {
         giorno: { stringValue: giorno },
-        totale: { integerValue: String(totale + 1) },
+        totale: { integerValue: String(totale + elenco.length) },
         perFornitore: campiMappaContatoriFirestore(perFornitore),
         perFunzione: campiMappaContatoriFirestore(perFunzione),
         perModello: campiMappaContatoriFirestore(perModello),
@@ -10387,6 +10447,20 @@ async function registraUsoAI({
   }
 }
 
+async function registraUsoAI({
+  env,
+  accessToken,
+  fornitore,
+  funzione,
+  modello
+}) {
+  await registraUsoAIConConteggi({
+    env,
+    accessToken,
+    voci: [{ fornitore, funzione, modello }]
+  });
+}
+
 /* Prova i fornitori IA in ordine, finché uno risponde. */
 async function generaEventiConIA({
   env,
@@ -10394,7 +10468,8 @@ async function generaEventiConIA({
   funzione = "Eventi",
   configurazione,
   sistema,
-  testo
+  testo,
+  conteggiUso = null
 }) {
   const tentativi = [];
 
@@ -10503,13 +10578,21 @@ async function generaEventiConIA({
         throw new Error("risposta vuota");
       }
 
-      await registraUsoAI({
-        env,
-        accessToken,
-        fornitore: tentativo.nome,
-        funzione,
-        modello: tentativo.modello || ""
-      });
+      if (Array.isArray(conteggiUso)) {
+        conteggiUso.push({
+          fornitore: tentativo.nome,
+          funzione,
+          modello: tentativo.modello || ""
+        });
+      } else {
+        await registraUsoAI({
+          env,
+          accessToken,
+          fornitore: tentativo.nome,
+          funzione,
+          modello: tentativo.modello || ""
+        });
+      }
 
       return { grezzo, fornitore: tentativo.nome };
     } catch (errore) {
@@ -10527,6 +10610,69 @@ async function generaEventiConIA({
     "Nessun fornitore IA ha risposto. " +
       errori.join(" | ").slice(0, 200)
   );
+}
+
+/*
+ * Recupera gli eventi completi da una risposta JSON rotta o
+ * troncata: salva gli oggetti validi e scarta solo quelli rotti.
+ */
+function recuperaOggettiEventiJson(testo) {
+  const sorgente = String(testo || "");
+  const indiceEventi = sorgente.indexOf('"eventi"');
+  const inizioElenco = sorgente.indexOf(
+    "[",
+    indiceEventi >= 0 ? indiceEventi : 0
+  );
+
+  if (inizioElenco < 0) return [];
+
+  const elenco = [];
+  let livello = 0;
+  let inStringa = false;
+  let escape = false;
+  let inizioOggetto = -1;
+
+  for (let i = inizioElenco + 1; i < sorgente.length; i += 1) {
+    const carattere = sorgente[i];
+
+    if (inStringa) {
+      if (escape) escape = false;
+      else if (carattere === "\\") escape = true;
+      else if (carattere === '"') inStringa = false;
+      continue;
+    }
+
+    if (carattere === '"') {
+      inStringa = true;
+    } else if (carattere === "{") {
+      if (livello === 0) inizioOggetto = i;
+      livello += 1;
+    } else if (carattere === "}") {
+      livello -= 1;
+
+      if (livello === 0 && inizioOggetto >= 0) {
+        try {
+          const oggetto = JSON.parse(
+            sorgente.slice(inizioOggetto, i + 1)
+          );
+
+          if (oggetto && typeof oggetto === "object") {
+            elenco.push(oggetto);
+          }
+        } catch (errore) {
+          /* Evento rotto: si salta e si tengono gli altri. */
+        }
+
+        inizioOggetto = -1;
+      } else if (livello < 0) {
+        break;
+      }
+    } else if (carattere === "]" && livello === 0) {
+      break;
+    }
+  }
+
+  return elenco;
 }
 
 function leggiEventiJson(grezzo) {
@@ -10575,9 +10721,15 @@ function leggiEventiJson(grezzo) {
     }
   }
 
-  const elenco = Array.isArray(letto)
+  let elenco = Array.isArray(letto)
     ? letto
     : letto?.eventi;
+
+  if (!Array.isArray(elenco) || elenco.length === 0) {
+    const recuperati = recuperaOggettiEventiJson(pulito);
+
+    if (recuperati.length > 0) elenco = recuperati;
+  }
 
   return Array.isArray(elenco) ? elenco : [];
 }
@@ -10799,7 +10951,8 @@ async function risolviCategorieEvento({
   personalizzate,
   eliminate = new Set(),
   env,
-  accessToken
+  accessToken,
+  scrittureCategorie = null
 }) {
   const ids = [];
 
@@ -10814,31 +10967,50 @@ async function risolviCategorieEvento({
     if (risolta.nuova && eliminate.has(risolta.id)) continue;
 
     if (risolta.nuova) {
-      try {
-        await scriviDocumentoConServiceAccount({
-          env,
-          accessToken,
-          percorso: `eventiCategorie/${encodeURIComponent(
-            risolta.id
-          )}`,
-          fields: {
-            nome: { stringValue: risolta.nome },
-            createdAt: {
-              stringValue: new Date().toISOString()
-            }
-          },
-          campiAggiornati: ["nome", "createdAt"]
-        });
+      const campiCategoria = {
+        nome: { stringValue: risolta.nome },
+        createdAt: {
+          stringValue: new Date().toISOString()
+        }
+      };
 
+      if (Array.isArray(scrittureCategorie)) {
+        scrittureCategorie.push({
+          create: {
+            name: percorsoDocumentoFirestore(
+              env,
+              "eventiCategorie",
+              risolta.id
+            ),
+            fields: campiCategoria
+          }
+        });
         personalizzate.push({
           id: risolta.id,
           nome: risolta.nome
         });
-      } catch (erroreCategoria) {
-        console.warn(
-          "Categoria evento non creata:",
-          erroreCategoria.message
-        );
+      } else {
+        try {
+          await scriviDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso: `eventiCategorie/${encodeURIComponent(
+              risolta.id
+            )}`,
+            fields: campiCategoria,
+            campiAggiornati: ["nome", "createdAt"]
+          });
+
+          personalizzate.push({
+            id: risolta.id,
+            nome: risolta.nome
+          });
+        } catch (erroreCategoria) {
+          console.warn(
+            "Categoria evento non creata:",
+            erroreCategoria.message
+          );
+        }
       }
     }
 
@@ -12329,10 +12501,25 @@ async function estraiTestoXlsx(bytes) {
 
     if (righe.length === 0) return;
 
+    /*
+     * Le righe con una data gia' passata non servono all'IA e
+     * riempirebbero il testo fino a nascondere gli eventi futuri.
+     */
+    const oggi = dataChiaveItalia(new Date());
+    const righeUtili = righe.filter((riga) => {
+      const trovata = /^(\d{4}-\d{2}-\d{2})\b/.exec(
+        String(riga).trim()
+      );
+
+      return !trovata || trovata[1] >= oggi;
+    });
+
+    if (righeUtili.length === 0) return;
+
     parti.push(
       `Foglio: ${
         foglio.nome || `Foglio ${indice + 1}`
-      }\n${righe.join("\n")}`
+      }\n${righeUtili.join("\n")}`
     );
   });
 
@@ -13011,32 +13198,16 @@ function eventoGiaPresente(evento, eventiEsistenti) {
 }
 
 /*
- * Coordinate per la mappa di un evento creato dal Worker: si ricavano
- * dal testo del luogo subito, cosi' il segnaposto e' gia' pronto
- * quando l'admin apre il Centro eventi. Se il luogo non si trova, si
- * segna il testo provato per non ripetere la ricerca a ogni apertura.
+ * Coordinate di un evento creato dal Worker: restano vuote. La mappa
+ * del Centro eventi le cerca dopo, una alla volta, con /geocodifica.
+ * Cosi' il controllo eventi non fa decine di ricerche nella stessa
+ * richiesta e non supera il limite di subrequest del Worker.
  */
-async function campiPosizioneEvento(luogo) {
-  const testo = String(luogo || "")
-    .trim()
-    .slice(0, 200);
-
-  if (testo.length < 3) {
-    return {
-      luogoLat: { nullValue: null },
-      luogoLon: { nullValue: null },
-      luogoNonTrovato: { stringValue: "" }
-    };
-  }
-
-  const posizione = await geocodificaEventoLuogo(testo);
-
+function campiPosizioneEventoNonAssegnata() {
   return {
-    luogoLat: numeroEventoFirestore(posizione?.lat),
-    luogoLon: numeroEventoFirestore(posizione?.lon),
-    luogoNonTrovato: {
-      stringValue: posizione ? "" : testo
-    }
+    luogoLat: { nullValue: null },
+    luogoLon: { nullValue: null },
+    luogoNonTrovato: { stringValue: "" }
   };
 }
 
@@ -13132,6 +13303,8 @@ async function creaEventiDaContenuto({
     saltati: 0,
     creati: []
   };
+  const scrittureCategorie = [];
+  const scrittureEventi = [];
 
   for (const grezzo of eventiGrezzi.slice(
     0,
@@ -13162,54 +13335,68 @@ async function creaEventiDaContenuto({
       personalizzate,
       eliminate,
       env,
-      accessToken
+      accessToken,
+      scrittureCategorie
     });
-    const posizione = await campiPosizioneEvento(
-      evento.luogo
-    );
-
+    const posizione = campiPosizioneEventoNonAssegnata();
     const adesso = new Date().toISOString();
 
-    await creaDocumentoConServiceAccount({
-      env,
-      accessToken,
-      collectionId: "eventi",
-      fields: {
-        titolo: { stringValue: evento.titolo },
-        categoria: { stringValue: categorieId[0] || "" },
-        categorie: {
-          arrayValue: {
-            values: categorieId.map((valore) => ({
-              stringValue: valore
-            }))
-          }
-        },
-        data: { stringValue: evento.data },
-        ora: { stringValue: evento.ora },
-        oraFine: { stringValue: evento.oraFine || "" },
-        luogo: { stringValue: evento.luogo },
-        luogoLat: posizione.luogoLat,
-        luogoLon: posizione.luogoLon,
-        luogoNonTrovato: posizione.luogoNonTrovato,
-        descrizione: {
-          stringValue: evento.descrizione
-        },
-        ripetizioni: campiRipetizioniFirestore(
-          evento.ripetizioni
+    scrittureEventi.push({
+      create: {
+        name: percorsoDocumentoFirestore(
+          env,
+          "eventi",
+          generaIdFirestore()
         ),
-        stato: { stringValue: "inAttesa" },
-        origine: { stringValue: origine },
-        createdAt: { stringValue: adesso }
+        fields: {
+          titolo: { stringValue: evento.titolo },
+          categoria: { stringValue: categorieId[0] || "" },
+          categorie: {
+            arrayValue: {
+              values: categorieId.map((valore) => ({
+                stringValue: valore
+              }))
+            }
+          },
+          data: { stringValue: evento.data },
+          ora: { stringValue: evento.ora },
+          oraFine: { stringValue: evento.oraFine || "" },
+          luogo: { stringValue: evento.luogo },
+          luogoLat: posizione.luogoLat,
+          luogoLon: posizione.luogoLon,
+          luogoNonTrovato: posizione.luogoNonTrovato,
+          descrizione: {
+            stringValue: evento.descrizione
+          },
+          ripetizioni: campiRipetizioniFirestore(
+            evento.ripetizioni
+          ),
+          stato: { stringValue: "inAttesa" },
+          origine: { stringValue: origine },
+          createdAt: { stringValue: adesso }
+        }
       }
     });
 
-    esito.eventi += 1;
     esito.creati.push({
       titolo: evento.titolo,
       data: evento.data,
       ora: evento.ora
     });
   }
+
+  if (
+    scrittureCategorie.length > 0 ||
+    scrittureEventi.length > 0
+  ) {
+    await eseguiCommitFirestore({
+      env,
+      accessToken,
+      scritture: [...scrittureCategorie, ...scrittureEventi]
+    });
+  }
+
+  esito.eventi = esito.creati.length;
 
   esito.messaggio =
     esito.eventi > 0
@@ -13525,6 +13712,9 @@ async function importaEventiGmail({
     saltati: 0,
     creati: []
   };
+  const scrittureCategorie = [];
+  const scrittureEventi = [];
+  const conteggiUso = [];
 
   const sistema = promptEventiGmail({
     categorie: [...predefinite, ...personalizzate],
@@ -13539,23 +13729,13 @@ async function importaEventiGmail({
 
     elaborati += 1;
 
-    let meta = null;
+    let completo = null;
 
     try {
-      meta = await gmailChiamata(
+      completo = await gmailChiamata(
         token,
         `messages/${encodeURIComponent(id)}`,
-        {
-          format: "metadata",
-          metadataHeaders: [
-            "From",
-            "Subject",
-            "Date",
-            "List-Unsubscribe",
-            "List-Id",
-            "Precedence"
-          ]
-        }
+        { format: "full" }
       );
     } catch (errore) {
       console.warn(
@@ -13566,7 +13746,7 @@ async function importaEventiGmail({
       continue;
     }
 
-    const intestazioni = meta?.payload || {};
+    const intestazioni = completo?.payload || {};
     const da = intestazioneMessaggio(
       intestazioni,
       "from"
@@ -13603,26 +13783,7 @@ async function importaEventiGmail({
       continue;
     }
 
-    let testo = "";
-
-    try {
-      const completo = await gmailChiamata(
-        token,
-        `messages/${encodeURIComponent(id)}`,
-        { format: "full" }
-      );
-
-      testo = corpoTestoMessaggio(
-        completo?.payload
-      );
-    } catch (errore) {
-      console.warn(
-        `Testo del messaggio Gmail ${id} non letto:`,
-        errore.message
-      );
-      esito.saltati += 1;
-      continue;
-    }
+    const testo = corpoTestoMessaggio(completo?.payload);
 
     if (!testo || testo.length < 40) {
       configGmail.messaggiVisti.push(id);
@@ -13648,7 +13809,8 @@ async function importaEventiGmail({
         funzione: "Eventi",
         configurazione: configurazioneIA,
         sistema,
-        testo: contenuto
+        testo: contenuto,
+        conteggiUso
       });
 
       eventiGrezzi = leggiEventiJson(
@@ -13693,56 +13855,57 @@ async function importaEventiGmail({
         personalizzate,
         eliminate,
         env,
-        accessToken
+        accessToken,
+        scrittureCategorie
       });
-      const posizione = await campiPosizioneEvento(
-        evento.luogo
-      );
-
+      const posizione = campiPosizioneEventoNonAssegnata();
       const adesso = new Date().toISOString();
 
-      await creaDocumentoConServiceAccount({
-        env,
-        accessToken,
-        collectionId: "eventi",
-        fields: {
-          titolo: { stringValue: evento.titolo },
-          categoria: { stringValue: categorieId[0] || "" },
-          categorie: {
-            arrayValue: {
-              values: categorieId.map((valore) => ({
-                stringValue: valore
-              }))
-            }
-          },
-          data: { stringValue: evento.data },
-          ora: { stringValue: evento.ora },
-          oraFine: { stringValue: evento.oraFine || "" },
-          luogo: { stringValue: evento.luogo },
-          luogoLat: posizione.luogoLat,
-          luogoLon: posizione.luogoLon,
-          luogoNonTrovato: posizione.luogoNonTrovato,
-          descrizione: {
-            stringValue: evento.descrizione
-          },
-          ripetizioni: campiRipetizioniFirestore(
-            evento.ripetizioni
+      scrittureEventi.push({
+        create: {
+          name: percorsoDocumentoFirestore(
+            env,
+            "eventi",
+            generaIdFirestore()
           ),
-          stato: { stringValue: "inAttesa" },
-          origine: { stringValue: "gmail" },
-          messaggioId: { stringValue: id },
-          mittente: {
-            stringValue: da
-              .replace(/<[^>]*>/g, "")
-              .trim()
-              .slice(0, 120)
-          },
-          createdAt: { stringValue: adesso },
-          updatedAt: { stringValue: adesso }
+          fields: {
+            titolo: { stringValue: evento.titolo },
+            categoria: { stringValue: categorieId[0] || "" },
+            categorie: {
+              arrayValue: {
+                values: categorieId.map((valore) => ({
+                  stringValue: valore
+                }))
+              }
+            },
+            data: { stringValue: evento.data },
+            ora: { stringValue: evento.ora },
+            oraFine: { stringValue: evento.oraFine || "" },
+            luogo: { stringValue: evento.luogo },
+            luogoLat: posizione.luogoLat,
+            luogoLon: posizione.luogoLon,
+            luogoNonTrovato: posizione.luogoNonTrovato,
+            descrizione: {
+              stringValue: evento.descrizione
+            },
+            ripetizioni: campiRipetizioniFirestore(
+              evento.ripetizioni
+            ),
+            stato: { stringValue: "inAttesa" },
+            origine: { stringValue: "gmail" },
+            messaggioId: { stringValue: id },
+            mittente: {
+              stringValue: da
+                .replace(/<[^>]*>/g, "")
+                .trim()
+                .slice(0, 120)
+            },
+            createdAt: { stringValue: adesso },
+            updatedAt: { stringValue: adesso }
+          }
         }
       });
 
-      esito.eventi += 1;
       esito.creati.push({
         titolo: evento.titolo,
         data: evento.data
@@ -13754,6 +13917,25 @@ async function importaEventiGmail({
       esito.conEventi += 1;
     }
   }
+
+  if (
+    scrittureCategorie.length > 0 ||
+    scrittureEventi.length > 0
+  ) {
+    await eseguiCommitFirestore({
+      env,
+      accessToken,
+      scritture: [...scrittureCategorie, ...scrittureEventi]
+    });
+  }
+
+  await registraUsoAIConConteggi({
+    env,
+    accessToken,
+    voci: conteggiUso
+  });
+
+  esito.eventi = esito.creati.length;
 
   let riepilogo =
     `Messaggi controllati: ${esito.controllati}. ` +
