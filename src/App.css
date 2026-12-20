@@ -13265,3 +13265,757 @@ details summary {
     padding: 14px 12px;
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * Centro eventi: nuova grafica a tutto schermo con mappa.
+ * Intestazione in alto, sotto la mappa riempie lo schermo. Sopra la
+ * mappa: riquadro del ruolo, filtro giorni e filtro categorie. In
+ * basso: lista eventi orizzontale compatta.
+ * ------------------------------------------------------------------ */
+.eventi-pagina {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.eventi-testa {
+  position: relative;
+  z-index: 6;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 6px 12px;
+  gap: 10px;
+  background: #0b0b0d;
+}
+
+.eventi-testa-testi {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.eventi-eyebrow {
+  font-size: 8.5px;
+  letter-spacing: 1px;
+  line-height: 1.2;
+}
+
+.eventi-testa-testi h1 {
+  margin: 1px 0 0;
+  font-size: 17px;
+  line-height: 1.15;
+}
+
+.eventi-testa-swipe {
+  flex: 0 1 auto;
+  max-width: 150px;
+  color: #8f8f9a;
+  font-size: 9px;
+  line-height: 1.25;
+  text-align: right;
+}
+
+.eventi-scena {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #0a0e21;
+}
+
+.eventi-mappa-sfondo {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.eventi-mappa-wrap,
+.eventi-mappa-wrap.is-chiaro {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: hidden;
+  background: var(--mappa-mappa);
+  overscroll-behavior: contain;
+}
+
+.eventi-mappa-wrap .eventi-mappa {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+
+.eventi-mappa-controlli {
+  position: absolute;
+  top: 106px;
+  right: 8px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.eventi-mappa-controlli .eventi-mappa-tema {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--mappa-bordo);
+  border-radius: 12px;
+  background: var(--mappa-controllo);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(8px);
+}
+
+.eventi-mappa-controlli .eventi-mappa-tema-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.eventi-mappa-controlli .eventi-mappa-tema-btn.is-attivo {
+  background: var(--mappa-accento);
+}
+
+.eventi-mappa-bottone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--mappa-bordo);
+  border-radius: 12px;
+  background: var(--mappa-controllo);
+  color: var(--mappa-testo);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(8px);
+}
+
+.eventi-mappa-bottone.eventi-mappa-posizione {
+  font-size: 15px;
+}
+
+.eventi-mappa-bottone:active {
+  background: var(--mappa-controllo-hover);
+}
+
+.eventi-mappa-bottone:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.eventi-mappa-attrib {
+  top: 108px;
+  bottom: auto;
+  left: 8px;
+  z-index: 3;
+  max-width: calc(100% - 112px);
+  padding: 2px 6px;
+  font-size: 9px;
+}
+
+.eventi-mappa-avviso {
+  position: absolute;
+  top: 108px;
+  left: 50%;
+  z-index: 3;
+  max-width: calc(100% - 112px);
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid rgba(244, 197, 66, 0.4);
+  border-radius: 999px;
+  background: rgba(10, 12, 24, 0.88);
+  color: #f4d77a;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+  transform: translateX(-50%);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+
+/* Popup compatto: sta nello spazio libero tra filtri e lista. */
+.eventi-mappa .mappa-popup {
+  width: min(76vw, 280px);
+  max-height: 300px;
+  padding: 11px 30px 11px 12px;
+  gap: 5px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.eventi-mappa .mappa-popup-titolo,
+.eventi-mappa .mappa-popup strong {
+  font-size: 14.5px;
+  line-height: 1.2;
+}
+
+.eventi-mappa .mappa-popup-categoria {
+  padding: 2px 8px;
+  font-size: 9.5px;
+}
+
+.eventi-mappa .mappa-popup-descrizione {
+  font-size: 11.5px;
+  line-height: 1.42;
+}
+
+.eventi-mappa .mappa-popup-luogo,
+.eventi-mappa .mappa-popup-date {
+  font-size: 11.5px;
+}
+
+.eventi-mappa .mappa-popup a,
+.eventi-mappa .mappa-popup .mappa-popup-link {
+  margin-top: 2px;
+  padding: 6px 11px;
+  font-size: 11px;
+}
+
+.eventi-mappa .maplibregl-popup-close-button {
+  top: 5px;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  font-size: 18px;
+}
+
+.mappa-pin-utente {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  background: #2f8cff;
+  box-shadow:
+    0 0 0 6px rgba(47, 140, 255, 0.28),
+    0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.mappa-pin-utente::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border: 2px solid rgba(47, 140, 255, 0.55);
+  border-radius: 50%;
+  animation: mappa-pin-utente-onda 1.8s ease-out infinite;
+}
+
+@keyframes mappa-pin-utente-onda {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+  }
+
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mappa-pin-utente::after {
+    animation: none;
+  }
+}
+
+/* Sopra la mappa: riquadro del ruolo e filtri compatti. */
+.eventi-sovrapposta {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.eventi-sovrapposta.is-alta {
+  top: 0;
+  gap: 6px;
+  padding: 6px 8px 0;
+}
+
+.eventi-sovrapposta.is-alta > * {
+  pointer-events: auto;
+}
+
+.eventi-ruolo {
+  position: relative;
+  width: 100%;
+}
+
+.eventi-ruolo-barra {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(244, 197, 66, 0.45);
+  border-radius: 8px;
+  background: rgba(12, 12, 18, 0.88);
+  color: #f4d77a;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  line-height: 1;
+  text-transform: uppercase;
+  list-style: none;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(8px);
+}
+
+.eventi-ruolo-barra::-webkit-details-marker {
+  display: none;
+}
+
+.eventi-ruolo-freccia {
+  font-size: 10px;
+  transition: transform 0.2s ease;
+}
+
+.eventi-ruolo[open] .eventi-ruolo-barra {
+  border-color: #f4c542;
+  background: #f4c542;
+  color: #181207;
+}
+
+.eventi-ruolo[open] .eventi-ruolo-freccia {
+  transform: rotate(180deg);
+}
+
+.eventi-ruolo-pannello {
+  position: absolute;
+  top: 30px;
+  left: 0;
+  right: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(64vh, 540px);
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid #2a2a34;
+  border-radius: 14px;
+  background: rgba(11, 11, 15, 0.985);
+  color: #f2f2f2;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
+}
+
+.eventi-ruolo-pannello .eventi-sezione {
+  margin: 0;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: #141418;
+}
+
+.eventi-ruolo-pannello .eventi-sezione-testa {
+  margin-bottom: 8px;
+}
+
+.eventi-ruolo-pannello .eventi-azioni-massa {
+  margin-bottom: 0;
+}
+
+.eventi-azioni-ruolo .eventi-aiuto:last-child {
+  margin-bottom: 0;
+}
+
+.eventi-azioni-ruolo .eventi-azioni-massa + .eventi-aiuto {
+  margin-top: 8px;
+}
+
+.eventi-filtri {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.eventi-filtri-riga {
+  gap: 5px;
+  padding-bottom: 0;
+}
+
+.eventi-filtri .eventi-freccia {
+  width: 22px;
+  height: 22px;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(12, 14, 26, 0.9);
+  font-size: 15px;
+}
+
+.eventi-filtri .eventi-freccia.is-sinistra {
+  left: -4px;
+}
+
+.eventi-filtri .eventi-freccia.is-destra {
+  right: -4px;
+}
+
+.eventi-filtro-chip {
+  gap: 4px;
+  padding: 4px 8px;
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(12, 14, 26, 0.86);
+  color: #e6e6f0;
+  font-size: 11px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(8px);
+}
+
+.eventi-filtro-chip span {
+  min-width: 16px;
+  padding: 0 5px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #e0e0ec;
+  font-size: 9.5px;
+}
+
+.eventi-filtro-chip.is-attiva {
+  border-color: #f4c542;
+  background: #f4c542;
+  color: #181207;
+}
+
+.eventi-filtro-chip.is-attiva span {
+  background: rgba(0, 0, 0, 0.18);
+  color: #181207;
+}
+
+.eventi-errore-mappa {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid #7f1d1d;
+  border-radius: 10px;
+  background: rgba(60, 14, 14, 0.94);
+  color: #fecaca;
+  font-size: 11.5px;
+  pointer-events: auto;
+}
+
+/* In basso: lista eventi orizzontale compatta. */
+.eventi-sovrapposta.is-bassa {
+  bottom: 0;
+  gap: 5px;
+  padding: 20px 8px 8px;
+  padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(
+    to top,
+    rgba(6, 8, 18, 0.95) 0%,
+    rgba(6, 8, 18, 0.84) 62%,
+    rgba(6, 8, 18, 0) 100%
+  );
+}
+
+.eventi-sovrapposta.is-bassa > * {
+  pointer-events: auto;
+}
+
+.eventi-lista-testa {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  padding: 0 2px;
+}
+
+.eventi-lista-testa h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  color: #f7f7fa;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+}
+
+.eventi-lista-numero {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f4c542;
+  color: #181207;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.eventi-lista-testa .eventi-totale-eventi {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(12, 14, 26, 0.82);
+  color: #d7d7e2;
+  font-size: 9.5px;
+}
+
+.eventi-lista-testa .eventi-totale-eventi strong {
+  color: #f4d77a;
+  font-size: 10.5px;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-fila-wrap {
+  margin: 0 -8px;
+  padding: 0 8px;
+  pointer-events: auto;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-lista {
+  gap: 7px;
+  padding: 1px 0 3px;
+  scrollbar-width: none;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-lista::-webkit-scrollbar {
+  display: none;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-lista .evento-card {
+  flex: 0 0 min(74vw, 252px);
+  padding: 7px 9px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 12px;
+  background: rgba(13, 14, 24, 0.95);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(6px);
+}
+
+.eventi-sovrapposta .evento-card-testa {
+  gap: 4px;
+}
+
+.eventi-sovrapposta .evento-card-etichette {
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.eventi-sovrapposta .evento-card-categoria {
+  max-width: 96px;
+  padding: 2px 6px;
+  font-size: 8.5px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eventi-sovrapposta .evento-card-attesa {
+  padding: 2px 6px;
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.eventi-sovrapposta .evento-card-azioni {
+  flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  gap: 3px;
+}
+
+.eventi-sovrapposta .evento-card-azioni button {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border-radius: 7px;
+  background: #1b1b23;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.eventi-sovrapposta .evento-card h3 {
+  margin: 4px 0 2px;
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eventi-sovrapposta .evento-card p {
+  margin: 2px 0;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.eventi-sovrapposta .evento-card > p:not(.evento-card-luogo):not(.evento-card-date):not(.evento-card-ripetizioni) {
+  display: none;
+}
+
+.eventi-sovrapposta .evento-card-luogo,
+.eventi-sovrapposta .evento-card-date,
+.eventi-sovrapposta .evento-card-ripetizioni {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eventi-sovrapposta .evento-card-date {
+  font-size: 10px;
+}
+
+.eventi-sovrapposta .evento-card-reazioni {
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.eventi-sovrapposta .evento-reazione {
+  gap: 3px;
+  padding: 3px 6px;
+  font-size: 9.5px;
+}
+
+.eventi-sovrapposta .evento-reazione strong {
+  font-size: 9px;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-vuoto {
+  align-self: flex-start;
+  margin: 0 2px 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(10, 12, 22, 0.82);
+  color: #e7e7ee;
+  font-size: 12px;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-freccia {
+  top: 38%;
+  width: 26px;
+  height: 26px;
+  font-size: 18px;
+}
+
+/* Modifica categorie: nome, emoji e elimina in ogni riga. */
+.eventi-categoria-riga {
+  gap: 5px;
+}
+
+.eventi-categoria-nome-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #2d2d36;
+  border-radius: 9px;
+  background: #17171c;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.eventi-categoria-nome-input:focus {
+  outline: none;
+  border-color: #f4c542;
+}
+
+.eventi-categoria-riga .eventi-emoji-input {
+  width: 46px;
+  margin: 0;
+  padding: 6px 4px;
+}
+
+.eventi-emoji-elimina {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid #40272a;
+  border-radius: 8px;
+  background: #241719;
+  color: #ff9b9b;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.eventi-emoji-elimina:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.eventi-categoria-riga .eventi-btn {
+  padding: 6px 8px;
+  font-size: 11px;
+}
+
+@media (max-width: 420px) {
+  .eventi-testa-swipe {
+    display: none;
+  }
+
+  .eventi-categoria-riga {
+    gap: 4px;
+  }
+
+  .eventi-categoria-nome-input {
+    padding: 5px 6px;
+    font-size: 11px;
+  }
+
+  .eventi-categoria-riga .eventi-emoji-input {
+    width: 36px;
+    padding: 5px 2px;
+    font-size: 14px;
+  }
+
+  .eventi-categoria-riga .eventi-btn {
+    padding: 5px 7px;
+    font-size: 10.5px;
+  }
+
+  .eventi-emoji-elimina {
+    width: 26px;
+    height: 26px;
+  }
+}

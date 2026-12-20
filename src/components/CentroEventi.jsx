@@ -896,6 +896,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const puoEliminareEvento = (evento) =>
     puoModificareEvento(evento) ||
     (ruolo === "moderatore" && evento?.stato === "inAttesa");
+  const etichettaRuolo = isAdmin
+    ? "admin"
+    : ruolo === "moderatore"
+    ? "moderatore"
+    : "collaboratore";
 
   const [eventi, setEventi] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
@@ -950,11 +955,12 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   );
   const [reazioneInCorso, setReazioneInCorso] =
     useState("");
-  const [emojiInModifica, setEmojiInModifica] =
+  const [modificheCategorie, setModificheCategorie] =
     useState({});
-  const [salvandoEmoji, setSalvandoEmoji] =
+  const [salvandoCategoria, setSalvandoCategoria] =
     useState("");
-  const [erroreEmoji, setErroreEmoji] = useState("");
+  const [erroreCategorieModifica, setErroreCategorieModifica] =
+    useState("");
   const [mostraNuovaCategoria, setMostraNuovaCategoria] =
     useState(false);
   const [nuovaCategoria, setNuovaCategoria] = useState("");
@@ -979,10 +985,6 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     setEventoDaMostrareSullaMappa({
       id: evento.id,
       nonce: nonceMappaRef.current
-    });
-    mappaSezioneRef.current?.scrollIntoView({
-      behavior: "smooth",
-      block: "start"
     });
   };
 
@@ -1258,40 +1260,66 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     [emojiCategorie]
   );
 
+  const oggiCorrente = oggiIso();
+
+  /*
+   * I due filtri si aggiornano a vicenda: il numero delle categorie
+   * e' quello degli eventi del giorno scelto, il numero dei giorni e'
+   * quello degli eventi della categoria scelta.
+   */
+  const eventiDellaCategoria = useMemo(
+    () =>
+      categoriaAttiva === "tutte"
+        ? eventi
+        : eventi.filter((evento) =>
+            categorieDiEvento(evento).includes(categoriaAttiva)
+          ),
+    [eventi, categoriaAttiva]
+  );
+
+  const eventiDelGiorno = useMemo(
+    () =>
+      eventi.filter((evento) =>
+        eventoNelGiorno(evento, giornoAttivo)
+      ),
+    [eventi, giornoAttivo]
+  );
+
   const conteggioPerCategoria = useMemo(() => {
     const conteggi = new Map();
 
-    eventi.forEach((evento) => {
+    eventiDelGiorno.forEach((evento) => {
       categorieDiEvento(evento).forEach((chiave) => {
         conteggi.set(chiave, (conteggi.get(chiave) || 0) + 1);
       });
     });
 
     return conteggi;
-  }, [eventi]);
-
-  const oggiCorrente = oggiIso();
+  }, [eventiDelGiorno]);
 
   const { giorniDisponibili, conteggioGiorni } = useMemo(() => {
-    const mappa = new Map();
-    const aggiungi = (iso, id) => {
-      if (!iso) return;
-      if (!mappa.has(iso)) mappa.set(iso, new Set());
-      mappa.get(iso).add(id);
-    };
+    const tuttiIGiorni = new Set();
 
     eventi.forEach((evento) => {
-      prossimeOccorrenze(evento, oggiCorrente, 8).forEach((iso) =>
-        aggiungi(iso, evento.id)
-      );
+      prossimeOccorrenze(evento, oggiCorrente, 8).forEach((iso) => {
+        if (iso) tuttiIGiorni.add(iso);
+      });
     });
 
-    const domani = aggiungiGiorniIso(oggiCorrente, 1);
+    tuttiIGiorni.add(oggiCorrente);
+    tuttiIGiorni.add(aggiungiGiorniIso(oggiCorrente, 1));
 
-    if (!mappa.has(oggiCorrente)) mappa.set(oggiCorrente, new Set());
-    if (!mappa.has(domani)) mappa.set(domani, new Set());
+    const giorni = [...tuttiIGiorni].sort().slice(0, 20);
+    const mappa = new Map();
 
-    const giorni = [...mappa.keys()].sort().slice(0, 20);
+    eventiDellaCategoria.forEach((evento) => {
+      prossimeOccorrenze(evento, oggiCorrente, 8).forEach((iso) => {
+        if (!iso) return;
+        if (!mappa.has(iso)) mappa.set(iso, new Set());
+        mappa.get(iso).add(evento.id);
+      });
+    });
+
     const conteggi = new Map();
 
     giorni.forEach((iso) =>
@@ -1299,7 +1327,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     );
 
     return { giorniDisponibili: giorni, conteggioGiorni: conteggi };
-  }, [eventi, oggiCorrente]);
+  }, [eventi, eventiDellaCategoria, oggiCorrente]);
 
   const eventiFiltrati = useMemo(
     () =>
@@ -1321,15 +1349,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           )
         }))
         .sort((a, b) => {
-          const attesaA = a.stato === "inAttesa" ? 0 : 1;
-          const attesaB = b.stato === "inAttesa" ? 0 : 1;
-
-          if (attesaA !== attesaB) return attesaA - attesaB;
-
           const dataA = a.prossime[0] || "9999-12-31";
           const dataB = b.prossime[0] || "9999-12-31";
 
           if (dataA !== dataB) return dataA.localeCompare(dataB);
+
+          const oraA = String(a.ora || "99:99");
+          const oraB = String(b.ora || "99:99");
+
+          if (oraA !== oraB) return oraA.localeCompare(oraB);
 
           return String(a.titolo || "").localeCompare(
             String(b.titolo || ""),
@@ -2172,6 +2200,12 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         setCategoriaAttiva("tutte");
       }
 
+      setModificheCategorie((precedenti) => {
+        const nuovo = { ...precedenti };
+        delete nuovo[categoria.id];
+        return nuovo;
+      });
+      setErroreCategorieModifica("");
       await caricaDati();
     } catch (erroreCategoria) {
       console.error(
@@ -2184,17 +2218,45 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     }
   };
 
-  const salvaEmojiCategoria = async (categoria) => {
-    if (!categoria?.id || salvandoEmoji) return;
+  const salvaCategoriaModificata = async (categoria) => {
+    if (!categoria?.id || salvandoCategoria) return;
 
-    setErroreEmoji("");
-    setSalvandoEmoji(categoria.id);
-
+    setErroreCategorieModifica("");
+    const modifiche = modificheCategorie[categoria.id] || {};
+    const nome = String(
+      modifiche.nome !== undefined
+        ? modifiche.nome
+        : categoria.nome || ""
+    )
+      .trim()
+      .slice(0, 40);
     const emoji = String(
-      emojiInModifica[categoria.id] ??
-        categoria.emoji ??
-        ""
+      modifiche.emoji !== undefined
+        ? modifiche.emoji
+        : categoria.emoji || ""
     ).trim();
+
+    if (!nome) {
+      setErroreCategorieModifica(
+        "Scrivi un nome per la categoria."
+      );
+      return;
+    }
+
+    const duplicata = categorie.some(
+      (altra) =>
+        altra.id !== categoria.id &&
+        altra.nome.toLowerCase() === nome.toLowerCase()
+    );
+
+    if (duplicata) {
+      setErroreCategorieModifica(
+        "Esiste già un'altra categoria con questo nome."
+      );
+      return;
+    }
+
+    setSalvandoCategoria(categoria.id);
 
     try {
       await chiamaWorkerEventi(
@@ -2203,27 +2265,27 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           method: "POST",
           body: JSON.stringify({
             id: categoria.id,
-            nome: categoria.nome,
+            nome,
             emoji
           })
         }
       );
-      setEmojiInModifica((precedenti) => {
+      setModificheCategorie((precedenti) => {
         const nuovo = { ...precedenti };
         delete nuovo[categoria.id];
         return nuovo;
       });
       await caricaDati();
-    } catch (erroreSalvataggioEmoji) {
+    } catch (erroreSalvataggioCategoria) {
       console.error(
-        "Errore nel salvataggio dell'emoji:",
-        erroreSalvataggioEmoji
+        "Errore nel salvataggio della categoria:",
+        erroreSalvataggioCategoria
       );
-      setErroreEmoji(
-        "Non è stato possibile salvare l'emoji. Riprova."
+      setErroreCategorieModifica(
+        "Non è stato possibile salvare la categoria. Riprova."
       );
     } finally {
-      setSalvandoEmoji("");
+      setSalvandoCategoria("");
     }
   };
 
@@ -2246,22 +2308,104 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       <div className="eventi-testa">
         <div className="eventi-testa-testi">
           <span className="eventi-eyebrow">
-            {isAdmin
-              ? "Solo admin"
-              : ruolo === "moderatore"
-              ? "Moderatore"
-              : "Collaboratore"}
+            Spotted Bologna
           </span>
           <h1>Centro eventi</h1>
-          <p>Swipe a destra per tornare alle chat</p>
         </div>
+        <span className="eventi-testa-swipe">
+          Swipe a destra per tornare alle chat
+        </span>
       </div>
 
-      {errore && (
-        <p className="eventi-errore" role="alert">
-          {errore}
-        </p>
-      )}
+      <div className="eventi-scena">
+        <div className="eventi-mappa-sfondo" ref={mappaSezioneRef}>
+          <MappaEventi
+            eventi={eventiFiltrati}
+            nomeCategoria={nomeCategoria}
+            emojiCategoria={emojiPerCategoria}
+            eventoDaMostrare={eventoDaMostrareSullaMappa}
+            chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
+          />
+        </div>
+
+        <div className="eventi-sovrapposta is-alta">
+          <details className="eventi-ruolo">
+            <summary className="eventi-ruolo-barra">
+              <span className="eventi-ruolo-etichetta">
+                Accesso {etichettaRuolo}
+              </span>
+              <span
+                className="eventi-ruolo-freccia"
+                aria-hidden="true"
+              >
+                ▾
+              </span>
+            </summary>
+
+            <div className="eventi-ruolo-pannello">
+              <section className="eventi-sezione eventi-azioni-ruolo">
+                {(puoCreare ||
+                  (puoApprovare && eventiInAttesa.length > 0)) && (
+                  <div className="eventi-azioni-massa">
+                    {puoCreare && (
+                      <button
+                        type="button"
+                        className="eventi-btn eventi-btn-principale"
+                        onClick={apriNuovoEvento}
+                      >
+                        + Nuovo evento
+                      </button>
+                    )}
+
+                    {puoApprovare && eventiInAttesa.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="eventi-btn eventi-btn-principale"
+                          onClick={approvaTuttiEventi}
+                          disabled={Boolean(azioneMassiva)}
+                        >
+                          {azioneMassiva === "approva"
+                            ? "Approvazione..."
+                            : `✓ Approva tutti (${eventiInAttesa.length})`}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="eventi-btn eventi-btn-principale"
+                          onClick={eliminaTuttiEventi}
+                          disabled={Boolean(azioneMassiva)}
+                        >
+                          {azioneMassiva === "elimina"
+                            ? "Eliminazione..."
+                            : `🗑 Elimina tutti (${eventiInAttesa.length})`}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {ruolo === "moderatore" && (
+                  <p className="eventi-aiuto">
+                    Puoi approvare o eliminare le proposte in
+                    attesa.
+                  </p>
+                )}
+                {puoCollaborare && (
+                  <p className="eventi-aiuto">
+                    Puoi creare eventi e modificare solo quelli che
+                    hai creato tu. Il nuovo evento va in «Da
+                    controllare».
+                  </p>
+                )}
+                {isAdmin && (
+                  <p className="eventi-aiuto">
+                    Tocca un evento della lista per vederlo sulla
+                    mappa. Le proposte in attesa sono contrassegnate
+                    con «Da controllare».
+                  </p>
+                )}
+              </section>
 
       {isAdmin && (
       <section className="eventi-sezione eventi-auto">
@@ -2413,166 +2557,144 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       </section>
       )}
 
+      {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Categorie</h2>
 
-          {isAdmin && (
-            <button
-              type="button"
-              className="eventi-btn"
-              onClick={() => {
-                setMostraNuovaCategoria(
-                  (valore) => !valore
-                );
-                setErroreCategoria("");
-              }}
-            >
-              {mostraNuovaCategoria
-                ? "Annulla"
-                : "+ Nuova categoria"}
-            </button>
-          )}
-        </div>
-
-        <FilaScorrevole
-          className="eventi-categorie"
-          role="group"
-          aria-label="Filtra per categoria"
-        >
           <button
             type="button"
-            className={`eventi-categoria${
-              categoriaAttiva === "tutte"
-                ? " is-attiva"
-                : ""
-            }`}
-            onClick={() => setCategoriaAttiva("tutte")}
+            className="eventi-btn"
+            onClick={() => {
+              setMostraNuovaCategoria(
+                (valore) => !valore
+              );
+              setErroreCategoria("");
+            }}
           >
-            Tutte
-            <span>{eventi.length}</span>
+            {mostraNuovaCategoria
+              ? "Annulla"
+              : "+ Nuova categoria"}
           </button>
+        </div>
 
-          {categorie.map((categoria) => (
-            <span
-              key={categoria.id}
-              className="eventi-categoria-wrap"
-            >
-              <button
-                type="button"
-                className={`eventi-categoria${
-                  categoriaAttiva === categoria.id
-                    ? " is-attiva"
-                    : ""
-                }`}
-                onClick={() =>
-                  setCategoriaAttiva(categoria.id)
-                }
-              >
-                {categoria.emoji
-                  ? `${categoria.emoji} `
-                  : ""}
-                {categoria.nome}
-                <span>
-                  {conteggioPerCategoria.get(categoria.id) ||
-                    0}
-                </span>
-              </button>
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  className="eventi-categoria-rimuovi"
-                  aria-label={`Rimuovi categoria ${categoria.nome}`}
-                  onClick={() =>
-                    eliminaCategoria(categoria)
-                  }
-                >
-                  ×
-                </button>
-              )}
-            </span>
-          ))}
-        </FilaScorrevole>
-
-        {isAdmin && categorie.length > 0 && (
+        {categorie.length > 0 && (
           <details className="eventi-emoji-modifica">
             <summary>
-              ✏️ Modifica emoji delle categorie
+              ✏️ Modifica categorie
             </summary>
 
             <p className="eventi-aiuto">
-              Le emoji compaiono sui segnaposto della mappa. Se un
-              evento ha due categorie, compaiono tutte e due.
+              Puoi cambiare nome ed emoji di tutte le categorie,
+              anche quelle predefinite, o eliminarne una. Le emoji
+              compaiono sui segnaposto della mappa: se un evento ha
+              due categorie, compaiono tutte e due.
             </p>
 
             <div className="eventi-emoji-elenco">
               {categorie.map((categoria) => {
-                const valore =
-                  emojiInModifica[categoria.id] !==
-                  undefined
-                    ? emojiInModifica[categoria.id]
+                const modifiche =
+                  modificheCategorie[categoria.id] || {};
+                const nomeValore =
+                  modifiche.nome !== undefined
+                    ? modifiche.nome
+                    : categoria.nome || "";
+                const emojiValore =
+                  modifiche.emoji !== undefined
+                    ? modifiche.emoji
                     : categoria.emoji || "";
+                const inSalvataggio =
+                  salvandoCategoria === categoria.id;
 
                 return (
                   <form
                     key={categoria.id}
-                    className="eventi-emoji-riga"
+                    className="eventi-emoji-riga eventi-categoria-riga"
                     onSubmit={(eventoModulo) => {
                       eventoModulo.preventDefault();
-                      salvaEmojiCategoria(categoria);
+                      salvaCategoriaModificata(categoria);
                     }}
                   >
-                    <span className="eventi-emoji-nome">
-                      {categoria.nome}
-                    </span>
+                    <input
+                      type="text"
+                      className="eventi-categoria-nome-input"
+                      value={nomeValore}
+                      onChange={(eventoInput) =>
+                        setModificheCategorie(
+                          (precedenti) => ({
+                            ...precedenti,
+                            [categoria.id]: {
+                              ...(precedenti[
+                                categoria.id
+                              ] || {}),
+                              nome: eventoInput.target.value
+                            }
+                          })
+                        )
+                      }
+                      placeholder="Nome categoria"
+                      maxLength={40}
+                      aria-label={`Nome della categoria ${categoria.nome}`}
+                      disabled={inSalvataggio}
+                    />
 
                     <input
                       type="text"
                       className="eventi-emoji-input"
-                      value={valore}
+                      value={emojiValore}
                       onChange={(eventoInput) =>
-                        setEmojiInModifica(
+                        setModificheCategorie(
                           (precedenti) => ({
                             ...precedenti,
-                            [categoria.id]:
-                              eventoInput.target.value
+                            [categoria.id]: {
+                              ...(precedenti[
+                                categoria.id
+                              ] || {}),
+                              emoji: eventoInput.target.value
+                            }
                           })
                         )
                       }
                       placeholder="📍"
                       maxLength={16}
                       aria-label={`Emoji per ${categoria.nome}`}
-                      disabled={
-                        salvandoEmoji === categoria.id
-                      }
+                      disabled={inSalvataggio}
                     />
 
                     <button
                       type="submit"
                       className="eventi-btn"
-                      disabled={
-                        salvandoEmoji === categoria.id
-                      }
+                      disabled={inSalvataggio}
                     >
-                      {salvandoEmoji === categoria.id
-                        ? "Salvo..."
-                        : "Salva"}
+                      {inSalvataggio ? "Salvo..." : "Salva"}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="eventi-emoji-elimina"
+                      aria-label={`Elimina categoria ${categoria.nome}`}
+                      title="Elimina categoria"
+                      onClick={() =>
+                        eliminaCategoria(categoria)
+                      }
+                      disabled={inSalvataggio}
+                    >
+                      🗑
                     </button>
                   </form>
                 );
               })}
             </div>
 
-            {erroreEmoji && (
+            {erroreCategorieModifica && (
               <p className="eventi-errore" role="alert">
-                {erroreEmoji}
+                {erroreCategorieModifica}
               </p>
             )}
           </details>
         )}
 
-        {isAdmin && mostraNuovaCategoria && (
+        {mostraNuovaCategoria && (
           <form
             className="eventi-nuova-categoria"
             onSubmit={aggiungiCategoria}
@@ -2602,33 +2724,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           </p>
         )}
       </section>
-
-      <section className="eventi-sezione">
-        <div className="eventi-sezione-testa">
-          <h2>Giorno</h2>
-        </div>
-
-        <FilaScorrevole
-          className="eventi-categorie"
-          role="group"
-          aria-label="Filtra per giorno"
-        >
-          {giorniDisponibili.map((iso) => (
-            <button
-              key={iso}
-              type="button"
-              className={`eventi-categoria${
-                giornoAttivo === iso ? " is-attiva" : ""
-              }`}
-              aria-pressed={giornoAttivo === iso}
-              onClick={() => setGiornoAttivo(iso)}
-            >
-              {etichettaGiornoBreve(iso, oggiCorrente)}
-              <span>{conteggioGiorni.get(iso) || 0}</span>
-            </button>
-          ))}
-        </FilaScorrevole>
-      </section>
+      )}
 
       {isAdmin && (
       <section className="eventi-sezione">
@@ -2838,99 +2934,114 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       </section>
       )}
 
-      {isAdmin && (
-        <section
-          ref={mappaSezioneRef}
-          className="eventi-sezione eventi-mappa-sezione"
-        >
-          <div className="eventi-sezione-testa">
-            <h2>🗺️ Mappa eventi</h2>
-            <span className="eventi-mappa-solo-admin">
-              Solo admin
-            </span>
-          </div>
+            </div>
+          </details>
 
-          <p className="eventi-aiuto">
-            Vedi sulla mappa gli eventi in programma per la
-            categoria e il giorno scelti. I segnaposto sono già
-            pronti: le coordinate sono salvate con gli eventi.
-          </p>
+          <div
+            className="eventi-filtri"
+            role="group"
+            aria-label="Filtri degli eventi"
+          >
+            <FilaScorrevole
+              className="eventi-categorie eventi-filtri-riga"
+              role="group"
+              aria-label="Filtra per giorno"
+            >
+              {giorniDisponibili.map((iso) => (
+                <button
+                  key={iso}
+                  type="button"
+                  className={`eventi-categoria eventi-filtro-chip${
+                    giornoAttivo === iso ? " is-attiva" : ""
+                  }`}
+                  aria-pressed={giornoAttivo === iso}
+                  onClick={() => setGiornoAttivo(iso)}
+                >
+                  {etichettaGiornoBreve(iso, oggiCorrente)}
+                  <span>
+                    {conteggioGiorni.get(iso) || 0}
+                  </span>
+                </button>
+              ))}
+            </FilaScorrevole>
 
-          <MappaEventi
-            eventi={eventiFiltrati}
-            nomeCategoria={nomeCategoria}
-            emojiCategoria={emojiPerCategoria}
-            eventoDaMostrare={eventoDaMostrareSullaMappa}
-            chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
-          />
-        </section>
-      )}
-
-      <section className="eventi-sezione">
-        <div className="eventi-sezione-testa">
-          <h2>
-            Eventi
-            {categoriaAttiva !== "tutte" &&
-              ` · ${nomeCategoria(categoriaAttiva)}`}
-            {` · ${etichettaGiornoBreve(
-              giornoAttivo,
-              oggiCorrente
-            )}`}
-          </h2>
-
-          <div className="eventi-testa-azioni">
-            {isAdmin && (
-              <span className="eventi-totale-eventi">
-                Eventi totali:{" "}
-                <strong>{eventi.length}</strong>
-              </span>
-            )}
-
-            {puoCreare && (
+            <FilaScorrevole
+              className="eventi-categorie eventi-filtri-riga"
+              role="group"
+              aria-label="Filtra per categoria"
+            >
               <button
                 type="button"
-                className="eventi-btn eventi-btn-principale"
-                onClick={apriNuovoEvento}
+                className={`eventi-categoria eventi-filtro-chip${
+                  categoriaAttiva === "tutte"
+                    ? " is-attiva"
+                    : ""
+                }`}
+                aria-pressed={categoriaAttiva === "tutte"}
+                onClick={() => setCategoriaAttiva("tutte")}
               >
-                + Nuovo evento
+                Tutte
+                <span>{eventiDelGiorno.length}</span>
               </button>
-            )}
+
+              {categorie.map((categoria) => (
+                <button
+                  key={categoria.id}
+                  type="button"
+                  className={`eventi-categoria eventi-filtro-chip${
+                    categoriaAttiva === categoria.id
+                      ? " is-attiva"
+                      : ""
+                  }`}
+                  aria-pressed={categoriaAttiva === categoria.id}
+                  onClick={() =>
+                    setCategoriaAttiva(categoria.id)
+                  }
+                >
+                  {categoria.emoji
+                    ? `${categoria.emoji} `
+                    : ""}
+                  {categoria.nome}
+                  <span>
+                    {conteggioPerCategoria.get(categoria.id) ||
+                      0}
+                  </span>
+                </button>
+              ))}
+            </FilaScorrevole>
           </div>
+
+          {errore && (
+            <p
+              className="eventi-errore eventi-errore-mappa"
+              role="alert"
+            >
+              {errore}
+            </p>
+          )}
         </div>
 
-        <p className="eventi-aiuto">
-          Gli eventi passati senza ripetizioni vengono eliminati
-          automaticamente. Gli eventi con ripetizioni restano.
-          {isAdmin
-            ? " Tocca un evento per vederlo sulla mappa."
-            : ""}
-        </p>
+        <div className="eventi-sovrapposta is-bassa">
+          <div className="eventi-lista-testa">
+            <h2>
+              {etichettaGiornoBreve(
+                giornoAttivo,
+                oggiCorrente
+              )}
+              {categoriaAttiva !== "tutte"
+                ? ` · ${nomeCategoria(categoriaAttiva)}`
+                : ""}
+              <span className="eventi-lista-numero">
+                {eventiFiltrati.length}
+              </span>
+            </h2>
 
-        {puoApprovare && eventiInAttesa.length > 0 && (
-          <div className="eventi-azioni-massa">
-            <button
-              type="button"
-              className="eventi-btn eventi-btn-principale"
-              onClick={approvaTuttiEventi}
-              disabled={Boolean(azioneMassiva)}
-            >
-              {azioneMassiva === "approva"
-                ? "Approvazione..."
-                : `✓ Approva tutti (${eventiInAttesa.length})`}
-            </button>
-
-            <button
-              type="button"
-              className="eventi-btn eventi-btn-principale"
-              onClick={eliminaTuttiEventi}
-              disabled={Boolean(azioneMassiva)}
-            >
-              {azioneMassiva === "elimina"
-                ? "Eliminazione..."
-                : `🗑 Elimina tutti (${eventiInAttesa.length})`}
-            </button>
+            {isAdmin && (
+              <span className="eventi-totale-eventi">
+                Totale <strong>{eventi.length}</strong>
+              </span>
+            )}
           </div>
-        )}
 
         {eventoInModifica &&
           createPortal(
@@ -3348,12 +3459,6 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           </p>
         )}
 
-        {ruolo === "moderatore" && (
-          <p className="eventi-aiuto">
-            Puoi approvare o eliminare le proposte in attesa.
-          </p>
-        )}
-
         {!caricamento && eventiFiltrati.length === 0 && (
           <p className="eventi-vuoto">
             {categoriaAttiva !== "tutte" ||
@@ -3361,7 +3466,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
               ? "Nessun evento con questi filtri."
               : "Nessun evento in programma oggi."}
             {puoCreare
-              ? " Tocca «+ Nuovo evento» per aggiungerne uno."
+              ? " Apri il riquadro in alto per aggiungerne uno."
               : ""}
           </p>
         )}
@@ -3421,27 +3526,33 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                     puoApprovare && (
                     <button
                       type="button"
+                      title="Approva"
+                      aria-label={`Approva ${evento.titolo}`}
                       onClick={() => approvaEvento(evento)}
                     >
-                      ✓ Approva
+                      ✓
                     </button>
                   )}
 
                   {puoModificareEvento(evento) && (
                     <button
                       type="button"
+                      title="Modifica"
+                      aria-label={`Modifica ${evento.titolo}`}
                       onClick={() => apriModifica(evento)}
                     >
-                      ✏️ Modifica
+                      ✏️
                     </button>
                   )}
 
                   {puoEliminareEvento(evento) && (
                     <button
                       type="button"
+                      title="Elimina"
+                      aria-label={`Elimina ${evento.titolo}`}
                       onClick={() => eliminaEvento(evento)}
                     >
-                      🗑 Elimina
+                      🗑
                     </button>
                   )}
                 </div>
@@ -3555,7 +3666,8 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             ))}
           </FilaScorrevole>
         )}
-      </section>
+        </div>
+      </div>
     </div>
   );
 }

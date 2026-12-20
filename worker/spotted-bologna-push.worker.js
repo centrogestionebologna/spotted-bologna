@@ -13284,12 +13284,12 @@ function paroleLuogoEvento(luogo) {
   return paroleEventoDistintive(primo);
 }
 
-function eventoGiaPresente(evento, eventiEsistenti) {
+function trovaEventoEsistente(evento, eventiEsistenti) {
   const titoloCandidato = normalizzaTestoConfronto(
     evento.titolo
   );
 
-  if (!titoloCandidato) return false;
+  if (!titoloCandidato) return null;
 
   const titoloCandidatoParole = paroleEventoDistintive(
     evento.titolo
@@ -13346,7 +13346,7 @@ function eventoGiaPresente(evento, eventiEsistenti) {
         titoloEsistente.includes(titoloCandidato));
 
     /* Stesso titolo nello stesso locale: e' lo stesso evento. */
-    if (stessoTitolo && stessoLuogo) return true;
+    if (stessoTitolo && stessoLuogo) return esistente;
 
     /*
      * Un titolo vecchio che ripete solo il nome del locale (es.
@@ -13366,20 +13366,20 @@ function eventoGiaPresente(evento, eventiEsistenti) {
         }
       }
 
-      if (titoloSoloLocale) return true;
+      if (titoloSoloLocale) return esistente;
     }
 
     /*
      * Stesso titolo lungo o con piu' parole distintive: e' lo
      * stesso evento anche se il luogo e' scritto in modo diverso.
      */
-    if (stessoTitolo && titoloCandidatoRicco) return true;
+    if (stessoTitolo && titoloCandidatoRicco) return esistente;
 
     /* Titolo quasi uguale nello stesso locale. */
-    if (titoloContenuto && stessoLuogo) return true;
+    if (titoloContenuto && stessoLuogo) return esistente;
 
     /* Stesso locale e stesso orario. */
-    if (stessoLuogo && stessoOrario) return true;
+    if (stessoLuogo && stessoOrario) return esistente;
 
     /*
      * Stesso locale e titoli con almeno due parole in comune e
@@ -13401,11 +13401,11 @@ function eventoGiaPresente(evento, eventiEsistenti) {
         ...titoloEsistenteParole
       ]).size;
 
-      if (comuni >= 2 && comuni / unione >= 0.5) return true;
+      if (comuni >= 2 && comuni / unione >= 0.5) return esistente;
     }
   }
 
-  return false;
+  return null;
 }
 
 /*
@@ -13723,19 +13723,40 @@ async function creaEventiDaContenuto({
       });
 
     documentiEventi.forEach((documento) => {
+      const campi = documento.fields || {};
+      const id =
+        String(documento.name || "").split("/").pop() || "";
+      const categorieDoc =
+        listaFirestore(campi.categorie) || [];
+      const categoriaDoc = String(
+        valoreFirestore(campi.categoria) || ""
+      ).trim();
+
       eventiEsistenti.push({
+        id,
         titolo: String(
-          valoreFirestore(documento.fields?.titolo) || ""
+          valoreFirestore(campi.titolo) || ""
         ).trim(),
         data: String(
-          valoreFirestore(documento.fields?.data) || ""
+          valoreFirestore(campi.data) || ""
         ).trim(),
         luogo: String(
-          valoreFirestore(documento.fields?.luogo) || ""
+          valoreFirestore(campi.luogo) || ""
         ).trim(),
         ora: String(
-          valoreFirestore(documento.fields?.ora) || ""
-        ).trim()
+          valoreFirestore(campi.ora) || ""
+        ).trim(),
+        oraFine: String(
+          valoreFirestore(campi.oraFine) || ""
+        ).trim(),
+        descrizione: String(
+          valoreFirestore(campi.descrizione) || ""
+        ).trim(),
+        categorie: categorieDoc.length
+          ? categorieDoc
+          : categoriaDoc
+          ? [categoriaDoc]
+          : []
       });
     });
   } catch (errore) {
@@ -13759,6 +13780,7 @@ async function creaEventiDaContenuto({
     tipo: contenuto.tipo,
     trovati: 0,
     eventi: 0,
+    aggiornati: 0,
     duplicati: 0,
     saltati: 0,
     blocchi: usaFoglio ? 1 : blocchi.length,
@@ -13770,27 +13792,184 @@ async function creaEventiDaContenuto({
   let blocchiNonLetti = 0;
   let ultimoErroreIA = null;
 
+  const testoPulito = (valore) =>
+    String(valore ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const categorieUguali = (prime, seconde) => {
+    const a = [...new Set((prime || []).map(String))].sort();
+    const b = [...new Set((seconde || []).map(String))].sort();
+
+    return (
+      a.length === b.length &&
+      a.every((valore, indice) => valore === b[indice])
+    );
+  };
+
   const aggiungiEvento = async (evento) => {
-    if (
-      !evento ||
-      evento.data < oggi ||
-      eventoPassato(evento)
-    ) {
+    if (!evento) {
       esito.saltati += 1;
       return;
     }
 
-    if (eventoGiaPresente(evento, eventiEsistenti)) {
-      esito.duplicati += 1;
+    const esistente = trovaEventoEsistente(
+      evento,
+      eventiEsistenti
+    );
+
+    if (esistente) {
+      /*
+       * L'evento c'e' gia': se nel foglio sono cambiate le
+       * informazioni si corregge quello esistente, senza perdere
+       * stato, like, dislike, segnalazioni e data di creazione.
+       */
+      const aggiorna = {};
+      const titolo = testoPulito(evento.titolo);
+      const ora = testoPulito(evento.ora);
+      const oraFine = testoPulito(evento.oraFine || "");
+      const luogo = testoPulito(evento.luogo);
+      const descrizione = testoPulito(
+        evento.descrizione || ""
+      );
+
+      if (
+        titolo &&
+        titolo !== testoPulito(esistente.titolo)
+      ) {
+        aggiorna.titolo = titolo;
+      }
+
+      if (ora !== testoPulito(esistente.ora)) {
+        aggiorna.ora = ora;
+      }
+
+      if (oraFine !== testoPulito(esistente.oraFine || "")) {
+        aggiorna.oraFine = oraFine;
+      }
+
+      if (
+        luogo &&
+        luogo !== testoPulito(esistente.luogo)
+      ) {
+        aggiorna.luogo = luogo;
+      }
+
+      if (
+        descrizione !==
+        testoPulito(esistente.descrizione || "")
+      ) {
+        aggiorna.descrizione = descrizione;
+      }
+
+      if (
+        Array.isArray(evento.categorie) &&
+        evento.categorie.length > 0
+      ) {
+        const categorieId = await risolviCategorieEvento({
+          nomi: evento.categorie,
+          predefinite,
+          personalizzate,
+          eliminate,
+          env,
+          accessToken,
+          scrittureCategorie
+        });
+
+        if (!categorieUguali(categorieId, esistente.categorie)) {
+          aggiorna.categoria = categorieId[0] || "";
+          aggiorna.categorie = categorieId;
+        }
+      }
+
+      if (!esistente.id) {
+        esito.duplicati += 1;
+        return;
+      }
+
+      if (Object.keys(aggiorna).length === 0) {
+        esito.duplicati += 1;
+        return;
+      }
+
+      const adesso = new Date().toISOString();
+      const campi = {};
+
+      if ("titolo" in aggiorna) {
+        campi.titolo = { stringValue: aggiorna.titolo };
+      }
+
+      if ("ora" in aggiorna) {
+        campi.ora = { stringValue: aggiorna.ora };
+      }
+
+      if ("oraFine" in aggiorna) {
+        campi.oraFine = { stringValue: aggiorna.oraFine };
+      }
+
+      if ("luogo" in aggiorna) {
+        campi.luogo = { stringValue: aggiorna.luogo };
+        /* Il locale e' cambiato: la mappa lo cerca di nuovo. */
+        campi.luogoLat = { nullValue: null };
+        campi.luogoLon = { nullValue: null };
+        campi.luogoNonTrovato = { stringValue: "" };
+      }
+
+      if ("descrizione" in aggiorna) {
+        campi.descrizione = {
+          stringValue: aggiorna.descrizione
+        };
+      }
+
+      if ("categorie" in aggiorna) {
+        campi.categoria = {
+          stringValue: aggiorna.categoria || ""
+        };
+        campi.categorie = {
+          arrayValue: {
+            values: (aggiorna.categorie || []).map(
+              (valore) => ({ stringValue: valore })
+            )
+          }
+        };
+      }
+
+      campi.updatedAt = { stringValue: adesso };
+
+      scrittureEventi.push({
+        update: {
+          name: percorsoDocumentoFirestore(
+            env,
+            "eventi",
+            esistente.id
+          ),
+          fields: campi
+        },
+        updateMask: { fieldPaths: Object.keys(campi) }
+      });
+
+      if ("titolo" in aggiorna) {
+        esistente.titolo = aggiorna.titolo;
+      }
+      if ("ora" in aggiorna) esistente.ora = aggiorna.ora;
+      if ("oraFine" in aggiorna) {
+        esistente.oraFine = aggiorna.oraFine;
+      }
+      if ("luogo" in aggiorna) esistente.luogo = aggiorna.luogo;
+      if ("descrizione" in aggiorna) {
+        esistente.descrizione = aggiorna.descrizione;
+      }
+      if ("categorie" in aggiorna) {
+        esistente.categorie = aggiorna.categorie;
+      }
+
+      esito.aggiornati += 1;
       return;
     }
 
-    eventiEsistenti.push({
-      titolo: evento.titolo,
-      data: evento.data,
-      luogo: evento.luogo,
-      ora: evento.ora
-    });
+    if (evento.data < oggi || eventoPassato(evento)) {
+      esito.saltati += 1;
+      return;
+    }
 
     const categorieId = await risolviCategorieEvento({
       nomi: evento.categorie,
@@ -13801,6 +13980,19 @@ async function creaEventiDaContenuto({
       accessToken,
       scrittureCategorie
     });
+    const nuovoId = generaIdFirestore();
+
+    eventiEsistenti.push({
+      id: nuovoId,
+      titolo: evento.titolo,
+      data: evento.data,
+      luogo: evento.luogo,
+      ora: evento.ora,
+      oraFine: evento.oraFine || "",
+      descrizione: evento.descrizione || "",
+      categorie: categorieId
+    });
+
     const posizione = campiPosizioneEventoNonAssegnata();
     const adesso = new Date().toISOString();
 
@@ -13809,7 +14001,7 @@ async function creaEventiDaContenuto({
         name: percorsoDocumentoFirestore(
           env,
           "eventi",
-          generaIdFirestore()
+          nuovoId
         ),
         fields: {
           titolo: { stringValue: evento.titolo },
@@ -13956,12 +14148,31 @@ async function creaEventiDaContenuto({
   });
 
   esito.eventi = esito.creati.length;
+  esito.aggiornati = esito.aggiornati || 0;
   esito.blocchiNonLetti = blocchiNonLetti;
   esito.messaggio =
     esito.eventi > 0
       ? `Trovati ${esito.eventi} nuovi eventi da controllare${
           esito.duplicati
             ? ` (${esito.duplicati} già presenti)`
+            : ""
+        }${
+          esito.aggiornati
+            ? `. Aggiornati ${esito.aggiornati} ${
+                esito.aggiornati === 1
+                  ? "evento già presente"
+                  : "eventi già presenti"
+              } con le nuove informazioni`
+            : ""
+        }.`
+      : esito.aggiornati > 0
+      ? `Nessun evento nuovo: aggiornati ${esito.aggiornati} ${
+          esito.aggiornati === 1
+            ? "evento già presente"
+            : "eventi già presenti"
+        } con le nuove informazioni${
+          esito.duplicati
+            ? ` (${esito.duplicati} senza cambiamenti)`
             : ""
         }.`
       : esito.duplicati > 0

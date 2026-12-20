@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Map as MapLibreMap,
   Marker,
-  NavigationControl,
   Popup
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -294,6 +293,51 @@ function applicaStilePersonalizzato(mappa, tema) {
  * Sposta appena la mappa per portare il popup al centro e dentro i
  * bordi: il titolo, la descrizione e il link restano sempre leggibili.
  */
+/*
+ * Spazio della mappa non coperto dai filtri in alto e dalla lista in
+ * basso: il popup e il volo sull'evento si centrano li'.
+ */
+const limitiMappaVisibile = (mappa) => {
+  const contenitore = mappa?.getContainer?.();
+
+  if (!contenitore) {
+    return { top: 0, bottom: 0, visuale: 0 };
+  }
+
+  const rectMappa = contenitore.getBoundingClientRect();
+  const alta = document.querySelector(
+    ".eventi-sovrapposta.is-alta"
+  );
+  const bassa = document.querySelector(
+    ".eventi-sovrapposta.is-bassa"
+  );
+  let top = 0;
+  let bottom = 0;
+
+  if (alta) {
+    top = Math.max(
+      0,
+      alta.getBoundingClientRect().bottom - rectMappa.top
+    );
+  }
+
+  if (bassa) {
+    bottom = Math.max(
+      0,
+      rectMappa.bottom - bassa.getBoundingClientRect().top
+    );
+  }
+
+  top = Math.min(top, rectMappa.height * 0.65);
+  bottom = Math.min(bottom, rectMappa.height * 0.65);
+
+  return {
+    top,
+    bottom,
+    visuale: Math.max(120, rectMappa.height - top - bottom)
+  };
+};
+
 const centraPopupNellaMappa = (mappa) => {
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
@@ -307,28 +351,41 @@ const centraPopupNellaMappa = (mappa) => {
 
         const rectMappa = contenitore.getBoundingClientRect();
         const rectPopup = nodoPopup.getBoundingClientRect();
+        const limiti = limitiMappaVisibile(mappa);
+        const margine = 10;
+        const topVisibile =
+          rectMappa.top + limiti.top + margine;
+        const bottomVisibile =
+          rectMappa.bottom - limiti.bottom - margine;
         const centroMappaX = rectMappa.left + rectMappa.width / 2;
         const centroMappaY = rectMappa.top + rectMappa.height / 2;
         const centroPopupX = rectPopup.left + rectPopup.width / 2;
         const centroPopupY = rectPopup.top + rectPopup.height / 2;
-        const margine = 10;
+        /*
+         * Se il popup entra nello spazio libero si centra li';
+         * altrimenti si tiene dentro la mappa, centrato il piu'
+         * possibile nello spazio visibile.
+         */
+        const entraNelloSpazio =
+          bottomVisibile - topVisibile >=
+          rectPopup.height + margine * 2;
         let dx = centroPopupX - centroMappaX;
-        let dy = centroPopupY - centroMappaY;
+        let dy = entraNelloSpazio
+          ? centroPopupY - (topVisibile + bottomVisibile) / 2
+          : centroPopupY - centroMappaY;
 
         if (Math.abs(dx) < 4 && Math.abs(dy) < 8) return;
 
-        /*
-         * Il limite tiene il popup dentro la mappa; se il popup e'
-         * piu' grande della mappa, si punta solo al centro.
-         */
         const dxMin =
           rectPopup.right - rectMappa.right + margine;
         const dxMax =
           rectPopup.left - rectMappa.left - margine;
-        const dyMin =
-          rectPopup.bottom - rectMappa.bottom + margine;
-        const dyMax =
-          rectPopup.top - rectMappa.top - margine;
+        const dyMin = entraNelloSpazio
+          ? rectPopup.bottom - bottomVisibile + margine
+          : rectPopup.bottom - rectMappa.bottom + margine;
+        const dyMax = entraNelloSpazio
+          ? rectPopup.top - topVisibile - margine
+          : rectPopup.top - rectMappa.top - margine;
 
         dx =
           dxMin > dxMax
@@ -380,6 +437,12 @@ function MappaEventi({
   const [mappaPronta, setMappaPronta] = useState(false);
   const [messaggioSelezione, setMessaggioSelezione] =
     useState("");
+  const [messaggioPosizione, setMessaggioPosizione] =
+    useState("");
+  const [cercandoPosizione, setCercandoPosizione] =
+    useState(false);
+  const marcatoreUtenteRef = useRef(null);
+  const timerPosizioneRef = useRef(null);
 
   const eventiFuturi = useMemo(
     () =>
@@ -413,13 +476,6 @@ function MappaEventi({
       maxPitch: 60
     });
 
-    mappa.addControl(
-      new NavigationControl({
-        showCompass: false,
-        showZoom: true
-      }),
-      "top-right"
-    );
     mappa.touchZoomRotate.disableRotation();
 
     temaRef.current = temaIniziale;
@@ -456,6 +512,16 @@ function MappaEventi({
       if (popupApertoRef.current) {
         popupApertoRef.current.remove();
         popupApertoRef.current = null;
+      }
+
+      if (timerPosizioneRef.current) {
+        window.clearTimeout(timerPosizioneRef.current);
+        timerPosizioneRef.current = null;
+      }
+
+      if (marcatoreUtenteRef.current) {
+        marcatoreUtenteRef.current.remove();
+        marcatoreUtenteRef.current = null;
       }
 
       marcatori.forEach((voce) => voce.marcatore.remove());
@@ -722,13 +788,32 @@ function MappaEventi({
     const latMin = Math.min(...punti.map((p) => p[1]));
     const latMax = Math.max(...punti.map((p) => p[1]));
 
+    const limiti = limitiMappaVisibile(mappa);
+    const altezzaMappa =
+      mappa.getContainer().clientHeight || 500;
+    let paddingTop = limiti.top + 20;
+    let paddingBottom = limiti.bottom + 20;
+    const totale = paddingTop + paddingBottom;
+    const massimo = Math.round(altezzaMappa * 0.72);
+
+    if (totale > massimo && totale > 0) {
+      const fattore = massimo / totale;
+      paddingTop = Math.round(paddingTop * fattore);
+      paddingBottom = Math.round(paddingBottom * fattore);
+    }
+
     mappa.fitBounds(
       [
         [lngMin, latMin],
         [lngMax, latMax]
       ],
       {
-        padding: 52,
+        padding: {
+          top: paddingTop,
+          bottom: paddingBottom,
+          left: 30,
+          right: 56
+        },
         maxZoom: 14.5,
         duration: 0,
         pitch: 0,
@@ -784,10 +869,19 @@ function MappaEventi({
 
     const altezza = mappa.getContainer().clientHeight || 460;
     const larghezza = mappa.getContainer().clientWidth || 360;
-    const spazioSopra = Math.min(
-      280,
-      Math.round(altezza * 0.34)
-    );
+    const limiti = limitiMappaVisibile(mappa);
+    const visuale = Math.max(120, limiti.visuale);
+    let paddingBottom = limiti.bottom;
+    let paddingTop =
+      limiti.top + Math.round(visuale * 0.5);
+    const massimo = Math.round(altezza * 0.86);
+
+    if (paddingTop + paddingBottom > massimo) {
+      const fattore =
+        massimo / (paddingTop + paddingBottom);
+      paddingTop = Math.round(paddingTop * fattore);
+      paddingBottom = Math.round(paddingBottom * fattore);
+    }
 
     mappa.flyTo({
       center: [voce.lon, voce.lat],
@@ -795,8 +889,8 @@ function MappaEventi({
       pitch: larghezza >= 480 ? 46 : 30,
       bearing: larghezza >= 480 ? -14 : 0,
       padding: {
-        top: spazioSopra,
-        bottom: 0,
+        top: paddingTop,
+        bottom: paddingBottom,
         left: 0,
         right: 0
       },
@@ -829,6 +923,109 @@ function MappaEventi({
   const senzaPosizione =
     eventiFuturi.length - eventiConPosizione.length;
 
+  const mostraAvvisoPosizione = (testo) => {
+    if (timerPosizioneRef.current) {
+      window.clearTimeout(timerPosizioneRef.current);
+    }
+
+    setMessaggioPosizione(testo);
+    timerPosizioneRef.current = window.setTimeout(() => {
+      setMessaggioPosizione("");
+      timerPosizioneRef.current = null;
+    }, 4500);
+  };
+
+  /*
+   * Posizione di chi usa la mappa: chiede il permesso al browser e,
+   * se lo ottiene, vola sul punto con un segnaposto blu.
+   */
+  const vaiAllaMiaPosizione = () => {
+    if (
+      typeof navigator === "undefined" ||
+      !("geolocation" in navigator)
+    ) {
+      mostraAvvisoPosizione(
+        "Geolocalizzazione non disponibile in questo browser."
+      );
+      return;
+    }
+
+    if (cercandoPosizione) return;
+
+    setCercandoPosizione(true);
+    navigator.geolocation.getCurrentPosition(
+      (posizione) => {
+        setCercandoPosizione(false);
+
+        const mappa = mappaRef.current;
+
+        if (!mappa) return;
+
+        const lat = Number(posizione.coords.latitude);
+        const lon = Number(posizione.coords.longitude);
+
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+          mostraAvvisoPosizione(
+            "Posizione non disponibile. Riprova tra poco."
+          );
+          return;
+        }
+
+        utenteHaInteragitoRef.current = true;
+        vistaInizialeRef.current = true;
+
+        if (!marcatoreUtenteRef.current) {
+          const punto = document.createElement("div");
+          punto.className = "mappa-pin-utente";
+          punto.title = "La tua posizione";
+          punto.setAttribute("aria-label", "La tua posizione");
+          marcatoreUtenteRef.current = new Marker({
+            element: punto,
+            anchor: "center"
+          })
+            .setLngLat([lon, lat])
+            .addTo(mappa);
+        } else {
+          marcatoreUtenteRef.current.setLngLat([lon, lat]);
+        }
+
+        setMessaggioPosizione("");
+        mappa.flyTo({
+          center: [lon, lat],
+          zoom: 15.8,
+          pitch: 0,
+          bearing: 0,
+          speed: 1.2,
+          essential: true
+        });
+      },
+      (errore) => {
+        setCercandoPosizione(false);
+        mostraAvvisoPosizione(
+          errore && errore.code === 1
+            ? "Permesso posizione negato: attivalo nelle impostazioni del browser."
+            : "Posizione non disponibile. Riprova tra poco."
+        );
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 60000
+      }
+    );
+  };
+
+  const avvisoMappa =
+    messaggioPosizione ||
+    messaggioSelezione ||
+    (senzaPosizione > 0
+      ? `${senzaPosizione} ${
+          senzaPosizione === 1
+            ? "evento senza un luogo riconosciuto non è sulla mappa."
+            : "eventi senza un luogo riconosciuto non sono sulla mappa."
+        }`
+      : "");
+
   /*
    * Niente stopPropagation qui: MapLibre ascolta mouse e dito
    * sull'area della mappa. Lo swipe della pagina e' gia' bloccato
@@ -836,22 +1033,14 @@ function MappaEventi({
    */
   return (
     <div className={`eventi-mappa-wrap is-${tema}`}>
-      <div className="eventi-mappa-testa">
-        <div className="eventi-mappa-info">
-          <span className="eventi-mappa-conteggio">
-            📍 {eventiFuturi.length}{" "}
-            {eventiFuturi.length === 1
-              ? "evento in programma"
-              : "eventi in programma"}
-          </span>
+      <div
+        ref={contenitoreRef}
+        className="eventi-mappa"
+        role="application"
+        aria-label="Mappa degli eventi"
+      />
 
-          {messaggioSelezione ? (
-            <span className="eventi-mappa-stato">
-              {messaggioSelezione}
-            </span>
-          ) : null}
-        </div>
-
+      <div className="eventi-mappa-controlli">
         <div
           className="eventi-mappa-tema"
           role="group"
@@ -863,9 +1052,11 @@ function MappaEventi({
               tema === "chiaro" ? " is-attivo" : ""
             }`}
             aria-pressed={tema === "chiaro"}
+            aria-label="Tema chiaro"
+            title="Tema chiaro"
             onClick={() => cambiaTema("chiaro")}
           >
-            ☀️ Chiaro
+            ☀️
           </button>
           <button
             type="button"
@@ -873,56 +1064,77 @@ function MappaEventi({
               tema === "scuro" ? " is-attivo" : ""
             }`}
             aria-pressed={tema === "scuro"}
+            aria-label="Tema scuro"
+            title="Tema scuro"
             onClick={() => cambiaTema("scuro")}
           >
-            🌙 Scuro
+            🌙
           </button>
         </div>
+
+        <button
+          type="button"
+          className="eventi-mappa-bottone"
+          aria-label="Ingrandisci la mappa"
+          title="Ingrandisci"
+          onClick={() => mappaRef.current?.zoomIn()}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          className="eventi-mappa-bottone"
+          aria-label="Riduci la mappa"
+          title="Riduci"
+          onClick={() => mappaRef.current?.zoomOut()}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          className={`eventi-mappa-bottone eventi-mappa-posizione${
+            cercandoPosizione ? " is-caricamento" : ""
+          }`}
+          aria-label="Vai alla tua posizione"
+          title="Vai alla tua posizione"
+          disabled={cercandoPosizione}
+          onClick={vaiAllaMiaPosizione}
+        >
+          📍
+        </button>
       </div>
 
-      <div className="eventi-mappa-riquadro">
-        <div
-          ref={contenitoreRef}
-          className="eventi-mappa"
-          role="application"
-          aria-label="Mappa degli eventi"
-        />
-
-        <div className="eventi-mappa-attrib">
-          <a
-            href="https://openfreemap.org"
-            target="_blank"
-            rel="noreferrer"
-          >
-            OpenFreeMap
-          </a>
-          {" · "}
-          <a
-            href="https://openmaptiles.org/"
-            target="_blank"
-            rel="noreferrer"
-          >
-            © OpenMapTiles
-          </a>
-          {" · "}
-          <a
-            href="https://www.openstreetmap.org/copyright"
-            target="_blank"
-            rel="noreferrer"
-          >
-            OpenStreetMap
-          </a>
-        </div>
+      <div className="eventi-mappa-attrib">
+        <a
+          href="https://openfreemap.org"
+          target="_blank"
+          rel="noreferrer"
+        >
+          OpenFreeMap
+        </a>
+        {" · "}
+        <a
+          href="https://openmaptiles.org/"
+          target="_blank"
+          rel="noreferrer"
+        >
+          © OpenMapTiles
+        </a>
+        {" · "}
+        <a
+          href="https://www.openstreetmap.org/copyright"
+          target="_blank"
+          rel="noreferrer"
+        >
+          OpenStreetMap
+        </a>
       </div>
 
-      <p className="eventi-aiuto eventi-mappa-aiuto">
-        Tocca un segnaposto per vedere l'evento.
-        {senzaPosizione > 0
-          ? ` ${senzaPosizione} ${
-              senzaPosizione === 1 ? "evento" : "eventi"
-            } senza un luogo riconosciuto non sono sulla mappa.`
-          : ""}
-      </p>
+      {avvisoMappa && (
+        <p className="eventi-mappa-avviso" role="status">
+          {avvisoMappa}
+        </p>
+      )}
     </div>
   );
 }
