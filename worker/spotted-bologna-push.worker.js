@@ -10084,12 +10084,12 @@ function promptEventiGmail({
     "Sei l'assistente che trova eventi a Bologna e provincia per Spotted Bologna.",
     `Oggi è il ${oggi}.`,
     "Leggi il testo ricevuto e rispondi solo con un oggetto JSON valido, senza altro testo:",
-    '{"eventi":[{"titolo":"...","categorie":["..."],"data":"AAAA-MM-GG","ora":"HH:MM","oraFine":"HH:MM","luogo":"...","descrizione":"...","ripetizioni":[]}]}',
+    '{"eventi":[{"titolo":"...","categorie":["..."],"data":"AAAA-MM-GG","ora":"HH:MM","oraFine":"HH:MM","luogo":"...","descrizione":"...","fonte":"...","ripetizioni":[]}]}',
     "Regole:",
     "- Il testo può essere una newsletter, una pagina web o un foglio Excel/Google con una riga per evento (colonne Data, Locale, Via, Zona, Evento / Artisti, Genere, Categoria, Data e orario, Prezzo, Tessera, Fonte, Link).",
     "- Se il testo è un foglio o un elenco con più righe di eventi, crea un evento per ogni riga con data da oggi in poi. Leggi tutte le righe: non fermarti alle prime e non saltare nessun evento.",
     "- Non unire righe diverse nello stesso evento e non inventare eventi che non sono scritti.",
-    "- Per i fogli: titolo = Evento / Artisti; luogo = «Locale, Via, Comune» usando la Via e il comune della Zona (se la Zona è un quartiere di Bologna o è vuota usa Bologna; se è un altro comune usa quel comune, es. Anzola dell'Emilia o Nonantola); se manca la Via usa «Locale, Comune»; categorie = scegli tra quelle ammesse in base alla colonna Categoria (puoi metterne due, es. Musica live + Dj set); ora e oraFine = prendile dalla colonna Data e orario se indicate; descrizione = massimo due frasi con le informazioni utili (genere, prezzo, tessera, fonte).",
+    "- Per i fogli: titolo = Evento / Artisti; luogo = «Locale, Via, Comune» usando la Via e il comune della Zona (se la Zona è un quartiere di Bologna o è vuota usa Bologna; se è un altro comune usa quel comune, es. Anzola dell'Emilia o Nonantola); se manca la Via usa «Locale, Comune»; categorie = scegli tra quelle ammesse in base alla colonna Categoria (puoi metterne due, es. Musica live + Dj set); ora e oraFine = prendile dalla colonna Data e orario se indicate; descrizione = massimo due frasi con le informazioni utili (genere, prezzo, tessera), senza la fonte; fonte = testata o sito indicato, altrimenti stringa vuota.",
     ...(righeAttese > 0
       ? [
           `- Questo blocco contiene ${righeAttese} righe di eventi del foglio: crea esattamente ${righeAttese} eventi, uno per ogni riga, senza saltarne e senza unirne. Anche se il titolo è solo «Dj set» o «Capodanno», è un evento e va inserito.`
@@ -10933,6 +10933,11 @@ function normalizzaEventoGrezzo(grezzo) {
    */
   if (!luogo) return null;
 
+  const { descrizione, fonte } = separaFonteDaDescrizione(
+    grezzo.descrizione,
+    grezzo.fonte
+  );
+
   return {
     titolo,
     categoria: categorie[0] || "",
@@ -10941,10 +10946,8 @@ function normalizzaEventoGrezzo(grezzo) {
     ora,
     oraFine,
     luogo,
-    descrizione: String(grezzo.descrizione || "")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 600),
+    descrizione,
+    fonte,
     ripetizioni
   };
 }
@@ -11114,7 +11117,11 @@ function elencoUtentiEvento(valore) {
   ].slice(0, 2000);
 }
 
-function eventiDaDocumenti(documenti, uidUtente = "") {
+function eventiDaDocumenti(
+  documenti,
+  uidUtente = "",
+  mostraFonte = false
+) {
   const uid = String(uidUtente || "");
 
   return (Array.isArray(documenti) ? documenti : []).map(
@@ -11136,6 +11143,15 @@ function eventiDaDocumenti(documenti, uidUtente = "") {
       delete dati.likeUtenti;
       delete dati.dislikeUtenti;
       delete dati.segnalatoDa;
+
+      if (!mostraFonte) {
+        if (dati.descrizione) {
+          dati.descrizione = pulisciDescrizioneSenzaFonte(
+            dati.descrizione
+          );
+        }
+        delete dati.fonte;
+      }
       const categorie = [
         ...new Set(
           (Array.isArray(dati.categorie)
@@ -13577,7 +13593,51 @@ function comuneDaZonaFoglio(zona) {
   return testo.replace(/\s*\([^)]*\)\s*$/, "").trim() || "Bologna";
 }
 
-function descrizioneDaFoglio({ genere, prezzo, tessera, fonte }) {
+/*
+ * La fonte dell'evento non va mai nella descrizione mostrata a
+ * tutti: si tiene a parte e la legge solo l'admin.
+ */
+function pulisciDescrizioneSenzaFonte(testo) {
+  const pulito = String(testo || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const indice = pulito.search(/(?:^|[\s.;])fonte\s*:/i);
+
+  if (indice < 0) return pulito;
+
+  return pulito
+    .slice(0, indice)
+    .replace(/[\s.;,]+$/, "")
+    .trim();
+}
+
+function separaFonteDaDescrizione(descrizione, fonteEsplicita = "") {
+  const testo = String(descrizione || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  let fonte = String(fonteEsplicita || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const trovata = /(?:^|[\s.;])fonte\s*:\s*([\s\S]*)$/i.exec(testo);
+
+  if (trovata) {
+    if (!fonte) {
+      fonte = trovata[1].trim();
+    }
+
+    return {
+      descrizione: pulisciDescrizioneSenzaFonte(testo).slice(0, 600),
+      fonte: fonte.slice(0, 200)
+    };
+  }
+
+  return {
+    descrizione: testo.slice(0, 600),
+    fonte: fonte.slice(0, 200)
+  };
+}
+
+function descrizioneDaFoglio({ genere, prezzo, tessera }) {
   const conPunto = (valore) => {
     const testo = String(valore || "").replace(/\s+/g, " ").trim();
 
@@ -13593,7 +13653,6 @@ function descrizioneDaFoglio({ genere, prezzo, tessera, fonte }) {
   if (genere) parti.push(conPunto(genere));
   if (prezzo) parti.push(conPunto(`Prezzo: ${prezzo}`));
   if (tessera) parti.push(conPunto(`Tessera: ${tessera}`));
-  if (fonte) parti.push(conPunto(`Fonte: ${fonte}`));
 
   return parti.join(" ").slice(0, 600);
 }
@@ -13674,9 +13733,12 @@ function leggiEventiDaFoglio(testo) {
     const descrizione = descrizioneDaFoglio({
       genere: valore(colonne.genere),
       prezzo: valore(colonne.prezzo),
-      tessera: valore(colonne.tessera),
-      fonte: valore(colonne.fonte)
+      tessera: valore(colonne.tessera)
     });
+    const fonte = valore(colonne.fonte)
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200);
 
     eventi.push({
       titolo,
@@ -13686,6 +13748,7 @@ function leggiEventiDaFoglio(testo) {
       luogo,
       categorie,
       descrizione,
+      fonte,
       ripetizioni: []
     });
   }
@@ -13751,6 +13814,9 @@ async function creaEventiDaContenuto({
         ).trim(),
         descrizione: String(
           valoreFirestore(campi.descrizione) || ""
+        ).trim(),
+        fonte: String(
+          valoreFirestore(campi.fonte) || ""
         ).trim(),
         categorie: categorieDoc.length
           ? categorieDoc
@@ -13831,6 +13897,7 @@ async function creaEventiDaContenuto({
       const descrizione = testoPulito(
         evento.descrizione || ""
       );
+      const fonte = testoPulito(evento.fonte || "");
 
       if (
         titolo &&
@@ -13859,6 +13926,10 @@ async function creaEventiDaContenuto({
         testoPulito(esistente.descrizione || "")
       ) {
         aggiorna.descrizione = descrizione;
+      }
+
+      if (fonte !== testoPulito(esistente.fonte || "")) {
+        aggiorna.fonte = fonte;
       }
 
       if (
@@ -13920,6 +13991,10 @@ async function creaEventiDaContenuto({
         };
       }
 
+      if ("fonte" in aggiorna) {
+        campi.fonte = { stringValue: aggiorna.fonte };
+      }
+
       if ("categorie" in aggiorna) {
         campi.categoria = {
           stringValue: aggiorna.categoria || ""
@@ -13958,6 +14033,7 @@ async function creaEventiDaContenuto({
       if ("descrizione" in aggiorna) {
         esistente.descrizione = aggiorna.descrizione;
       }
+      if ("fonte" in aggiorna) esistente.fonte = aggiorna.fonte;
       if ("categorie" in aggiorna) {
         esistente.categorie = aggiorna.categorie;
       }
@@ -13990,6 +14066,7 @@ async function creaEventiDaContenuto({
       ora: evento.ora,
       oraFine: evento.oraFine || "",
       descrizione: evento.descrizione || "",
+      fonte: evento.fonte || "",
       categorie: categorieId
     });
 
@@ -14023,6 +14100,7 @@ async function creaEventiDaContenuto({
           descrizione: {
             stringValue: evento.descrizione
           },
+          fonte: { stringValue: evento.fonte || "" },
           ripetizioni: campiRipetizioniFirestore(
             evento.ripetizioni || []
           ),
@@ -14662,6 +14740,7 @@ async function importaEventiGmail({
             descrizione: {
               stringValue: evento.descrizione
             },
+            fonte: { stringValue: evento.fonte || "" },
             ripetizioni: campiRipetizioniFirestore(
               evento.ripetizioni
             ),
@@ -16736,7 +16815,8 @@ export default {
             success: true,
             eventi: eventiDaDocumenti(
               documentiEventi,
-              controllo.uid
+              controllo.uid,
+              controllo.profilo?.role === "admin"
             ),
             categorie: eventiDaDocumenti(
               documentiCategorie

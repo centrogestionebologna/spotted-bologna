@@ -88,6 +88,25 @@ const categorieDiEvento = (evento) => {
   ].slice(0, 2);
 };
 
+/*
+ * La fonte dell'evento la vede solo l'admin. Per gli altri ruoli il
+ * Worker la toglie gia' dalla descrizione; qui si aggiunge solo per
+ * l'admin quando la fonte e' salvata a parte.
+ */
+const descrizioneConFonte = (evento, isAdmin) => {
+  const base = String(evento?.descrizione || "").trim();
+
+  if (!isAdmin) return base;
+
+  const fonte = String(evento?.fonte || "").trim();
+
+  if (!fonte || /fonte\s*:/i.test(base)) return base;
+
+  const punto = /[.!?]$/.test(fonte) ? "" : ".";
+
+  return `${base ? `${base} ` : ""}Fonte: ${fonte}${punto}`;
+};
+
 const MESI_BREVI = [
   "gen",
   "feb",
@@ -1367,6 +1386,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     [eventi, categoriaAttiva, giornoAttivo, oggiCorrente]
   );
 
+  const eventiPerMappa = useMemo(
+    () =>
+      eventiFiltrati.map((evento) => ({
+        ...evento,
+        descrizione: descrizioneConFonte(evento, isAdmin)
+      })),
+    [eventiFiltrati, isAdmin]
+  );
+
   const eventiInAttesa = useMemo(
     () => eventi.filter((evento) => evento.stato === "inAttesa"),
     [eventi]
@@ -2298,6 +2326,14 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         }
       : {};
 
+  const fonteEventoInModifica =
+    isAdmin && eventoInModifica && eventoInModifica !== "nuovo"
+      ? String(
+          eventi.find((evento) => evento.id === eventoInModifica)
+            ?.fonte || ""
+        ).trim()
+      : "";
+
   return (
     <div
       className="eventi-pagina"
@@ -2320,7 +2356,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       <div className="eventi-scena">
         <div className="eventi-mappa-sfondo" ref={mappaSezioneRef}>
           <MappaEventi
-            eventi={eventiFiltrati}
+            eventi={eventiPerMappa}
             nomeCategoria={nomeCategoria}
             emojiCategoria={emojiPerCategoria}
             eventoDaMostrare={eventoDaMostrareSullaMappa}
@@ -3233,6 +3269,12 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                   placeholder="Due righe per raccontare l'evento"
                   maxLength={600}
                 />
+                {fonteEventoInModifica && (
+                  <span className="eventi-aiuto">
+                    Fonte (visibile solo agli admin):{" "}
+                    {fonteEventoInModifica}
+                  </span>
+                )}
               </label>
             </div>
 
@@ -3566,8 +3608,8 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                 </p>
               )}
 
-              {evento.descrizione && (
-                <p>{evento.descrizione}</p>
+              {descrizioneConFonte(evento, isAdmin) && (
+                <p>{descrizioneConFonte(evento, isAdmin)}</p>
               )}
 
               <p className="evento-card-date">
