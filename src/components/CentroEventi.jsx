@@ -955,6 +955,13 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const [salvandoEmoji, setSalvandoEmoji] =
     useState("");
   const [erroreEmoji, setErroreEmoji] = useState("");
+  const [descrizioniInModifica, setDescrizioniInModifica] =
+    useState({});
+  const [salvandoDescrizione, setSalvandoDescrizione] =
+    useState("");
+  const [erroreDescrizione, setErroreDescrizione] = useState("");
+  const [mostraContenutiCategorie, setMostraContenutiCategorie] =
+    useState(true);
   const [mostraNuovaCategoria, setMostraNuovaCategoria] =
     useState(false);
   const [nuovaCategoria, setNuovaCategoria] = useState("");
@@ -973,7 +980,13 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const [azioneMassiva, setAzioneMassiva] = useState("");
 
   const mostraEventoSullaMappa = (evento) => {
-    if (!isAdmin || !evento?.id) return;
+    if (
+      !isAdmin ||
+      !evento?.id ||
+      evento.stato === "inAttesa"
+    ) {
+      return;
+    }
 
     nonceMappaRef.current += 1;
     setEventoDaMostrareSullaMappa({
@@ -997,15 +1010,23 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         Array.isArray(dati.categorie) ? dati.categorie : []
       )
         .filter((categoria) => categoria.nome)
-        .map((categoria) => ({
-          id: categoria.id,
-          nome: String(categoria.nome),
-          emoji:
-            typeof categoria.emoji === "string"
-              ? categoria.emoji
-              : "",
-          createdAt: categoria.createdAt || ""
-        }));
+        .map((categoria) => {
+          const voce = {
+            id: categoria.id,
+            nome: String(categoria.nome),
+            emoji:
+              typeof categoria.emoji === "string"
+                ? categoria.emoji
+                : "",
+            createdAt: categoria.createdAt || ""
+          };
+
+          if (typeof categoria.descrizione === "string") {
+            voce.descrizione = categoria.descrizione;
+          }
+
+          return voce;
+        });
 
       listaCategorie.sort(
         (a, b) =>
@@ -1101,6 +1122,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         nome: personalizzata?.nome || categoria.nome,
         emoji:
           personalizzata?.emoji || categoria.emoji,
+        descrizione:
+          personalizzata?.descrizione !== undefined
+            ? personalizzata.descrizione
+            : categoria.descrizione || "",
         predefinita: true
       });
     });
@@ -1110,6 +1135,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         id: categoria.id,
         nome: categoria.nome,
         emoji: categoria.emoji || "📍",
+        descrizione: categoria.descrizione || "",
         predefinita: false
       });
     });
@@ -1232,6 +1258,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const eventiInAttesa = useMemo(
     () => eventi.filter((evento) => evento.stato === "inAttesa"),
     [eventi]
+  );
+
+  /* Gli eventi non ancora approvati restano nella lista, non sulla mappa. */
+  const eventiMappa = useMemo(
+    () =>
+      eventiFiltrati.filter(
+        (evento) => evento.stato !== "inAttesa"
+      ),
+    [eventiFiltrati]
   );
 
   const anteprimaDate = useMemo(() => {
@@ -1763,7 +1798,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
       setCartellaDrive(dati?.cartellaDrive || link);
       setEsitoCartella(
-        "Cartella salvata. Il controllo automatico parte ogni giorno."
+        "Cartella salvata. Il controllo automatico parte ogni giorno alle 8, anche se l'IA non è disponibile."
       );
     } catch (erroreCartellaSalvataggio) {
       console.error(
@@ -2117,6 +2152,52 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     }
   };
 
+  const salvaDescrizioneCategoria = async (categoria) => {
+    if (!categoria?.id || salvandoDescrizione) return;
+
+    setErroreDescrizione("");
+    setSalvandoDescrizione(categoria.id);
+
+    const descrizione = String(
+      descrizioniInModifica[categoria.id] ??
+        categoria.descrizione ??
+        ""
+    )
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 600);
+
+    try {
+      await chiamaWorkerEventi(
+        "/eventi/categorie/salva",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: categoria.id,
+            nome: categoria.nome,
+            descrizione
+          })
+        }
+      );
+      setDescrizioniInModifica((precedenti) => {
+        const nuovo = { ...precedenti };
+        delete nuovo[categoria.id];
+        return nuovo;
+      });
+      await caricaDati();
+    } catch (erroreSalvataggioDescrizione) {
+      console.error(
+        "Errore nel salvataggio del contenuto della categoria:",
+        erroreSalvataggioDescrizione
+      );
+      setErroreDescrizione(
+        "Non è stato possibile salvare il contenuto della categoria. Riprova."
+      );
+    } finally {
+      setSalvandoDescrizione("");
+    }
+  };
+
   const unitaRipetizione =
     form.ripetizioni.length > 0
       ? {
@@ -2157,13 +2238,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       <section className="eventi-sezione eventi-auto">
         <div className="eventi-sezione-testa">
           <h2>CONTROLLI AUTOMATICI</h2>
-          <span className="eventi-auto-ogni">Ogni giorno</span>
+          <span className="eventi-auto-ogni">Ogni giorno alle 8</span>
         </div>
 
         <p className="eventi-aiuto">
-          Ogni giorno il Worker controlla da solo i file della
-          cartella Google Drive. Gli eventi trovati arrivano tra gli
-          eventi con l'etichetta «Da controllare».
+          Ogni giorno alle 8 il Worker controlla da solo i file della
+          cartella Google Drive, compresi i file Excel (.xlsx). Gli
+          eventi trovati arrivano tra gli eventi con l'etichetta «Da
+          controllare». Se l'IA non è disponibile, il controllo parte
+          lo stesso e riprova più tardi.
         </p>
 
         <div className="eventi-auto-riga">
@@ -2490,6 +2573,110 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         )}
       </section>
 
+      {isAdmin && categorie.length > 0 && (
+        <section className="eventi-sezione eventi-categorie-ia">
+          <div className="eventi-sezione-testa">
+            <h2>Cosa contengono le categorie</h2>
+
+            <button
+              type="button"
+              className="eventi-btn"
+              onClick={() =>
+                setMostraContenutiCategorie(
+                  (valore) => !valore
+                )
+              }
+            >
+              {mostraContenutiCategorie
+                ? "Nascondi"
+                : "Mostra"}
+            </button>
+          </div>
+
+          <p className="eventi-aiuto">
+            Scrivi cosa include ogni categoria. L'IA legge questi
+            testi per scegliere la categoria giusta quando crea gli
+            eventi automatici. Puoi modificarli e salvarli: valgono
+            subito per i controlli successivi.
+          </p>
+
+          {mostraContenutiCategorie && (
+            <div className="eventi-contenuti-elenco">
+              {categorie.map((categoria) => {
+                const valore =
+                  descrizioniInModifica[categoria.id] !==
+                  undefined
+                    ? descrizioniInModifica[categoria.id]
+                    : categoria.descrizione || "";
+
+                return (
+                  <form
+                    key={categoria.id}
+                    className="eventi-contenuto-riga"
+                    onSubmit={(eventoModulo) => {
+                      eventoModulo.preventDefault();
+                      salvaDescrizioneCategoria(categoria);
+                    }}
+                  >
+                    <label
+                      className="eventi-contenuto-nome"
+                      htmlFor={`contenuto-categoria-${categoria.id}`}
+                    >
+                      {categoria.emoji
+                        ? `${categoria.emoji} `
+                        : ""}
+                      {categoria.nome}
+                    </label>
+
+                    <textarea
+                      id={`contenuto-categoria-${categoria.id}`}
+                      value={valore}
+                      onChange={(eventoInput) =>
+                        setDescrizioniInModifica(
+                          (precedenti) => ({
+                            ...precedenti,
+                            [categoria.id]:
+                              eventoInput.target.value
+                          })
+                        )
+                      }
+                      placeholder="Scrivi gli argomenti di questa categoria..."
+                      rows={2}
+                      maxLength={600}
+                      disabled={
+                        salvandoDescrizione === categoria.id
+                      }
+                    />
+
+                    <div className="eventi-contenuto-azioni">
+                      <span>{valore.length}/600</span>
+
+                      <button
+                        type="submit"
+                        className="eventi-btn"
+                        disabled={
+                          salvandoDescrizione === categoria.id
+                        }
+                      >
+                        {salvandoDescrizione === categoria.id
+                          ? "Salvo..."
+                          : "Salva contenuto"}
+                      </button>
+                    </div>
+                  </form>
+                );
+              })}
+            </div>
+          )}
+
+          {erroreDescrizione && (
+            <p className="eventi-errore" role="alert">
+              {erroreDescrizione}
+            </p>
+          )}
+        </section>
+      )}
+
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Giorno</h2>
@@ -2754,14 +2941,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           </div>
 
           <p className="eventi-aiuto">
-            Vedi sulla mappa gli eventi in programma per la
-            categoria e il giorno scelti. Gli indirizzi già
+            Vedi sulla mappa gli eventi approvati in programma per la
+            categoria e il giorno scelti. Gli eventi ancora da
+            approvare non compaiono sulla mappa. Gli indirizzi già
             verificati sono esatti; gli altri vengono cercati dal
             testo del luogo.
           </p>
 
           <MappaEventi
-            eventi={eventiFiltrati}
+            eventi={eventiMappa}
             nomeCategoria={nomeCategoria}
             emojiCategoria={emojiPerCategoria}
             eventoDaMostrare={eventoDaMostrareSullaMappa}
@@ -2806,7 +2994,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
           Gli eventi passati senza ripetizioni vengono eliminati
           automaticamente. Gli eventi con ripetizioni restano.
           {isAdmin
-            ? " Tocca un evento per vederlo sulla mappa."
+            ? " Tocca un evento approvato per vederlo sulla mappa."
             : ""}
         </p>
 
@@ -3283,9 +3471,13 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                   evento.stato === "inAttesa"
                     ? " is-in-attesa"
                     : ""
-                }${isAdmin ? " is-selezionabile" : ""}`}
+                }${
+                  isAdmin && evento.stato !== "inAttesa"
+                    ? " is-selezionabile"
+                    : ""
+                }`}
                 onClick={
-                  isAdmin
+                  isAdmin && evento.stato !== "inAttesa"
                     ? (clickEvent) => {
                         if (
                           clickEvent.target instanceof Element &&

@@ -7121,6 +7121,16 @@ async function moderaSpottedInCoda({
     return "gia deciso";
   }
 
+  const tipoPost = String(
+    valoreFirestore(fields.type) || ""
+  ).trim();
+  const tipoCard = String(
+    valoreFirestore(fields.tipo) || ""
+  ).trim();
+  const etichettaCard = String(
+    valoreFirestore(fields.tipoLabel) || ""
+  ).trim();
+
   const testo = String(
     valoreFirestore(fields.text) || ""
   ).trim();
@@ -7283,6 +7293,18 @@ async function moderaSpottedInCoda({
   if (foto) {
     campiPost.photo = { stringValue: foto };
     campiPost.hasPhoto = { booleanValue: true };
+  }
+
+  if (tipoPost) {
+    campiPost.type = { stringValue: tipoPost };
+  }
+
+  if (tipoCard) {
+    campiPost.tipo = { stringValue: tipoCard };
+  }
+
+  if (etichettaCard) {
+    campiPost.tipoLabel = { stringValue: etichettaCard };
   }
 
   const creato =
@@ -9514,16 +9536,22 @@ const GMAIL_CARATTERI_MASSIMI = 14000;
 const EVENTI_MASSIMI_PER_MAIL = 10;
 const GIORNI_CONTROLLO_GMAIL = 7;
 const ORE_INTERVALLO_GMAIL = 23;
+const ORA_CONTROLLO_DRIVE = 8;
 const EVENTI_MASSIMI_DRIVE = 25;
 const DRIVE_IMPRONTE_MASSIME = 50;
 const TIMEOUT_IA_EVENTI_MS = 45000;
 
 const CATEGORIE_EVENTI_PREDEFINITE = [
   {
+    id: "karaoke",
+    nome: "Karaoke",
+    descrizione: "karaoke e open mic"
+  },
+  {
     id: "serate-a-tema",
     nome: "Serate a tema",
     descrizione:
-      "karaoke, quiz, giochi da tavolo, escape room, giochi, meetup, tandem linguistici, open mic, cabaret e stand up comedy"
+      "quiz, giochi da tavolo, escape room, giochi, meetup, tandem linguistici, cabaret e stand up comedy"
   },
   {
     id: "dj-set",
@@ -9553,7 +9581,7 @@ const CATEGORIE_EVENTI_PREDEFINITE = [
     id: "cibo",
     nome: "Cibo",
     descrizione:
-      "street food, festival gastronomici, degustazioni di vino, birra, olio, formaggi e cioccolato, corsi di cucina, cene evento e chef ospiti, mercati contadini e dei produttori, brunch"
+      "street food, festival gastronomici, degustazioni di vino, birra, olio, formaggi e cioccolato, corsi di cucina, cene evento e chef ospiti, mercati contadini e dei produttori, brunch, pranzo, cene, dolci"
   },
   {
     id: "aperitivo",
@@ -9981,6 +10009,7 @@ async function leggiCategorieEventiAttive({
 }) {
   const eliminate = new Set();
   const personalizzate = [];
+  const overridePredefinite = new Map();
 
   try {
     const documentiEliminati =
@@ -10016,20 +10045,47 @@ async function leggiCategorieEventiAttive({
       const id = String(documento.name || "")
         .split("/")
         .pop();
+      const campi = documento.fields || {};
       const nome = String(
-        valoreFirestore(documento.fields?.nome) || ""
+        valoreFirestore(campi.nome) || ""
+      ).trim();
+      const haDescrizione = Object.prototype.hasOwnProperty.call(
+        campi,
+        "descrizione"
+      );
+      const descrizione = haDescrizione
+        ? String(valoreFirestore(campi.descrizione) || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 600)
+        : undefined;
+      const emoji = String(
+        valoreFirestore(campi.emoji) || ""
       ).trim();
       const idPredefinito = CATEGORIE_EVENTI_PREDEFINITE.some(
         (categoria) => categoria.id === id
       );
 
-      if (
-        id &&
-        nome &&
-        !eliminate.has(id) &&
-        !idPredefinito
-      ) {
-        personalizzate.push({ id, nome });
+      if (!id || eliminate.has(id)) return;
+
+      if (idPredefinito) {
+        if (nome || descrizione !== undefined || emoji) {
+          overridePredefinite.set(id, {
+            nome,
+            descrizione,
+            emoji
+          });
+        }
+        return;
+      }
+
+      if (nome) {
+        personalizzate.push({
+          id,
+          nome,
+          descrizione: descrizione || "",
+          emoji
+        });
       }
     });
   } catch (errore) {
@@ -10041,7 +10097,20 @@ async function leggiCategorieEventiAttive({
 
   const predefinite = CATEGORIE_EVENTI_PREDEFINITE.filter(
     (categoria) => !eliminate.has(categoria.id)
-  );
+  ).map((categoria) => {
+    const override = overridePredefinite.get(categoria.id);
+
+    if (!override) return { ...categoria };
+
+    return {
+      ...categoria,
+      nome: override.nome || categoria.nome,
+      descrizione:
+        override.descrizione !== undefined
+          ? override.descrizione
+          : categoria.descrizione || ""
+    };
+  });
 
   return { predefinite, personalizzate, eliminate };
 }
@@ -13584,7 +13653,19 @@ async function importaEventiDrive({
     esito.ultimoControllo = adesso;
     return esito;
   } catch (errore) {
-    configGmail.ultimoControlloDrive = adesso;
+    const erroreIA = /nessun fornitore ia/i.test(
+      String(errore.message || "")
+    );
+
+    /*
+     * Se manca l'IA il controllo non e' concluso: la data resta
+     * quella vecchia, cosi' il cron riprova al giro dopo. L'errore
+     * resta visibile nella card Controlli automatici.
+     */
+    if (!erroreIA) {
+      configGmail.ultimoControlloDrive = adesso;
+    }
+
     configGmail.ultimoEsitoDrive = `Errore: ${
       errore.message || "controllo non riuscito"
     }`.slice(0, 300);
@@ -14015,7 +14096,35 @@ async function importaEventiGmail({
   return esito;
 }
 
-/* Controllo automatico della cartella Drive: circa una volta al giorno. */
+/*
+ * Il controllo automatico parte una volta al giorno, alle 8 ora
+ * italiana. Se l'ultimo controllo e' di prima delle 8 di oggi, parte
+ * adesso (anche se l'IA non e' disponibile: in quel caso legge i file,
+ * salva l'errore e riprova al giro dopo).
+ */
+function controlloDriveDaFare(ultimoControllo) {
+  const adesso = new Date();
+  const oggi = dataChiaveItalia(adesso);
+  const inizio = istanteItalia(
+    oggi,
+    ORA_CONTROLLO_DRIVE,
+    0
+  );
+
+  if (!inizio || adesso.getTime() < inizio.getTime()) {
+    return false;
+  }
+
+  if (!ultimoControllo) return true;
+
+  const ultimo = Date.parse(ultimoControllo);
+
+  if (!Number.isFinite(ultimo)) return true;
+
+  return ultimo < inizio.getTime();
+}
+
+/* Controllo automatico della cartella Drive: ogni giorno alle 8. */
 async function importaEventiDriveAutomatica(env) {
   const serviceAccount = JSON.parse(
     env.FIREBASE_SERVICE_ACCOUNT
@@ -14030,31 +14139,10 @@ async function importaEventiDriveAutomatica(env) {
 
   if (!configGmail.cartellaDrive) return;
 
-  if (configGmail.ultimoControlloDrive) {
-    const ultimo = Date.parse(
-      configGmail.ultimoControlloDrive
-    );
-
-    if (
-      Number.isFinite(ultimo) &&
-      Date.now() - ultimo <
-        ORE_INTERVALLO_GMAIL * 60 * 60 * 1000
-    ) {
-      return;
-    }
-  }
-
-  const configurazioneIA =
-    await leggiConfigurazioneModerazione({
-      env,
-      accessToken
-    });
-
   if (
-    !moderazioneDisponibile({
-      env,
-      configurazione: configurazioneIA
-    })
+    !controlloDriveDaFare(
+      configGmail.ultimoControlloDrive
+    )
   ) {
     return;
   }
@@ -15245,9 +15333,10 @@ export default {
       );
 
     /*
-     * Una volta al giorno cerca eventi nella cartella Google Drive
-     * condivisa e li salva come "inAttesa". Le email non si
-     * controllano in automatico.
+     * Ogni giorno alle 8 (ora italiana) cerca eventi nella cartella
+     * Google Drive condivisa, anche nei file Excel, e li salva come
+     * "inAttesa". Parte anche se l'IA non e' disponibile. Le email
+     * non si controllano in automatico.
      */
     const controlliEventi =
       eseguiControlliAutomaticiEventi(env).catch(
@@ -16620,6 +16709,18 @@ export default {
 
           campiCategoria.emoji = { stringValue: emoji };
           campiAggiornatiCategoria.push("emoji");
+        }
+
+        if (corpo.descrizione !== undefined) {
+          const descrizione = String(corpo.descrizione ?? "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 600);
+
+          campiCategoria.descrizione = {
+            stringValue: descrizione
+          };
+          campiAggiornatiCategoria.push("descrizione");
         }
 
         await scriviDocumentoConServiceAccount({

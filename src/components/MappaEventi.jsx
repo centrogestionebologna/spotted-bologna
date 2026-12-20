@@ -120,10 +120,11 @@ async function geocodificaEvento(evento) {
 }
 
 /*
- * Sposta appena la mappa se il popup esce dai bordi: cosi' il titolo,
- * la descrizione e il link restano sempre leggibili dentro la mappa.
+ * Il popup sta sotto il segnaposto (icona sopra, descrizione sotto).
+ * Dopo l'apertura la mappa si sposta appena per tenere al centro
+ * l'insieme segnaposto + descrizione.
  */
-const tienePopupDentroMappa = (mappa) => {
+const centraEventoConPopup = (mappa, elementoMarcatore) => {
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
       try {
@@ -136,38 +137,35 @@ const tienePopupDentroMappa = (mappa) => {
 
         const rectMappa = contenitore.getBoundingClientRect();
         const rectPopup = nodoPopup.getBoundingClientRect();
-        const margine = 8;
-        let dx = 0;
-        let dy = 0;
+        const rectPin =
+          elementoMarcatore?.getBoundingClientRect?.();
+        let minX = rectPopup.left;
+        let maxX = rectPopup.right;
+        let minY = rectPopup.top;
+        let maxY = rectPopup.bottom;
 
-        if (rectPopup.left < rectMappa.left + margine) {
-          dx = rectPopup.left - (rectMappa.left + margine);
-        } else if (
-          rectPopup.right >
-          rectMappa.right - margine
-        ) {
-          dx =
-            rectPopup.right - (rectMappa.right - margine);
+        if (rectPin && rectPin.width > 0) {
+          minX = Math.min(minX, rectPin.left);
+          maxX = Math.max(maxX, rectPin.right);
+          minY = Math.min(minY, rectPin.top);
+          maxY = Math.max(maxY, rectPin.bottom);
         }
 
-        if (rectPopup.top < rectMappa.top + margine) {
-          dy = rectPopup.top - (rectMappa.top + margine);
-        } else if (
-          rectPopup.bottom >
-          rectMappa.bottom - margine
-        ) {
-          dy =
-            rectPopup.bottom - (rectMappa.bottom - margine);
-        }
+        const centroInsiemeX = (minX + maxX) / 2;
+        const centroInsiemeY = (minY + maxY) / 2;
+        const centroMappaX = rectMappa.left + rectMappa.width / 2;
+        const centroMappaY = rectMappa.top + rectMappa.height / 2;
+        const dx = centroInsiemeX - centroMappaX;
+        const dy = centroInsiemeY - centroMappaY;
 
         if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
 
         const centro = mappa.unproject([
-          contenitore.clientWidth / 2 - dx,
-          contenitore.clientHeight / 2 - dy
+          contenitore.clientWidth / 2 + dx,
+          contenitore.clientHeight / 2 + dy
         ]);
 
-        mappa.easeTo({ center: centro, duration: 250 });
+        mappa.easeTo({ center: centro, duration: 280 });
       } catch (errore) {
         return;
       }
@@ -203,10 +201,12 @@ function MappaEventi({
 
   const eventiFuturi = useMemo(
     () =>
-      eventi.filter((evento) =>
-        Array.isArray(evento.prossime)
-          ? evento.prossime.length > 0
-          : true
+      eventi.filter(
+        (evento) =>
+          evento.stato !== "inAttesa" &&
+          (Array.isArray(evento.prossime)
+            ? evento.prossime.length > 0
+            : true)
       ),
     [eventi]
   );
@@ -481,7 +481,8 @@ function MappaEventi({
         closeButton: true,
         closeOnClick: true,
         maxWidth: "320px",
-        offset: 18,
+        anchor: "top",
+        offset: [0, 24],
         className: "mappa-popup-bolla"
       }).setHTML(contenutoPopup);
       const marcatore = new Marker({
@@ -505,7 +506,7 @@ function MappaEventi({
           .setLngLat([posizione.lon, posizione.lat])
           .addTo(mappa);
         popupApertoRef.current = popup;
-        tienePopupDentroMappa(mappa);
+        centraEventoConPopup(mappa, element);
       };
 
       element.addEventListener("click", (eventoClick) => {

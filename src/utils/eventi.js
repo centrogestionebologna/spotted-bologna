@@ -5,11 +5,17 @@
 
 export const CATEGORIE_PREDEFINITE = [
   {
+    id: "karaoke",
+    nome: "Karaoke",
+    emoji: "🎤",
+    descrizione: "karaoke e open mic"
+  },
+  {
     id: "serate-a-tema",
     nome: "Serate a tema",
-    emoji: "🎤🎲",
+    emoji: "🎲",
     descrizione:
-      "karaoke, quiz, giochi da tavolo, escape room, giochi, meetup, tandem linguistici, open mic, cabaret e stand up comedy"
+      "quiz, giochi da tavolo, escape room, giochi, meetup, tandem linguistici, cabaret e stand up comedy"
   },
   {
     id: "dj-set",
@@ -44,7 +50,7 @@ export const CATEGORIE_PREDEFINITE = [
     nome: "Cibo",
     emoji: "🍕",
     descrizione:
-      "street food, festival gastronomici, degustazioni di vino, birra, olio, formaggi e cioccolato, corsi di cucina, cene evento e chef ospiti, mercati contadini e dei produttori, brunch"
+      "street food, festival gastronomici, degustazioni di vino, birra, olio, formaggi e cioccolato, corsi di cucina, cene evento e chef ospiti, mercati contadini e dei produttori, brunch, pranzo, cene, dolci"
   },
   {
     id: "aperitivo",
