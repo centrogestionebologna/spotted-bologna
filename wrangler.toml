@@ -1,0 +1,10 @@
+# Configurazione del sito Spotted Bologna (file statici in ./build).
+# Serve al comando di deploy di Cloudflare Workers Builds:
+#   npx wrangler versions upload
+# Il Worker con le API e i cron sta in worker/wrangler.toml.
+
+name = "spotted-bologna"
+compatibility_date = "2026-12-10"
+
+[assets]
+directory = "./build"
