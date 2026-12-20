@@ -13637,6 +13637,73 @@ function separaFonteDaDescrizione(descrizione, fonteEsplicita = "") {
   };
 }
 
+/*
+ * Sposta la fonte rimasta dentro la descrizione dei vecchi eventi
+ * nel campo a parte, cosi' resta visibile solo agli admin.
+ */
+async function migraFontiEventi({ env, accessToken }) {
+  let documenti = [];
+
+  try {
+    documenti = await leggiCollezioneConServiceAccount({
+      env,
+      accessToken,
+      percorso: "eventi"
+    });
+  } catch (errore) {
+    console.warn(
+      "Eventi non letti per la migrazione della fonte:",
+      errore.message
+    );
+    return { aggiornati: 0 };
+  }
+
+  const scritture = [];
+
+  documenti.forEach((documento) => {
+    const campi = documento.fields || {};
+    const descrizione = String(
+      valoreFirestore(campi.descrizione) || ""
+    ).trim();
+
+    if (!/(?:^|[\s.;])fonte\s*:/i.test(descrizione)) return;
+
+    const id = String(documento.name || "").split("/").pop();
+
+    if (!id) return;
+
+    const fonte = String(
+      valoreFirestore(campi.fonte) || ""
+    ).trim();
+    const separata = separaFonteDaDescrizione(descrizione, fonte);
+
+    scritture.push({
+      update: {
+        name: percorsoDocumentoFirestore(env, "eventi", id),
+        fields: {
+          descrizione: {
+            stringValue: separata.descrizione
+          },
+          fonte: { stringValue: separata.fonte }
+        }
+      },
+      updateMask: {
+        fieldPaths: ["descrizione", "fonte"]
+      }
+    });
+  });
+
+  for (let inizio = 0; inizio < scritture.length; inizio += 400) {
+    await eseguiCommitFirestore({
+      env,
+      accessToken,
+      scritture: scritture.slice(inizio, inizio + 400)
+    });
+  }
+
+  return { aggiornati: scritture.length };
+}
+
 function descrizioneDaFoglio({ genere, prezzo, tessera }) {
   const conPunto = (valore) => {
     const testo = String(valore || "").replace(/\s+/g, " ").trim();
@@ -14317,6 +14384,24 @@ async function importaEventiDrive({
     throw erroreImportBrowser(
       "Incolla e salva il link della cartella Google Drive.",
       400
+    );
+  }
+
+  try {
+    const migrazione = await migraFontiEventi({
+      env,
+      accessToken
+    });
+
+    if (migrazione.aggiornati > 0) {
+      console.log(
+        `Fonti spostate dal testo: ${migrazione.aggiornati}`
+      );
+    }
+  } catch (erroreMigrazione) {
+    console.warn(
+      "Migrazione fonti eventi non riuscita:",
+      erroreMigrazione.message
     );
   }
 
@@ -15139,6 +15224,17 @@ async function pulisciEventiPassatiAutomatico(env) {
     if (esito.eliminati > 0) {
       console.log(
         `Eventi passati eliminati: ${esito.eliminati}`
+      );
+    }
+
+    const migrazione = await migraFontiEventi({
+      env,
+      accessToken
+    });
+
+    if (migrazione.aggiornati > 0) {
+      console.log(
+        `Fonti spostate dal testo: ${migrazione.aggiornati}`
       );
     }
   } catch (errore) {
@@ -16965,6 +17061,15 @@ export default {
             ? corpo.evento
             : {};
         const campi = campiEventoDaCliente(evento);
+        const descrizioneCliente = separaFonteDaDescrizione(
+          campi.descrizione.stringValue,
+          ""
+        );
+        const fonteCliente = descrizioneCliente.fonte;
+
+        campi.descrizione = {
+          stringValue: descrizioneCliente.descrizione
+        };
 
         if (
           !campi.titolo.stringValue ||
@@ -17026,6 +17131,12 @@ export default {
         const adesso = new Date().toISOString();
 
         if (!id) {
+          if (fonteCliente) {
+            campi.fonte = {
+              stringValue: fonteCliente.slice(0, 200)
+            };
+          }
+
           if (!amministratore) {
             campi.stato = { stringValue: "inAttesa" };
             campi.origine = {
@@ -17094,6 +17205,20 @@ export default {
             origin,
             env
           );
+        }
+
+        const fonteEsistente = separaFonteDaDescrizione(
+          String(esistente.descrizione || ""),
+          String(esistente.fonte || "")
+        ).fonte;
+        const fonteFinale =
+          String(fonteEsistente || "").trim() ||
+          String(fonteCliente || "").trim();
+
+        if (fonteFinale) {
+          campi.fonte = {
+            stringValue: fonteFinale.slice(0, 200)
+          };
         }
 
         campi.updatedAt = { stringValue: adesso };
