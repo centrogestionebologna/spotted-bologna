@@ -9924,8 +9924,97 @@ async function leggiConfigGmailEventi({
     ),
     istruzioni: pulisciIstruzioniEventi(
       valoreFirestore(campi.istruzioni) || ""
+    ),
+    correzioni: correzioniEventiLette(
+      valoreFirestore(campi.correzioniEventi) || "[]"
     )
   };
+}
+
+function correzioniEventiLette(valore) {
+  try {
+    const letto = JSON.parse(String(valore || "[]"));
+
+    return Array.isArray(letto)
+      ? letto
+          .filter(
+            (voce) =>
+              voce &&
+              typeof voce === "object" &&
+              voce.campi &&
+              typeof voce.campi === "object"
+          )
+          .slice(-30)
+      : [];
+  } catch (errore) {
+    return [];
+  }
+}
+
+/*
+ * Interruttori di approvazione automatica degli eventi, salvati in
+ * settings/general (la stessa configurazione della Dashboard
+ * Community). Valgono per gli eventi Google Drive e per quelli
+ * inseriti dai collaboratori, separatamente.
+ */
+async function leggiImpostazioniEventi({ env, accessToken }) {
+  const documento = await leggiDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso: "settings/general"
+  }).catch(() => null);
+  const campi = documento?.fields || {};
+
+  return {
+    approvazioneAutomaticaDrive: Boolean(
+      valoreFirestore(campi.approvazioneAutomaticaEventiDrive)
+    ),
+    approvazioneAutomaticaCollaboratori: Boolean(
+      valoreFirestore(
+        campi.approvazioneAutomaticaEventiCollaboratori
+      )
+    )
+  };
+}
+
+async function salvaImpostazioniEventi({
+  env,
+  accessToken,
+  modifiche
+}) {
+  const fields = {};
+  const campiAggiornati = [];
+
+  if (modifiche.approvazioneAutomaticaDrive !== undefined) {
+    fields.approvazioneAutomaticaEventiDrive = {
+      booleanValue: Boolean(modifiche.approvazioneAutomaticaDrive)
+    };
+    campiAggiornati.push("approvazioneAutomaticaEventiDrive");
+  }
+
+  if (
+    modifiche.approvazioneAutomaticaCollaboratori !==
+    undefined
+  ) {
+    fields.approvazioneAutomaticaEventiCollaboratori = {
+      booleanValue: Boolean(
+        modifiche.approvazioneAutomaticaCollaboratori
+      )
+    };
+    campiAggiornati.push(
+      "approvazioneAutomaticaEventiCollaboratori"
+    );
+  }
+
+  if (campiAggiornati.length === 0) return;
+
+  await scriviDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso: "settings/general",
+    fields,
+    campiAggiornati
+  });
 }
 
 async function salvaConfigGmailEventi({
@@ -9977,6 +10066,14 @@ async function salvaConfigGmailEventi({
       stringValue: String(
         configurazione.ultimoEsitoDrive || ""
       ).slice(0, 300)
+    },
+    correzioniEventi: {
+      stringValue: JSON.stringify(
+        (Array.isArray(configurazione.correzioni)
+          ? configurazione.correzioni
+          : []
+        ).slice(-30)
+      )
     }
   };
 
@@ -10071,6 +10168,7 @@ function promptEventiGmail({
   massimoEventi = 10,
   istruzioni = "",
   istruzioniLink = "",
+  correzioni = [],
   righeAttese = 0
 }) {
   const elenco = categorie
@@ -10133,6 +10231,35 @@ function promptEventiGmail({
     righe.push(
       "Se un'istruzione indica una categoria, usa esattamente quel nome di categoria anche se non è nell'elenco."
     );
+  }
+
+  /*
+   * L'IA impara dalle correzioni fatte dall'admin agli eventi: qui
+   * entrano le ultime modifiche, come esempi da non ripetere.
+   */
+  const esempi = (Array.isArray(correzioni) ? correzioni : [])
+    .filter((voce) => voce?.campi && typeof voce.campi === "object")
+    .slice(-12);
+
+  if (esempi.length > 0) {
+    righe.push(
+      "Correzioni fatte dall'admin in passato. Impara da questi errori e applica la stessa correzione quando trovi casi simili:"
+    );
+
+    esempi.forEach((voce) => {
+      const parti = Object.entries(voce.campi)
+        .map(([campo, valori]) => {
+          if (!Array.isArray(valori) || valori.length < 2) return "";
+
+          return `${campo}: «${String(valori[0] || "").slice(
+            0,
+            120
+          )}» → «${String(valori[1] || "").slice(0, 120)}»`;
+        })
+        .filter(Boolean);
+
+      if (parti.length > 0) righe.push(`- ${parti.join("; ")}`);
+    });
   }
 
   return righe.join("\n");
@@ -11139,10 +11266,28 @@ function eventiDaDocumenti(
       const segnalatoDa = elencoUtentiEvento(
         datiGrezzi.segnalatoDa
       );
+      const segnalazioniDettagli = (
+        Array.isArray(datiGrezzi.segnalazioniDettagli)
+          ? datiGrezzi.segnalazioniDettagli
+          : []
+      )
+        .map((voce) => ({
+          motivo: String(voce?.motivo || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 300),
+          autore: String(voce?.autore || "")
+            .trim()
+            .slice(0, 80),
+          quando: String(voce?.quando || "").trim(),
+          mia: Boolean(uid && voce?.uid === uid)
+        }))
+        .filter((voce) => voce.motivo);
       const dati = { ...datiGrezzi };
       delete dati.likeUtenti;
       delete dati.dislikeUtenti;
       delete dati.segnalatoDa;
+      delete dati.segnalazioniDettagli;
 
       if (!mostraFonte) {
         if (dati.descrizione) {
@@ -11170,7 +11315,11 @@ function eventiDaDocumenti(
         categorie,
         like: likeUtenti.length,
         dislike: dislikeUtenti.length,
-        segnalazioni: segnalatoDa.length,
+        segnalazioni: Math.max(
+          segnalatoDa.length,
+          segnalazioniDettagli.length
+        ),
+        segnalazioniDettagli,
         mioLike: uid ? likeUtenti.includes(uid) : false,
         mioDislike: uid
           ? dislikeUtenti.includes(uid)
@@ -11303,6 +11452,93 @@ function campiEventoDaCliente(evento) {
     },
     ripetizioni: campiRipetizioniFirestore(ripetizioni)
   };
+}
+
+/*
+ * Correzioni dell'admin sugli eventi: l'IA le rilegge nei controlli
+ * successivi, cosi' impara a non ripetere gli stessi errori.
+ */
+function correzioniDaModificaEvento(esistente, nuovo) {
+  const pulito = (valore) =>
+    String(valore ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const confronti = [
+    ["titolo", pulito(esistente?.titolo), pulito(nuovo?.titolo)],
+    ["luogo", pulito(esistente?.luogo), pulito(nuovo?.luogo)],
+    [
+      "descrizione",
+      pulito(esistente?.descrizione),
+      pulito(nuovo?.descrizione)
+    ],
+    ["data", pulito(esistente?.data), pulito(nuovo?.data)],
+    ["ora", pulito(esistente?.ora), pulito(nuovo?.ora)],
+    [
+      "categorie",
+      (Array.isArray(esistente?.categorie)
+        ? esistente.categorie
+        : []
+      )
+        .map(String)
+        .join(", "),
+      (Array.isArray(nuovo?.categorie)
+        ? nuovo.categorie
+        : []
+      )
+        .map(String)
+        .join(", ")
+    ]
+  ];
+  const campi = {};
+
+  confronti.forEach(([campo, prima, dopo]) => {
+    if (!prima || !dopo || prima === dopo) return;
+
+    campi[campo] = [
+      prima.slice(0, 160),
+      dopo.slice(0, 160)
+    ];
+  });
+
+  return campi;
+}
+
+async function imparaDaModificaEvento({
+  env,
+  accessToken,
+  esistente,
+  nuovo
+}) {
+  const campi = correzioniDaModificaEvento(esistente, nuovo);
+
+  if (Object.keys(campi).length === 0) return;
+
+  try {
+    const config = await leggiConfigGmailEventi({
+      env,
+      accessToken
+    });
+    const correzioni = Array.isArray(config.correzioni)
+      ? config.correzioni
+      : [];
+
+    correzioni.push({
+      campi,
+      il: new Date().toISOString()
+    });
+    config.correzioni = correzioni.slice(-30);
+
+    await salvaConfigGmailEventi({
+      env,
+      accessToken,
+      configurazione: config
+    });
+  } catch (errore) {
+    console.warn(
+      "Correzione evento non appresa:",
+      errore.message
+    );
+  }
 }
 
 /*
@@ -13831,7 +14067,9 @@ async function creaEventiDaContenuto({
   messaggioVuoto = "Nessun evento trovato in questa pagina.",
   massimoEventi = 10,
   istruzioni = "",
-  istruzioniLink = ""
+  istruzioniLink = "",
+  correzioni = [],
+  approvaAutomaticamente = false
 }) {
   const configurazioneIA =
     await leggiConfigurazioneModerazione({
@@ -14171,7 +14409,11 @@ async function creaEventiDaContenuto({
           ripetizioni: campiRipetizioniFirestore(
             evento.ripetizioni || []
           ),
-          stato: { stringValue: "inAttesa" },
+          stato: {
+            stringValue: approvaAutomaticamente
+              ? "approvato"
+              : "inAttesa"
+          },
           origine: { stringValue: origine },
           createdAt: { stringValue: adesso }
         }
@@ -14232,6 +14474,7 @@ async function creaEventiDaContenuto({
       ),
       istruzioni,
       istruzioniLink,
+      correzioni,
       righeAttese
     });
     let rispostaIA;
@@ -14349,7 +14592,8 @@ async function importaEventiDaBrowser({
     contenuto,
     origine: "browser",
     istruzioni: configGmail.istruzioni,
-    istruzioniLink: pulisciIstruzioniEventi(frase)
+    istruzioniLink: pulisciIstruzioniEventi(frase),
+    correzioni: configGmail.correzioni
   });
 
   return {
@@ -14438,6 +14682,10 @@ async function importaEventiDrive({
           "Nessuna novità nella cartella Google Drive."
       };
     } else {
+      const impostazioniEventi = await leggiImpostazioniEventi({
+        env,
+        accessToken
+      });
       esito = await creaEventiDaContenuto({
         env,
         accessToken,
@@ -14446,7 +14694,10 @@ async function importaEventiDrive({
         messaggioVuoto:
           "Nessun evento trovato nei file della cartella.",
         massimoEventi: EVENTI_MASSIMI_DRIVE,
-        istruzioni: configGmail.istruzioni
+        istruzioni: configGmail.istruzioni,
+        correzioni: configGmail.correzioni,
+        approvaAutomaticamente:
+          impostazioniEventi.approvazioneAutomaticaDrive
       });
       esito.tipo = "google-drive";
       esito.url = link;
@@ -14656,7 +14907,8 @@ async function importaEventiGmail({
   const sistema = promptEventiGmail({
     categorie: [...predefinite, ...personalizzate],
     oggi,
-    istruzioni: configGmail.istruzioni
+    istruzioni: configGmail.istruzioni,
+    correzioni: configGmail.correzioni
   });
 
   let elaborati = 0;
@@ -15722,6 +15974,9 @@ function coordinateVicineBologna(lat, lon) {
  * Citta" diventa "Via 1, Citta" e "Nome, Citta". I servizi di
  * geocodifica trovano prima la via o il nome del posto da solo.
  */
+const PAROLE_VIA_EVENTI =
+  "Via|Viale|Piazza|Piazzale|Strada|Vicolo|Corso|Largo|Rotonda|Passaggio|Salita|Discesa|Borgo|Lungoreno";
+
 function variantiLuogo(luogo) {
   const pulito = String(luogo || "")
     .replace(/\s+/g, " ")
@@ -15753,32 +16008,78 @@ function variantiLuogo(luogo) {
 
     varianti.push(testo);
   };
-
-  if (parti.length >= 3) {
-    const ultima = parti[parti.length - 1];
-    const via = parti[parti.length - 2];
-    const nome = parti[0];
-    const quartiereBologna =
-      /[()]/.test(ultima) ||
+  const sembraVia = (testo) =>
+    new RegExp(`\\b(?:${PAROLE_VIA_EVENTI})\\b`, "i").test(
+      String(testo || "")
+    );
+  const ultima = parti[parti.length - 1] || "";
+  const quartiereBologna =
+    parti.length >= 2 &&
+    (/[()]/.test(ultima) ||
       /\b(centro storico|bolognina|navile|san donato|san vitale|santo stefano|saragozza|pratello|irnerio|marconi|malpighi|saffi|savena|corticella|barca|mascarella|borgo panigale|certosa)\b/i.test(
         ultima
-      );
-    const citta = quartiereBologna ? "Bologna" : ultima;
-    const nomePulito = nome
-      .replace(/\s*\([^)]*\)/g, "")
-      .replace(/\s+[–-]\s+.*$/, "")
-      .trim();
+      ));
+  const citta =
+    parti.length >= 2 &&
+    !quartiereBologna &&
+    !sembraVia(ultima)
+      ? ultima
+      : "Bologna";
+
+  /*
+   * Se nel luogo c'e' una via (via, viale, piazza...), si prova a
+   * cercarla subito da sola: e' il caso piu' frequente di un locale
+   * che la mappa non trova.
+   */
+  const regexVia = new RegExp(
+    `\\b((?:${PAROLE_VIA_EVENTI})\\s+[^,;]+)`,
+    "i"
+  );
+  const trovataVia = regexVia.exec(pulito);
+  const via = trovataVia
+    ? trovataVia[1].replace(/\s+/g, " ").trim()
+    : "";
+
+  if (via) {
     const viaSenzaNumero = via
       .replace(/\s+\d+\s*(\/.*)?$/, "")
       .trim();
 
     aggiungi(`${via}, ${citta}`);
+
+    if (viaSenzaNumero && viaSenzaNumero !== via) {
+      aggiungi(`${viaSenzaNumero}, ${citta}`);
+    }
+
+    if (citta.toLowerCase() !== "bologna") {
+      aggiungi(`${via}, Bologna`);
+    }
+  }
+
+  if (parti.length >= 3) {
+    const viaParte = parti[parti.length - 2];
+    const nome = parti[0];
+    const nomePulito = nome
+      .replace(/\s*\([^)]*\)/g, "")
+      .replace(/\s+[–-]\s+.*$/, "")
+      .trim();
+    const viaSenzaNumero = viaParte
+      .replace(/\s+\d+\s*(\/.*)?$/, "")
+      .trim();
+
+    aggiungi(`${viaParte}, ${citta}`);
     aggiungi(`${nome}, ${citta}`);
     if (nomePulito && nomePulito !== nome) {
       aggiungi(`${nomePulito}, ${citta}`);
     }
-    if (viaSenzaNumero && viaSenzaNumero !== via) {
+    if (viaSenzaNumero && viaSenzaNumero !== viaParte) {
       aggiungi(`${viaSenzaNumero}, ${citta}`);
+    }
+  } else if (parti.length === 2) {
+    const nome = parti[0];
+
+    if (nome && !sembraVia(nome)) {
+      aggiungi(`${nome}, ${citta}`);
     }
   } else if (parti.length === 1) {
     aggiungi(`${pulito}, Bologna`);
@@ -16906,14 +17207,56 @@ export default {
           })
         ]);
 
+        const amministratore =
+          controllo.profilo?.role === "admin";
+        let collaboratori = null;
+
+        if (amministratore) {
+          try {
+            const righeUtenti = await supabaseLeggiRighe(
+              env,
+              "users",
+              "select=id,data"
+            );
+            collaboratori = righeUtenti
+              .filter(
+                (riga) => riga?.data?.role === "collaboratore"
+              )
+              .map((riga) => ({
+                uid: String(riga.id || ""),
+                nome: String(
+                  riga.data.nickname ||
+                    riga.data.name ||
+                    riga.data.email ||
+                    riga.id ||
+                    ""
+                )
+                  .trim()
+                  .slice(0, 80)
+              }))
+              .filter((voce) => voce.uid)
+              .sort((a, b) =>
+                a.nome.localeCompare(b.nome, "it")
+              );
+          } catch (erroreCollaboratori) {
+            console.warn(
+              "Collaboratori non letti:",
+              erroreCollaboratori.message
+            );
+          }
+        }
+
         return rispostaJson(
           {
             success: true,
             eventi: eventiDaDocumenti(
               documentiEventi,
               controllo.uid,
-              controllo.profilo?.role === "admin"
+              amministratore
             ),
+            ...(collaboratori
+              ? { collaboratori }
+              : {}),
             categorie: eventiDaDocumenti(
               documentiCategorie
             ),
@@ -17138,7 +17481,29 @@ export default {
           }
 
           if (!amministratore) {
-            campi.stato = { stringValue: "inAttesa" };
+            let approvaCollaboratore = false;
+
+            try {
+              const impostazioniEventi =
+                await leggiImpostazioniEventi({
+                  env,
+                  accessToken
+                });
+              approvaCollaboratore = Boolean(
+                impostazioniEventi.approvazioneAutomaticaCollaboratori
+              );
+            } catch (erroreImpostazioni) {
+              console.warn(
+                "Impostazioni eventi non lette:",
+                erroreImpostazioni.message
+              );
+            }
+
+            campi.stato = {
+              stringValue: approvaCollaboratore
+                ? "approvato"
+                : "inAttesa"
+            };
             campi.origine = {
               stringValue: "collaboratore"
             };
@@ -17221,6 +17586,53 @@ export default {
           };
         }
 
+        /*
+         * Solo l'admin puo' assegnare un evento gia' presente a un
+         * collaboratore (o toglierlo). Il collaboratore poi lo vede
+         * tra i propri eventi e lo puo' modificare.
+         */
+        if (
+          amministratore &&
+          corpo.assegnaA !== undefined
+        ) {
+          const targetUid = String(
+            corpo.assegnaA || ""
+          ).trim();
+
+          if (!targetUid) {
+            campi.autoreId = { stringValue: "" };
+            campi.autoreNome = { stringValue: "" };
+          } else {
+            const profiloDestinatario =
+              await leggiProfiloDaSupabase(env, targetUid);
+
+            if (
+              !profiloDestinatario ||
+              profiloDestinatario.role !== "collaboratore"
+            ) {
+              return rispostaJson(
+                {
+                  success: false,
+                  error:
+                    "Puoi assegnare l'evento solo a un collaboratore."
+                },
+                400,
+                origin,
+                env
+              );
+            }
+
+            campi.autoreId = { stringValue: targetUid };
+            campi.autoreNome = {
+              stringValue: String(
+                profiloDestinatario.nickname ||
+                  profiloDestinatario.name ||
+                  ""
+              ).slice(0, 80)
+            };
+          }
+        }
+
         campi.updatedAt = { stringValue: adesso };
 
         await scriviDocumentoConServiceAccount({
@@ -17230,6 +17642,24 @@ export default {
           fields: campi,
           campiAggiornati: Object.keys(campi)
         });
+
+        if (amministratore) {
+          await imparaDaModificaEvento({
+            env,
+            accessToken,
+            esistente,
+            nuovo: {
+              titolo: campi.titolo.stringValue,
+              luogo: campi.luogo.stringValue,
+              descrizione: campi.descrizione.stringValue,
+              data: campi.data.stringValue,
+              ora: campi.ora.stringValue,
+              categorie: (
+                campi.categorie?.arrayValue?.values || []
+              ).map((voce) => voce.stringValue)
+            }
+          });
+        }
 
         return rispostaJson(
           { success: true, id },
@@ -17506,15 +17936,34 @@ export default {
         const azione = String(corpo.azione || "")
           .trim()
           .toLowerCase();
+        const motivo = String(corpo.motivo || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 300);
 
         if (
           !id ||
-          !["like", "dislike", "segnala"].includes(azione)
+          !["like", "dislike", "segnala", "annulla-segnala"].includes(
+            azione
+          )
         ) {
           return rispostaJson(
             {
               success: false,
               error: "Evento o azione non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        if (azione === "segnala" && motivo.length < 3) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Scrivi la motivazione della segnalazione (almeno 3 caratteri)."
             },
             400,
             origin,
@@ -17545,6 +17994,7 @@ export default {
 
         const esistente = eventiDatiDaDocumento(documento);
         const uid = controllo.uid;
+        const adesso = new Date().toISOString();
         let likeUtenti = elencoUtentiEvento(
           esistente.likeUtenti
         );
@@ -17554,6 +18004,23 @@ export default {
         let segnalatoDa = elencoUtentiEvento(
           esistente.segnalatoDa
         );
+        let dettagliSegnalazioni = (
+          Array.isArray(esistente.segnalazioniDettagli)
+            ? esistente.segnalazioniDettagli
+            : []
+        )
+          .map((voce) => ({
+            uid: String(voce?.uid || ""),
+            motivo: String(voce?.motivo || "")
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 300),
+            autore: String(voce?.autore || "")
+              .trim()
+              .slice(0, 80),
+            quando: String(voce?.quando || "")
+          }))
+          .filter((voce) => voce.uid && voce.motivo);
 
         if (azione === "like") {
           if (likeUtenti.includes(uid)) {
@@ -17577,12 +18044,30 @@ export default {
               (voce) => voce !== uid
             );
           }
-        } else if (segnalatoDa.includes(uid)) {
+        } else if (azione === "segnala") {
+          if (!segnalatoDa.includes(uid)) {
+            segnalatoDa = [...segnalatoDa, uid];
+          }
+
+          dettagliSegnalazioni = dettagliSegnalazioni.filter(
+            (voce) => voce.uid !== uid
+          );
+          dettagliSegnalazioni.push({
+            uid,
+            motivo,
+            autore: String(
+              controllo.profilo?.nickname || ""
+            ).slice(0, 80),
+            quando: adesso
+          });
+          dettagliSegnalazioni = dettagliSegnalazioni.slice(-100);
+        } else if (azione === "annulla-segnala") {
           segnalatoDa = segnalatoDa.filter(
             (voce) => voce !== uid
           );
-        } else {
-          segnalatoDa = [...segnalatoDa, uid];
+          dettagliSegnalazioni = dettagliSegnalazioni.filter(
+            (voce) => voce.uid !== uid
+          );
         }
 
         const arrayFirestore = (elenco) => ({
@@ -17592,7 +18077,6 @@ export default {
             }))
           }
         });
-        const adesso = new Date().toISOString();
 
         await scriviDocumentoConServiceAccount({
           env,
@@ -17602,12 +18086,16 @@ export default {
             likeUtenti: arrayFirestore(likeUtenti),
             dislikeUtenti: arrayFirestore(dislikeUtenti),
             segnalatoDa: arrayFirestore(segnalatoDa),
+            segnalazioniDettagli: campoFirestore(
+              dettagliSegnalazioni
+            ),
             updatedAt: { stringValue: adesso }
           },
           campiAggiornati: [
             "likeUtenti",
             "dislikeUtenti",
             "segnalatoDa",
+            "segnalazioniDettagli",
             "updatedAt"
           ]
         });
@@ -17618,7 +18106,18 @@ export default {
             id,
             like: likeUtenti.length,
             dislike: dislikeUtenti.length,
-            segnalazioni: segnalatoDa.length,
+            segnalazioni: Math.max(
+              segnalatoDa.length,
+              dettagliSegnalazioni.length
+            ),
+            segnalazioniDettagli: dettagliSegnalazioni.map(
+              (voce) => ({
+                motivo: voce.motivo,
+                autore: voce.autore,
+                quando: voce.quando,
+                mia: voce.uid === uid
+              })
+            ),
             mioLike: likeUtenti.includes(uid),
             mioDislike: dislikeUtenti.includes(uid),
             miaSegnalazione: segnalatoDa.includes(uid)
@@ -17936,6 +18435,14 @@ export default {
             env,
             accessToken
           });
+        const impostazioniEventi =
+          await leggiImpostazioniEventi({
+            env,
+            accessToken
+          }).catch(() => ({
+            approvazioneAutomaticaDrive: false,
+            approvazioneAutomaticaCollaboratori: false
+          }));
 
         if (request.method === "GET") {
           return rispostaJson(
@@ -17954,7 +18461,11 @@ export default {
                 configGmail.ultimoControlloDrive,
               ultimoEsitoDrive:
                 configGmail.ultimoEsitoDrive,
-              istruzioni: configGmail.istruzioni
+              istruzioni: configGmail.istruzioni,
+              approvazioneAutomaticaDrive:
+                impostazioniEventi.approvazioneAutomaticaDrive,
+              approvazioneAutomaticaCollaboratori:
+                impostazioniEventi.approvazioneAutomaticaCollaboratori
             },
             200,
             origin,
@@ -18003,6 +18514,32 @@ export default {
           configurazione: configGmail
         });
 
+        const modificheImpostazioni = {};
+
+        if (corpo.approvazioneAutomaticaDrive !== undefined) {
+          modificheImpostazioni.approvazioneAutomaticaDrive =
+            Boolean(corpo.approvazioneAutomaticaDrive);
+        }
+
+        if (
+          corpo.approvazioneAutomaticaCollaboratori !== undefined
+        ) {
+          modificheImpostazioni.approvazioneAutomaticaCollaboratori =
+            Boolean(corpo.approvazioneAutomaticaCollaboratori);
+        }
+
+        if (Object.keys(modificheImpostazioni).length > 0) {
+          await salvaImpostazioniEventi({
+            env,
+            accessToken,
+            modifiche: modificheImpostazioni
+          });
+          Object.assign(
+            impostazioniEventi,
+            modificheImpostazioni
+          );
+        }
+
         return rispostaJson(
           {
             success: true,
@@ -18011,7 +18548,11 @@ export default {
             ),
             cartellaDrive:
               configGmail.cartellaDrive,
-            istruzioni: configGmail.istruzioni
+            istruzioni: configGmail.istruzioni,
+            approvazioneAutomaticaDrive:
+              impostazioniEventi.approvazioneAutomaticaDrive,
+            approvazioneAutomaticaCollaboratori:
+              impostazioniEventi.approvazioneAutomaticaCollaboratori
           },
           200,
           origin,

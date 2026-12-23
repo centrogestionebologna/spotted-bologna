@@ -74,6 +74,19 @@ const formattaControlloGmail = (iso) => {
   });
 };
 
+const formattaSegnalazione = (iso) => {
+  const data = new Date(iso);
+
+  if (Number.isNaN(data.getTime())) return "";
+
+  return data.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+};
+
 const categorieDiEvento = (evento) => {
   const elenco = Array.isArray(evento?.categorie)
     ? evento.categorie
@@ -164,7 +177,8 @@ const eventoVuoto = (categoria) => ({
   luogoLon: null,
   luogoVerificato: false,
   descrizione: "",
-  ripetizioni: []
+  ripetizioni: [],
+  assegnaA: ""
 });
 
 const numeroCoordinate = (valore) => {
@@ -997,6 +1011,24 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const [salvataggio, setSalvataggio] = useState(false);
   const [azioneMassiva, setAzioneMassiva] = useState("");
 
+  const [collaboratori, setCollaboratori] = useState([]);
+  const [ricercaEventi, setRicercaEventi] = useState("");
+  const [approvazioneDrive, setApprovazioneDrive] = useState(false);
+  const [
+    approvazioneCollaboratori,
+    setApprovazioneCollaboratori
+  ] = useState(false);
+  const [salvandoApprovazione, setSalvandoApprovazione] =
+    useState("");
+  const [erroreApprovazione, setErroreApprovazione] = useState("");
+  const [avvisoInformativo, setAvvisoInformativo] = useState(true);
+  const [segnalazioneEvento, setSegnalazioneEvento] =
+    useState(null);
+  const [salvandoSegnalazione, setSalvandoSegnalazione] =
+    useState(false);
+  const [erroreSegnalazione, setErroreSegnalazione] =
+    useState("");
+
   const mostraEventoSullaMappa = (evento) => {
     if (!isAdmin || !evento?.id) return;
 
@@ -1010,8 +1042,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const geocodificaInSfondoRef = useRef(false);
   const avviaGeocodificaRef = useRef(null);
 
-  const caricaDati = useCallback(async () => {
-    setCaricamento(true);
+  const caricaDati = useCallback(async (opzioni = {}) => {
+    const silenziosa = Boolean(opzioni?.silenziosa);
+
+    if (!silenziosa) setCaricamento(true);
 
     try {
       const dati = await chiamaWorkerEventi(
@@ -1050,6 +1084,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       );
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
+      setCollaboratori(
+        Array.isArray(dati.collaboratori)
+          ? dati.collaboratori
+          : []
+      );
       setErrore("");
 
       const mancanoCoordinate = listaEventi.some((evento) => {
@@ -1068,6 +1107,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
 
       if (
         isAdmin &&
+        !silenziosa &&
         mancanoCoordinate &&
         !geocodificaInSfondoRef.current
       ) {
@@ -1078,11 +1118,14 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         "Errore nel caricamento del centro eventi:",
         erroreCaricamento
       );
-      setErrore(
-        "Non è stato possibile caricare gli eventi. Controlla la connessione e riprova."
-      );
+
+      if (!silenziosa) {
+        setErrore(
+          "Non è stato possibile caricare gli eventi. Controlla la connessione e riprova."
+        );
+      }
     } finally {
-      setCaricamento(false);
+      if (!silenziosa) setCaricamento(false);
     }
   }, [isAdmin]);
 
@@ -1176,6 +1219,30 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     caricaDati();
   }, [caricaDati]);
 
+  /*
+   * Aggiornamento silenzioso ogni 10 secondi: le segnalazioni con
+   * motivazione e le reazioni compaiono sugli eventi in tempo reale.
+   */
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        caricaDati({ silenziosa: true });
+      }
+    }, 10000);
+
+    return () => window.clearInterval(timer);
+  }, [caricaDati]);
+
+  /* Avviso informativo al centro della pagina per 4 secondi. */
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setAvvisoInformativo(false),
+      4000
+    );
+
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const caricaConfigGmail = useCallback(async () => {
     try {
       const dati = await chiamaWorkerEventi(
@@ -1197,7 +1264,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       setUltimoControlloDrive(
         dati.ultimoControlloDrive || ""
       );
-      setUltimoEsitoDrive(dati.ultimoEsitoDrive || "");
+            setUltimoEsitoDrive(
+        dati.ultimoEsitoDrive || ""
+      );
+      setApprovazioneDrive(
+        Boolean(dati.approvazioneAutomaticaDrive)
+      );
+      setApprovazioneCollaboratori(
+        Boolean(dati.approvazioneAutomaticaCollaboratori)
+      );
     } catch (erroreConfig) {
       console.warn(
         "Configurazione Gmail non letta:",
@@ -1209,6 +1284,49 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   useEffect(() => {
     if (isAdmin) caricaConfigGmail();
   }, [caricaConfigGmail, isAdmin]);
+
+  const cambiaApprovazioneEventi = async (quale) => {
+    if (salvandoApprovazione) return;
+
+    setErroreApprovazione("");
+    setSalvandoApprovazione(quale);
+
+    const nuovoValore =
+      quale === "drive"
+        ? !approvazioneDrive
+        : !approvazioneCollaboratori;
+    const corpo =
+      quale === "drive"
+        ? { approvazioneAutomaticaDrive: nuovoValore }
+        : { approvazioneAutomaticaCollaboratori: nuovoValore };
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail/config",
+        {
+          method: "POST",
+          body: JSON.stringify(corpo)
+        }
+      );
+
+      setApprovazioneDrive(
+        Boolean(dati.approvazioneAutomaticaDrive)
+      );
+      setApprovazioneCollaboratori(
+        Boolean(dati.approvazioneAutomaticaCollaboratori)
+      );
+    } catch (erroreApprovazioneEventi) {
+      console.error(
+        "Errore nel salvataggio dell'approvazione automatica:",
+        erroreApprovazioneEventi
+      );
+      setErroreApprovazione(
+        "Non è stato possibile salvare l'impostazione. Riprova."
+      );
+    } finally {
+      setSalvandoApprovazione("");
+    }
+  };
 
   const categorie = useMemo(() => {
     const eliminate = new Set(categorieEliminate);
@@ -1348,43 +1466,67 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
     return { giorniDisponibili: giorni, conteggioGiorni: conteggi };
   }, [eventi, eventiDellaCategoria, oggiCorrente]);
 
-  const eventiFiltrati = useMemo(
-    () =>
-      eventi
-        .filter(
+  const testoRicercaEventi = ricercaEventi.trim().toLowerCase();
+
+  const eventiFiltrati = useMemo(() => {
+    const base = testoRicercaEventi
+      ? eventi.filter((evento) => {
+          const testo = [
+            evento.titolo,
+            evento.luogo,
+            descrizioneConFonte(evento, isAdmin),
+            ...categorieDiEvento(evento).map((id) =>
+              nomeCategoria(id)
+            )
+          ]
+            .join(" ")
+            .toLowerCase();
+
+          return testo.includes(testoRicercaEventi);
+        })
+      : eventi.filter(
           (evento) =>
             (categoriaAttiva === "tutte" ||
               categorieDiEvento(evento).includes(
                 categoriaAttiva
               )) &&
             eventoNelGiorno(evento, giornoAttivo)
+        );
+
+    return base
+      .map((evento) => ({
+        ...evento,
+        prossime: prossimeOccorrenze(
+          evento,
+          oggiCorrente,
+          6
         )
-        .map((evento) => ({
-          ...evento,
-          prossime: prossimeOccorrenze(
-            evento,
-            oggiCorrente,
-            6
-          )
-        }))
-        .sort((a, b) => {
-          const dataA = a.prossime[0] || "9999-12-31";
-          const dataB = b.prossime[0] || "9999-12-31";
+      }))
+      .sort((a, b) => {
+        const dataA = a.prossime[0] || "9999-12-31";
+        const dataB = b.prossime[0] || "9999-12-31";
 
-          if (dataA !== dataB) return dataA.localeCompare(dataB);
+        if (dataA !== dataB) return dataA.localeCompare(dataB);
 
-          const oraA = String(a.ora || "99:99");
-          const oraB = String(b.ora || "99:99");
+        const oraA = String(a.ora || "99:99");
+        const oraB = String(b.ora || "99:99");
 
-          if (oraA !== oraB) return oraA.localeCompare(oraB);
+        if (oraA !== oraB) return oraA.localeCompare(oraB);
 
-          return String(a.titolo || "").localeCompare(
-            String(b.titolo || ""),
-            "it"
-          );
-        }),
-    [eventi, categoriaAttiva, giornoAttivo, oggiCorrente]
-  );
+        return String(a.titolo || "").localeCompare(
+          String(b.titolo || ""),
+          "it"
+        );
+      });
+  }, [
+    eventi,
+    categoriaAttiva,
+    giornoAttivo,
+    oggiCorrente,
+    testoRicercaEventi,
+    isAdmin,
+    nomeCategoria
+  ]);
 
   const eventiPerMappa = useMemo(
     () =>
@@ -1451,6 +1593,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         evento.luogo && luogoLat !== null && luogoLon !== null
       ),
       descrizione: evento.descrizione || "",
+      assegnaA: evento.autoreId || "",
       ripetizioni: Array.isArray(evento.ripetizioni)
         ? evento.ripetizioni.map((regola) => ({
             tipo: regola.tipo || "giornaliera",
@@ -1666,7 +1809,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
             eventoInModifica === "nuovo"
               ? ""
               : eventoInModifica,
-          evento: dati
+          evento: dati,
+          ...(isAdmin && eventoInModifica !== "nuovo"
+            ? { assegnaA: form.assegnaA || "" }
+            : {})
         })
       });
 
@@ -1730,6 +1876,11 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                 dislike: Number(dati.dislike) || 0,
                 segnalazioni:
                   Number(dati.segnalazioni) || 0,
+                segnalazioniDettagli: Array.isArray(
+                  dati.segnalazioniDettagli
+                )
+                  ? dati.segnalazioniDettagli
+                  : voce.segnalazioniDettagli,
                 mioLike: Boolean(dati.mioLike),
                 mioDislike: Boolean(dati.mioDislike),
                 miaSegnalazione: Boolean(
@@ -1749,6 +1900,141 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       );
     } finally {
       setReazioneInCorso("");
+    }
+  };
+
+  const apriSegnalazione = (evento) => {
+    const mia = (evento.segnalazioniDettagli || []).find(
+      (voce) => voce.mia
+    );
+
+    setErroreSegnalazione("");
+    setSegnalazioneEvento({
+      id: evento.id,
+      titolo: evento.titolo || "",
+      motivo: mia?.motivo || "",
+      giaSegnalato: Boolean(evento.miaSegnalazione)
+    });
+  };
+
+  const inviaSegnalazione = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    if (!segnalazioneEvento?.id || salvandoSegnalazione) return;
+
+    const motivo = String(
+      segnalazioneEvento.motivo || ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (motivo.length < 3) {
+      setErroreSegnalazione(
+        "Scrivi la motivazione della segnalazione (almeno 3 caratteri)."
+      );
+      return;
+    }
+
+    setErroreSegnalazione("");
+    setSalvandoSegnalazione(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/reazione",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: segnalazioneEvento.id,
+            azione: "segnala",
+            motivo
+          })
+        }
+      );
+      const idEvento = segnalazioneEvento.id;
+
+      setEventi((precedenti) =>
+        precedenti.map((voce) =>
+          voce.id === idEvento
+            ? {
+                ...voce,
+                segnalazioni:
+                  Number(dati.segnalazioni) || 0,
+                segnalazioniDettagli: Array.isArray(
+                  dati.segnalazioniDettagli
+                )
+                  ? dati.segnalazioniDettagli
+                  : voce.segnalazioniDettagli,
+                miaSegnalazione: Boolean(
+                  dati.miaSegnalazione
+                )
+              }
+            : voce
+        )
+      );
+      setSegnalazioneEvento(null);
+    } catch (erroreInvioSegnalazione) {
+      console.error(
+        "Errore nell'invio della segnalazione:",
+        erroreInvioSegnalazione
+      );
+      setErroreSegnalazione(
+        erroreInvioSegnalazione.message ||
+          "Non è stato possibile inviare la segnalazione. Riprova."
+      );
+    } finally {
+      setSalvandoSegnalazione(false);
+    }
+  };
+
+  const rimuoviSegnalazione = async () => {
+    if (!segnalazioneEvento?.id || salvandoSegnalazione) return;
+
+    setErroreSegnalazione("");
+    setSalvandoSegnalazione(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/reazione",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: segnalazioneEvento.id,
+            azione: "annulla-segnala"
+          })
+        }
+      );
+      const idEvento = segnalazioneEvento.id;
+
+      setEventi((precedenti) =>
+        precedenti.map((voce) =>
+          voce.id === idEvento
+            ? {
+                ...voce,
+                segnalazioni:
+                  Number(dati.segnalazioni) || 0,
+                segnalazioniDettagli: Array.isArray(
+                  dati.segnalazioniDettagli
+                )
+                  ? dati.segnalazioniDettagli
+                  : voce.segnalazioniDettagli,
+                miaSegnalazione: Boolean(
+                  dati.miaSegnalazione
+                )
+              }
+            : voce
+        )
+      );
+      setSegnalazioneEvento(null);
+    } catch (erroreRimozioneSegnalazione) {
+      console.error(
+        "Errore nella rimozione della segnalazione:",
+        erroreRimozioneSegnalazione
+      );
+      setErroreSegnalazione(
+        erroreRimozioneSegnalazione.message ||
+          "Non è stato possibile rimuovere la segnalazione."
+      );
+    } finally {
+      setSalvandoSegnalazione(false);
     }
   };
 
@@ -2421,6 +2707,32 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                   </div>
                 )}
 
+                {puoApprovare && (
+                  <div className="eventi-ricerca">
+                    <input
+                      type="search"
+                      value={ricercaEventi}
+                      onChange={(evento) =>
+                        setRicercaEventi(evento.target.value)
+                      }
+                      placeholder="Cerca un evento per titolo, luogo o categoria"
+                      aria-label="Cerca eventi da modificare"
+                      maxLength={80}
+                    />
+
+                    {ricercaEventi && (
+                      <button
+                        type="button"
+                        className="eventi-ricerca-pulisci"
+                        aria-label="Cancella la ricerca"
+                        onClick={() => setRicercaEventi("")}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {ruolo === "moderatore" && (
                   <p className="eventi-aiuto">
                     Puoi approvare o eliminare le proposte in
@@ -2532,6 +2844,78 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
         {erroreDrive && (
           <p className="eventi-errore" role="alert">
             {erroreDrive}
+          </p>
+        )}
+      </section>
+      )}
+
+      {isAdmin && (
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
+          <h2>Approvazione automatica eventi</h2>
+          <span className="eventi-auto-ogni">
+            impostazioni live
+          </span>
+        </div>
+
+        <p className="eventi-aiuto">
+          Scegli se gli eventi entrano subito nel calendario oppure
+          vanno in «Da controllare». Le due opzioni sono separate.
+        </p>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={approvazioneDrive}
+          className={`community-switch-row ${
+            approvazioneDrive ? "is-on" : ""
+          }`}
+          onClick={() => cambiaApprovazioneEventi("drive")}
+          disabled={Boolean(salvandoApprovazione)}
+        >
+          <span className="community-switch-copy">
+            <strong>🟢 Eventi da Google Drive</strong>
+            <small>
+              {approvazioneDrive
+                ? "Approvazione automatica: entrano subito nel calendario"
+                : "Approvazione manuale: vanno in «Da controllare»"}
+            </small>
+          </span>
+
+          <span className="community-switch" aria-hidden="true">
+            <span />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={approvazioneCollaboratori}
+          className={`community-switch-row ${
+            approvazioneCollaboratori ? "is-on" : ""
+          }`}
+          onClick={() =>
+            cambiaApprovazioneEventi("collaboratori")
+          }
+          disabled={Boolean(salvandoApprovazione)}
+        >
+          <span className="community-switch-copy">
+            <strong>✍️ Eventi dei collaboratori</strong>
+            <small>
+              {approvazioneCollaboratori
+                ? "Approvazione automatica: gli eventi dei collaboratori entrano subito"
+                : "Approvazione manuale: vanno in «Da controllare»"}
+            </small>
+          </span>
+
+          <span className="community-switch" aria-hidden="true">
+            <span />
+          </span>
+        </button>
+
+        {erroreApprovazione && (
+          <p className="eventi-errore" role="alert">
+            {erroreApprovazione}
           </p>
         )}
       </section>
@@ -3256,6 +3640,37 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                 onSeleziona={selezionaLuogo}
               />
 
+              {isAdmin && eventoInModifica !== "nuovo" && (
+                <label className="eventi-campo is-largo">
+                  Proprietario (collaboratore)
+                  <select
+                    value={form.assegnaA || ""}
+                    onChange={(evento) =>
+                      cambiaCampo(
+                        "assegnaA",
+                        evento.target.value
+                      )
+                    }
+                  >
+                    <option value="">
+                      Nessuno (solo admin e moderatori)
+                    </option>
+                    {collaboratori.map((collaboratore) => (
+                      <option
+                        key={collaboratore.uid}
+                        value={collaboratore.uid}
+                      >
+                        {collaboratore.nome || collaboratore.uid}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="eventi-aiuto">
+                    Il collaboratore scelto potrà modificare questo
+                    evento dalla sua sezione.
+                  </span>
+                </label>
+              )}
+
               <label className="eventi-campo is-largo">
                 Descrizione
                 <textarea
@@ -3689,9 +4104,7 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                       evento.miaSegnalazione
                     )}
                     disabled={reazioneInCorso === evento.id}
-                    onClick={() =>
-                      reagisciEvento(evento, "segnala")
-                    }
+                    onClick={() => apriSegnalazione(evento)}
                   >
                     🚩{" "}
                     <span>
@@ -3704,12 +4117,161 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                     )}
                   </button>
                 </div>
+
+                {Array.isArray(evento.segnalazioniDettagli) &&
+                  evento.segnalazioniDettagli.length > 0 && (
+                    <div className="evento-segnalazioni">
+                      <strong>🚩 Segnalazioni</strong>
+                      <ul>
+                        {evento.segnalazioniDettagli.map(
+                          (segnalazione, indice) => (
+                            <li
+                              key={`${segnalazione.quando}-${indice}`}
+                            >
+                              <span>
+                                «{segnalazione.motivo}»
+                              </span>
+                              <small>
+                                {segnalazione.autore
+                                  ? `${segnalazione.autore} · `
+                                  : ""}
+                                {formattaSegnalazione(
+                                  segnalazione.quando
+                                )}
+                                {segnalazione.mia ? " · tua" : ""}
+                              </small>
+                            </li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  )}
               </article>
             ))}
           </FilaScorrevole>
         )}
         </div>
       </div>
+      {avvisoInformativo &&
+        createPortal(
+          <div
+            className="eventi-avviso-informativo"
+            role="status"
+            aria-live="polite"
+          >
+            <strong>
+              ⚠️ Controlla sempre i siti ufficiali
+            </strong>
+            <p>
+              Questa pagina è solo a scopo informativo. Verifica
+              sempre orari, luoghi e date sui siti ufficiali degli
+              organizzatori.
+            </p>
+          </div>,
+          document.body
+        )}
+
+      {segnalazioneEvento &&
+        createPortal(
+          <div
+            className="eventi-modale-sfondo"
+            onMouseDown={(evento) => {
+              if (evento.target === evento.currentTarget) {
+                setSegnalazioneEvento(null);
+              }
+            }}
+          >
+            <form
+              className="eventi-form eventi-modale eventi-modale-segnalazione"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Segnala evento"
+              onSubmit={inviaSegnalazione}
+            >
+              <div className="eventi-modale-testa">
+                <h3>🚩 Segnala evento</h3>
+
+                <button
+                  type="button"
+                  className="eventi-modale-chiudi"
+                  aria-label="Chiudi"
+                  onClick={() => setSegnalazioneEvento(null)}
+                  disabled={salvandoSegnalazione}
+                >
+                  ×
+                </button>
+              </div>
+
+              <p className="eventi-aiuto">
+                {segnalazioneEvento.titolo}
+              </p>
+
+              <label className="eventi-campo is-largo">
+                Motivazione della segnalazione
+                <textarea
+                  value={segnalazioneEvento.motivo}
+                  onChange={(evento) =>
+                    setSegnalazioneEvento((precedente) => ({
+                      ...precedente,
+                      motivo: evento.target.value
+                    }))
+                  }
+                  placeholder="Scrivi cosa non va o cosa va corretto..."
+                  rows={3}
+                  maxLength={300}
+                  disabled={salvandoSegnalazione}
+                  autoFocus
+                />
+              </label>
+
+              <p className="eventi-aiuto">
+                La motivazione resta attaccata all&apos;evento e si
+                vede in tempo reale.
+              </p>
+
+              {erroreSegnalazione && (
+                <p className="eventi-errore" role="alert">
+                  {erroreSegnalazione}
+                </p>
+              )}
+
+              <div className="eventi-form-azioni">
+                <button
+                  type="submit"
+                  className="eventi-salva"
+                  disabled={salvandoSegnalazione}
+                >
+                  {salvandoSegnalazione
+                    ? "Invio..."
+                    : segnalazioneEvento.giaSegnalato
+                    ? "Aggiorna segnalazione"
+                    : "Invia segnalazione"}
+                </button>
+
+                {segnalazioneEvento.giaSegnalato && (
+                  <button
+                    type="button"
+                    className="eventi-btn"
+                    onClick={rimuoviSegnalazione}
+                    disabled={salvandoSegnalazione}
+                  >
+                    Rimuovi segnalazione
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="eventi-btn"
+                  onClick={() => setSegnalazioneEvento(null)}
+                  disabled={salvandoSegnalazione}
+                >
+                  Annulla
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
