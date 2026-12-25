@@ -420,9 +420,12 @@ function MappaEventi({
   nomeCategoria = () => "",
   emojiCategoria = emojiCategoriaPredefinita,
   eventoDaMostrare = null,
-  chiaveVista = ""
+  chiaveVista = "",
+  onEventoSelezionato = null
 }) {
   const contenitoreRef = useRef(null);
+  const onEventoSelezionatoRef = useRef(null);
+  onEventoSelezionatoRef.current = onEventoSelezionato;
   const mappaRef = useRef(null);
   const popupApertoRef = useRef(null);
   const stileCorrenteRef = useRef("");
@@ -704,6 +707,9 @@ function MappaEventi({
       element.addEventListener("click", (eventoClick) => {
         eventoClick.stopPropagation();
         apri();
+        if (typeof onEventoSelezionatoRef.current === "function") {
+          onEventoSelezionatoRef.current(evento);
+        }
       });
       element.addEventListener("keydown", (eventoTasto) => {
         if (
@@ -712,6 +718,9 @@ function MappaEventi({
         ) {
           eventoTasto.preventDefault();
           apri();
+          if (typeof onEventoSelezionatoRef.current === "function") {
+            onEventoSelezionatoRef.current(evento);
+          }
         }
       });
       popup.on("close", () => {

@@ -1056,6 +1056,35 @@ function CentroEventi({
     });
   };
 
+  /*
+   * Tocco su un segnaposto della mappa: la fila in basso scorre
+   * fino alla scheda dell'evento selezionato.
+   */
+  const scorriListaAllEvento = (evento) => {
+    if (!evento?.id) return;
+
+    const lista = document.querySelector(
+      ".eventi-sovrapposta.is-bassa .eventi-lista"
+    );
+
+    if (!lista) return;
+
+    const idEvento = String(evento.id);
+    const scheda = Array.from(lista.children).find(
+      (figlio) => figlio.dataset?.eventoId === idEvento
+    );
+
+    if (!scheda) return;
+
+    const sinistra = Math.max(
+      0,
+      scheda.offsetLeft -
+        Math.max(0, (lista.clientWidth - scheda.offsetWidth) / 2)
+    );
+
+    lista.scrollTo({ left: sinistra, behavior: "smooth" });
+  };
+
   const geocodificaInSfondoRef = useRef(false);
   const avviaGeocodificaRef = useRef(null);
 
@@ -2818,6 +2847,7 @@ function CentroEventi({
             emojiCategoria={emojiPerCategoria}
             eventoDaMostrare={eventoDaMostrareSullaMappa}
             chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
+            onEventoSelezionato={scorriListaAllEvento}
           />
         </div>
 
@@ -4111,6 +4141,7 @@ function CentroEventi({
             {eventiFiltrati.map((evento) => (
               <article
                 key={evento.id}
+                data-evento-id={evento.id}
                 className={`evento-card${
                   evento.prossime.length === 0
                     ? " is-concluso"
