@@ -66,6 +66,8 @@ function NotificationSettings({
   setNotifyGroupMessages,
   notifyGroupProposals,
   setNotifyGroupProposals,
+  notifyUsageAlerts,
+  setNotifyUsageAlerts,
   notifyServiceNotices,
   setNotifyServiceNotices,
   notifyModules,
@@ -383,6 +385,12 @@ function NotificationSettings({
                 etichetta="Proposte gruppo"
                 valore={notifyGroupProposals}
                 cambiaValore={setNotifyGroupProposals}
+              />
+
+              <InterruttoreNotifica
+                etichetta="Avvisi consumi (80%)"
+                valore={notifyUsageAlerts}
+                cambiaValore={setNotifyUsageAlerts}
               />
             </>
           )}

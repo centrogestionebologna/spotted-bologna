@@ -134,6 +134,7 @@ const CAMPI_UTENTE_MOSTRATI = [
   "notifyAllLikes",
   "notifyGroupMessages",
   "notifyGroupProposals",
+  "notifyUsageAlerts",
   "adminNotificationsConfigured",
   "notificheImpostate",
   "pushEnabled",
@@ -523,6 +524,9 @@ const [notifyGroupMessages, setNotifyGroupMessages] =
   useState(true);
 
 const [notifyGroupProposals, setNotifyGroupProposals] =
+  useState(true);
+
+const [notifyUsageAlerts, setNotifyUsageAlerts] =
   useState(true);
 
 /* Valgono per tutti gli utenti, attive di base. */
@@ -1192,6 +1196,7 @@ const assicuraProfiloUtente = async (currentUser) => {
       notifyReports: true,
       notifyNewUsers: true,
       notifyNewPosts: true,
+      notifyUsageAlerts: true,
       notifyServiceNotices: true,
       notifyModules: true,
       adminNotificationsConfigured: false,
@@ -1519,6 +1524,11 @@ setNotifyGroupMessages(
 setNotifyGroupProposals(
   !datiUtente.adminNotificationsConfigured ||
   datiUtente.notifyGroupProposals !== false
+);
+
+setNotifyUsageAlerts(
+  !datiUtente.adminNotificationsConfigured ||
+  datiUtente.notifyUsageAlerts !== false
 );
 
 setNotifyServiceNotices(
@@ -2628,6 +2638,11 @@ setNotifyGroupMessages(
 setNotifyGroupProposals(
   !datiUtente.adminNotificationsConfigured ||
   datiUtente.notifyGroupProposals !== false
+);
+
+setNotifyUsageAlerts(
+  !datiUtente.adminNotificationsConfigured ||
+  datiUtente.notifyUsageAlerts !== false
 );
 
 setNotifyServiceNotices(
@@ -5173,6 +5188,11 @@ const cambiaNotifyGroupProposals = (valore) => {
   salvaPreferenzeNotifiche({ notifyGroupProposals: valore });
 };
 
+const cambiaNotifyUsageAlerts = (valore) => {
+  setNotifyUsageAlerts(valore);
+  salvaPreferenzeNotifiche({ notifyUsageAlerts: valore });
+};
+
 /* Vecchio "Salva preferenze" rimosso: ogni scelta salva da sola. */
 
 const aggiungiParolaVietata =
@@ -6583,6 +6603,8 @@ return (
             setNotifyGroupProposals={
               cambiaNotifyGroupProposals
             }
+            notifyUsageAlerts={notifyUsageAlerts}
+            setNotifyUsageAlerts={cambiaNotifyUsageAlerts}
             notifyPending={notifyPending}
             setNotifyPending={cambiaNotifyPending}
             notifyReports={notifyReports}
