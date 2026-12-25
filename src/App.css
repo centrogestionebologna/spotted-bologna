@@ -14706,3 +14706,136 @@ details summary {
   flex: 1 0 100%;
   justify-content: center;
 }
+/* Card Segnalazioni / Collab / Oggetti smarriti */
+.segnalazioni-box {
+  border-color: rgba(244, 197, 66, 0.3);
+  background:
+    radial-gradient(
+      circle at 100% 0%,
+      rgba(244, 197, 66, 0.1),
+      transparent 40%
+    ),
+    #131313;
+}
+
+.segnalazioni-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.segnalazioni-head h2 {
+  margin: 0;
+}
+
+.segnalazioni-eyebrow {
+  display: block;
+  margin-bottom: 6px;
+  color: #f4c542;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.segnalazioni-intro {
+  margin: 8px 0 0;
+  color: #cbd5e1;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.segnalazioni-tipi {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.segnalazioni-tipo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 13px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  background: #0d1117;
+  color: #cbd5e1;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
+}
+
+.segnalazioni-tipo:hover {
+  border-color: rgba(244, 197, 66, 0.55);
+  color: #f4c542;
+}
+
+.segnalazioni-tipo.is-attivo {
+  border-color: rgba(244, 197, 66, 0.85);
+  background: linear-gradient(135deg, #f4c542, #f59e0b);
+  color: #17120a;
+}
+
+.segnalazioni-nota {
+  margin: 10px 0 0;
+  color: #94a3b8;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.segnalazioni-form {
+  margin-top: 12px;
+}
+
+.segnalazioni-textarea {
+  min-height: 112px;
+  border-color: #334155;
+  background: #0d1117;
+}
+
+.segnalazioni-textarea:focus {
+  border-color: #f4c542;
+  box-shadow: 0 0 0 3px rgba(244, 197, 66, 0.1);
+}
+
+@media (max-width: 600px) {
+  .segnalazioni-head {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .segnalazioni-tipo {
+    flex: 1 1 auto;
+  }
+}
+
+/* Etichetta del tipo nei post della community */
+.post-community-tipo {
+  display: flex;
+  margin-bottom: 10px;
+}
+
+.post-community-tipo span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid rgba(244, 197, 66, 0.35);
+  border-radius: 999px;
+  background: rgba(244, 197, 66, 0.1);
+  color: #f4d77a;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Centro eventi: contenuti delle categorie per l'IA */

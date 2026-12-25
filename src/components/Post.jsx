@@ -86,9 +86,34 @@ function Post({
     post.type === "questionAnswer" ||
     Boolean(post.questionText);
 
+  const infoTipoCommunity =
+    post.type === "communityCard"
+      ? {
+          segnalazione: {
+            emoji: "🚩",
+            etichetta: "Segnalazione"
+          },
+          collab: {
+            emoji: "🤝",
+            etichetta: "Collab"
+          },
+          "oggetti-smarriti": {
+            emoji: "🎒",
+            etichetta: "Oggetto smarrito"
+          }
+        }[post.tipo] || {
+          emoji: "📣",
+          etichetta: post.tipoLabel || "Community"
+        }
+      : null;
+
   const testoCondivisione = isQuestionAnswer
     ? `💬 ${post.questionText || "Domanda"}\n\n${
         post.text || "Risposta con immagine"
+      }`
+    : infoTipoCommunity
+    ? `${infoTipoCommunity.emoji} ${infoTipoCommunity.etichetta}\n\n${
+        post.text || "Foto allegata"
       }`
     : post.text;
 
@@ -217,6 +242,15 @@ const seguePost =
             ? post.groupName
             : "PROPOSTA GRUPPO"}
         </h3>
+      )}
+
+      {infoTipoCommunity && (
+        <div className="post-community-tipo">
+          <span>
+            {infoTipoCommunity.emoji}{" "}
+            {infoTipoCommunity.etichetta}
+          </span>
+        </div>
       )}
 
       {isQuestionAnswer ? (

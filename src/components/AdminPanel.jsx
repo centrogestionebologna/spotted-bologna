@@ -13,6 +13,12 @@ const dettaglioPubblicita = (post) =>
 
 const chiaveUtente = (utente) => utente?.id || utente?.uid || "";
 
+const TITOLI_TIPI = {
+  segnalazione: "🚩 Segnalazione",
+  collab: "🤝 Collab",
+  "oggetti-smarriti": "🎒 Oggetto smarrito"
+};
+
 /*
  * Uno spotted puo' arrivare da un utente loggato oppure senza autore:
  * le risposte alle domande e i vecchi spotted non hanno un authorId.
@@ -65,6 +71,9 @@ function AdminPanel({
               <h3>
                 {post.type === "groupProposal"
                   ? "📚 Proposta Gruppo"
+                  : post.type === "communityCard" &&
+                    TITOLI_TIPI[post.tipo]
+                  ? TITOLI_TIPI[post.tipo]
                   : post.photo
                   ? "📷 Spotted con foto"
                   : "📝 Spotted Normale"}

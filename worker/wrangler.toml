@@ -27,3 +27,8 @@ binding = "AI"
 binding = "VERSIONE_DB"
 database_name = "spotted-bologna-versione"
 database_id = "ab58cd09-4cd4-4b1c-96e2-90f22d88de43"
+
+# Cron ogni ora: riepiloghi, controlli automatici e pulizia decidono
+# loro l'orario italiano giusto (controllo eventi Drive alle 8).
+[triggers]
+crons = ["0 * * * *"]

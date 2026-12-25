@@ -15,6 +15,7 @@ import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
 import NotificationSettings from "./components/NotificationSettings";
 import QuestionBox from "./components/QuestionBox";
+import SegnalazioniCard from "./components/SegnalazioniCard";
 import RiverChat from "./components/RiverChat";
 import DirectChats from "./components/DirectChats";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
@@ -3066,6 +3067,274 @@ const pubblicaRispostaDomanda = async (
   });
 
   return postRef.id;
+};
+
+/*
+ * Segnalazioni, collab e oggetti smarriti: le prime due vanno sempre
+ * in approvazione, gli oggetti smarriti seguono le regole degli
+ * spotted (parole vietate, pubblicità, foto, controllo IA).
+ */
+const pubblicaSegnalazione = async ({
+  tipo,
+  testo: testoGrezzo,
+  foto: fotoGrezza
+}) => {
+  const tipi = {
+    segnalazione: {
+      etichetta: "Segnalazione",
+      semprePending: true,
+      motivo: "Segnalazione: approvazione sempre richiesta"
+    },
+    collab: {
+      etichetta: "Collab",
+      semprePending: true,
+      motivo: "Collab: approvazione sempre richiesta"
+    },
+    "oggetti-smarriti": {
+      etichetta: "Oggetto smarrito",
+      semprePending: false,
+      motivo: ""
+    }
+  };
+  const voce = tipi[tipo];
+
+  if (!voce) {
+    throw new Error("Scegli il tipo di messaggio.");
+  }
+
+  const pulito = String(testoGrezzo || "").trim();
+  const fotoPulita = String(fotoGrezza || "").trim();
+
+  if (!pulito && !fotoPulita) {
+    throw new Error("Scrivi un messaggio o aggiungi una foto.");
+  }
+
+  if (!fotoPulita && pulito.length < 10) {
+    throw new Error(
+      "Il messaggio deve contenere almeno 10 caratteri."
+    );
+  }
+
+  if (pulito.length > 1000) {
+    throw new Error("Massimo 1000 caratteri.");
+  }
+
+  if (
+    fotoPulita &&
+    !fotoPulita.startsWith("data:image/")
+  ) {
+    throw new Error("Aggiungi una foto valida.");
+  }
+
+  const base = {
+    text: pulito,
+    authorId: user?.uid || "anonimo",
+    createdAt: new Date().toISOString(),
+    status: "pending",
+    reports: 0,
+    reportedBy: [],
+    ...(fotoPulita
+      ? { photo: fotoPulita, hasPhoto: true }
+      : {}),
+    type: "communityCard",
+    tipo,
+    tipoLabel: voce.etichetta
+  };
+
+  const avvisaPending = async (pendingId) => {
+    const avviso = user
+      ? notificaNuovoPending(pendingId)
+      : notificaSpottedAnonimo({
+          pendingPostId: pendingId
+        });
+
+    await avviso.catch((erroreNotifica) => {
+      console.warn(
+        "Messaggio in moderazione, notifica non inviata:",
+        erroreNotifica
+      );
+    });
+  };
+
+  /* Segnalazioni e collab: sempre in pending, senza controllo IA. */
+  if (voce.semprePending) {
+    const nuovoPost = {
+      ...base,
+      approvalRequired: true,
+      flagReason: voce.motivo,
+      moderationState: "pending"
+    };
+    const pendingRef = await addDoc(
+      collection(db, "pendingPosts"),
+      nuovoPost
+    );
+
+    registraEvento({
+      azione: `${voce.etichetta} inviato in pending`,
+      dettaglio: pulito.slice(0, 200),
+      autore: savedNickname || "Ospite",
+      autoreId: user?.uid || "anonimo",
+      categoria: "pending"
+    });
+
+    await avvisaPending(pendingRef.id);
+
+    if (isAdmin) {
+      caricaPendingPosts();
+    }
+
+    return { pubblicato: false, inControllo: false };
+  }
+
+  /*
+   * Oggetti smarriti: stessa logica degli altri spotted. Parole
+   * vietate, pubblicità, approvazione o foto vanno in pending; un
+   * testo pulito passa dal controllo automatico IA.
+   */
+  const testoMinuscolo = pulito.toLowerCase();
+  const contieneParolaVietata = paroleVietate.some(
+    (parola) => {
+      const parolaVietata = String(parola.word || "")
+        .trim()
+        .toLowerCase();
+
+      return (
+        parolaVietata &&
+        testoMinuscolo.includes(parolaVietata)
+      );
+    }
+  );
+  const analisiAnnuncio = analizzaPubblicita(pulito);
+  const motiviModerazione = [];
+
+  if (analisiAnnuncio.rilevata) {
+    motiviModerazione.push(analisiAnnuncio.flagReason);
+  }
+
+  if (contieneParolaVietata) {
+    motiviModerazione.push("Parola vietata");
+  }
+
+  const fotoDaApprovare =
+    Boolean(fotoPulita) && approvalEnabledPhotos;
+  const decisioneLocale =
+    contieneParolaVietata ||
+    analisiAnnuncio.rilevata ||
+    approvalEnabledPosts ||
+    fotoDaApprovare;
+  const daControllareConIA =
+    !decisioneLocale && Boolean(pulito);
+  const nuovoPost = {
+    ...base,
+    approvalRequired: decisioneLocale,
+    flagReason:
+      motiviModerazione.length > 0
+        ? motiviModerazione.join(" · ")
+        : null,
+    moderationState: daControllareConIA
+      ? "verifica"
+      : "pending"
+  };
+  const pendingRef = await addDoc(
+    collection(db, "pendingPosts"),
+    nuovoPost
+  );
+
+  if (daControllareConIA) {
+    setControlloSpottedAperto(true);
+
+    await moderazioneSpottedInCoda(pendingRef.id).catch(
+      async (erroreControllo) => {
+        console.warn(
+          "Controllo automatico non avviato:",
+          erroreControllo
+        );
+
+        await updateDoc(
+          doc(db, "pendingPosts", pendingRef.id),
+          {
+            moderationState: "pending",
+            flagReason:
+              "Controllo automatico non disponibile"
+          }
+        ).catch(() => {});
+      }
+    );
+
+    registraEvento({
+      azione: `${voce.etichetta} inviato in controllo`,
+      dettaglio: pulito.slice(0, 200),
+      autore: savedNickname || "Ospite",
+      autoreId: user?.uid || "anonimo",
+      categoria: "pending"
+    });
+
+    if (isAdmin) {
+      caricaPendingPosts();
+    }
+
+    return { pubblicato: false, inControllo: true };
+  }
+
+  /* Solo foto, senza approvazione richiesta: pubblica subito. */
+  if (!decisioneLocale) {
+    const postRef = await addDoc(
+      collection(db, "posts"),
+      {
+        ...nuovoPost,
+        status: "published",
+        approvalRequired: false,
+        moderationState: null,
+        flagReason: null
+      }
+    );
+
+    if (user) {
+      notificaAmministratori({
+        type: "new-post",
+        title: "📝 Nuovo spotted pubblicato",
+        body: (
+          pulito || "📷 Spotted con foto pubblicato."
+        ).slice(0, 240),
+        postId: postRef.id,
+        inviaPush: true
+      }).catch((erroreNotifica) => {
+        console.warn(
+          "Spotted pubblicato, notifica non inviata:",
+          erroreNotifica
+        );
+      });
+    } else {
+      await notificaSpottedAnonimo({
+        postId: postRef.id
+      }).catch((erroreNotifica) => {
+        console.warn(
+          "Spotted anonimo pubblicato, notifica non inviata:",
+          erroreNotifica
+        );
+      });
+    }
+
+    caricaPost();
+
+    return { pubblicato: true, inControllo: false };
+  }
+
+  registraEvento({
+    azione: `${voce.etichetta} inviato in pending`,
+    dettaglio: pulito.slice(0, 200),
+    autore: savedNickname || "Ospite",
+    autoreId: user?.uid || "anonimo",
+    categoria: "pending"
+  });
+
+  await avvisaPending(pendingRef.id);
+
+  if (isAdmin) {
+    caricaPendingPosts();
+  }
+
+  return { pubblicato: false, inControllo: false };
 };
 
 const inviaSpotted = async () => {
@@ -7318,6 +7587,13 @@ return (
     isAdmin={isAdmin}
     nickname={savedNickname}
     pubblicaRisposta={pubblicaRispostaDomanda}
+    comprimiImmagine={comprimiImmagine}
+  />
+</div>
+
+<div data-usage-sezione="segnalazioni">
+  <SegnalazioniCard
+    pubblica={pubblicaSegnalazione}
     comprimiImmagine={comprimiImmagine}
   />
 </div>
