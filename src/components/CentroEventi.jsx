@@ -77,6 +77,19 @@ const formattaControlloGmail = (iso) => {
   });
 };
 
+const formattaSegnalazione = (iso) => {
+  const data = new Date(iso);
+
+  if (Number.isNaN(data.getTime())) return "";
+
+  return data.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+};
+
 const categorieDiEvento = (evento) => {
   const elenco = Array.isArray(evento?.categorie)
     ? evento.categorie
@@ -89,6 +102,25 @@ const categorieDiEvento = (evento) => {
         .filter(Boolean)
     )
   ].slice(0, 2);
+};
+
+/*
+ * La fonte dell'evento la vede solo l'admin. Per gli altri ruoli il
+ * Worker la toglie gia' dalla descrizione; qui si aggiunge solo per
+ * l'admin quando la fonte e' salvata a parte.
+ */
+const descrizioneConFonte = (evento, isAdmin) => {
+  const base = String(evento?.descrizione || "").trim();
+
+  if (!isAdmin) return base;
+
+  const fonte = String(evento?.fonte || "").trim();
+
+  if (!fonte || /fonte\s*:/i.test(base)) return base;
+
+  const punto = /[.!?]$/.test(fonte) ? "" : ".";
+
+  return `${base ? `${base} ` : ""}Fonte: ${fonte}${punto}`;
 };
 
 const MESI_BREVI = [
@@ -148,7 +180,8 @@ const eventoVuoto = (categoria) => ({
   luogoLon: null,
   luogoVerificato: false,
   descrizione: "",
-  ripetizioni: []
+  ripetizioni: [],
+  assegnaA: ""
 });
 
 const numeroCoordinate = (valore) => {
@@ -968,18 +1001,12 @@ function CentroEventi({
   );
   const [reazioneInCorso, setReazioneInCorso] =
     useState("");
-  const [emojiInModifica, setEmojiInModifica] =
+  const [modificheCategorie, setModificheCategorie] =
     useState({});
-  const [salvandoEmoji, setSalvandoEmoji] =
+  const [salvandoCategoria, setSalvandoCategoria] =
     useState("");
-  const [erroreEmoji, setErroreEmoji] = useState("");
-  const [descrizioniInModifica, setDescrizioniInModifica] =
-    useState({});
-  const [salvandoDescrizione, setSalvandoDescrizione] =
+  const [erroreCategorieModifica, setErroreCategorieModifica] =
     useState("");
-  const [erroreDescrizione, setErroreDescrizione] = useState("");
-  const [mostraContenutiCategorie, setMostraContenutiCategorie] =
-    useState(true);
   const [mostraNuovaCategoria, setMostraNuovaCategoria] =
     useState(false);
   const [nuovaCategoria, setNuovaCategoria] = useState("");
@@ -997,32 +1024,74 @@ function CentroEventi({
   const [salvataggio, setSalvataggio] = useState(false);
   const [azioneMassiva, setAzioneMassiva] = useState("");
 
+  const [collaboratori, setCollaboratori] = useState([]);
+  const [ricercaEventi, setRicercaEventi] = useState("");
+  const [approvazioneDrive, setApprovazioneDrive] = useState(false);
+  const [
+    approvazioneCollaboratori,
+    setApprovazioneCollaboratori
+  ] = useState(false);
+  const [salvandoApprovazione, setSalvandoApprovazione] =
+    useState("");
+  const [erroreApprovazione, setErroreApprovazione] = useState("");
+  const [avvisoInformativo, setAvvisoInformativo] = useState(true);
+  const [segnalazioneEvento, setSegnalazioneEvento] =
+    useState(null);
+  const [salvandoSegnalazione, setSalvandoSegnalazione] =
+    useState(false);
+  const [erroreSegnalazione, setErroreSegnalazione] =
+    useState("");
   const [propostaEvento, setPropostaEvento] = useState(null);
   const [propostaTesto, setPropostaTesto] = useState("");
   const [propostaInCorso, setPropostaInCorso] = useState(false);
   const [propostaErrore, setPropostaErrore] = useState("");
+
   const mostraEventoSullaMappa = (evento) => {
-    if (
-      !isAdmin ||
-      !evento?.id ||
-      evento.stato === "inAttesa"
-    ) {
-      return;
-    }
+    if (!isAdmin || !evento?.id) return;
 
     nonceMappaRef.current += 1;
     setEventoDaMostrareSullaMappa({
       id: evento.id,
       nonce: nonceMappaRef.current
     });
-    mappaSezioneRef.current?.scrollIntoView({
-      behavior: "smooth",
-      block: "start"
-    });
   };
 
-  const caricaDati = useCallback(async () => {
-    setCaricamento(true);
+  /*
+   * Tocco su un segnaposto della mappa: la fila in basso scorre
+   * fino alla scheda dell'evento selezionato.
+   */
+  const scorriListaAllEvento = (evento) => {
+    if (!evento?.id) return;
+
+    const lista = document.querySelector(
+      ".eventi-sovrapposta.is-bassa .eventi-lista"
+    );
+
+    if (!lista) return;
+
+    const idEvento = String(evento.id);
+    const scheda = Array.from(lista.children).find(
+      (figlio) => figlio.dataset?.eventoId === idEvento
+    );
+
+    if (!scheda) return;
+
+    const sinistra = Math.max(
+      0,
+      scheda.offsetLeft -
+        Math.max(0, (lista.clientWidth - scheda.offsetWidth) / 2)
+    );
+
+    lista.scrollTo({ left: sinistra, behavior: "smooth" });
+  };
+
+  const geocodificaInSfondoRef = useRef(false);
+  const avviaGeocodificaRef = useRef(null);
+
+  const caricaDati = useCallback(async (opzioni = {}) => {
+    const silenziosa = Boolean(opzioni?.silenziosa);
+
+    if (!silenziosa) setCaricamento(true);
 
     try {
       const dati = await chiamaWorkerEventi(
@@ -1032,23 +1101,15 @@ function CentroEventi({
         Array.isArray(dati.categorie) ? dati.categorie : []
       )
         .filter((categoria) => categoria.nome)
-        .map((categoria) => {
-          const voce = {
-            id: categoria.id,
-            nome: String(categoria.nome),
-            emoji:
-              typeof categoria.emoji === "string"
-                ? categoria.emoji
-                : "",
-            createdAt: categoria.createdAt || ""
-          };
-
-          if (typeof categoria.descrizione === "string") {
-            voce.descrizione = categoria.descrizione;
-          }
-
-          return voce;
-        });
+        .map((categoria) => ({
+          id: categoria.id,
+          nome: String(categoria.nome),
+          emoji:
+            typeof categoria.emoji === "string"
+              ? categoria.emoji
+              : "",
+          createdAt: categoria.createdAt || ""
+        }));
 
       listaCategorie.sort(
         (a, b) =>
@@ -1069,23 +1130,164 @@ function CentroEventi({
       );
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
+      setCollaboratori(
+        Array.isArray(dati.collaboratori)
+          ? dati.collaboratori
+          : []
+      );
       setErrore("");
+
+      const mancanoCoordinate = listaEventi.some((evento) => {
+        const luogoTesto = String(evento.luogo || "").trim();
+        const haCoordinate =
+          numeroCoordinate(evento.luogoLat) !== null &&
+          numeroCoordinate(evento.luogoLon) !== null;
+
+        return (
+          !haCoordinate &&
+          luogoTesto.length >= 3 &&
+          String(evento.luogoNonTrovato || "").trim() !==
+            luogoTesto
+        );
+      });
+
+      if (
+        isAdmin &&
+        !silenziosa &&
+        mancanoCoordinate &&
+        !geocodificaInSfondoRef.current
+      ) {
+        avviaGeocodificaRef.current?.();
+      }
     } catch (erroreCaricamento) {
       console.error(
         "Errore nel caricamento del centro eventi:",
         erroreCaricamento
       );
-      setErrore(
-        "Non è stato possibile caricare gli eventi. Controlla la connessione e riprova."
+
+      if (!silenziosa) {
+        setErrore(
+          "Non è stato possibile caricare gli eventi. Controlla la connessione e riprova."
+        );
+      }
+    } finally {
+      if (!silenziosa) setCaricamento(false);
+    }
+  }, [isAdmin]);
+
+  /*
+   * Salva in background le coordinate degli eventi che non le hanno:
+   * dopo, la mappa li mostra subito senza cercarli a ogni apertura.
+   */
+  const avviaGeocodificaInSfondo = useCallback(async () => {
+    if (geocodificaInSfondoRef.current) return;
+
+    geocodificaInSfondoRef.current = true;
+
+    try {
+      for (let giro = 0; giro < 40; giro += 1) {
+        const esito = await chiamaWorkerEventi(
+          "/eventi/geocodifica",
+          {
+            method: "POST",
+            body: JSON.stringify({ limite: 20 })
+          }
+        );
+        const aggiornati = Array.isArray(
+          esito?.dettagli?.aggiornati
+        )
+          ? esito.dettagli.aggiornati
+          : [];
+        const nonTrovati = Array.isArray(
+          esito?.dettagli?.nonTrovati
+        )
+          ? esito.dettagli.nonTrovati
+          : [];
+
+        if (aggiornati.length > 0 || nonTrovati.length > 0) {
+          setEventi((precedenti) =>
+            precedenti.map((evento) => {
+              const trovato = aggiornati.find(
+                (voce) => voce.id === evento.id
+              );
+
+              if (trovato) {
+                return {
+                  ...evento,
+                  luogoLat: trovato.lat,
+                  luogoLon: trovato.lon,
+                  luogoNonTrovato: ""
+                };
+              }
+
+              const mancato = nonTrovati.find(
+                (voce) => voce.id === evento.id
+              );
+
+              if (mancato) {
+                return {
+                  ...evento,
+                  luogoLat:
+                    numeroCoordinate(mancato.lat) ?? evento.luogoLat,
+                  luogoLon:
+                    numeroCoordinate(mancato.lon) ?? evento.luogoLon,
+                  luogoNonTrovato: String(
+                    mancato.luogo || evento.luogo || ""
+                  ).slice(0, 200)
+                };
+              }
+
+              return evento;
+            })
+          );
+        }
+
+        if (Number(esito?.rimasti) <= 0) break;
+        if (aggiornati.length + nonTrovati.length === 0) {
+          break;
+        }
+      }
+    } catch (erroreGeocodifica) {
+      console.warn(
+        "Coordinate degli eventi non aggiornate:",
+        erroreGeocodifica.message
       );
     } finally {
-      setCaricamento(false);
+      geocodificaInSfondoRef.current = false;
     }
   }, []);
 
   useEffect(() => {
+    avviaGeocodificaRef.current = avviaGeocodificaInSfondo;
+  }, [avviaGeocodificaInSfondo]);
+
+  useEffect(() => {
     caricaDati();
   }, [caricaDati]);
+
+  /*
+   * Aggiornamento silenzioso ogni 10 secondi: le segnalazioni con
+   * motivazione e le reazioni compaiono sugli eventi in tempo reale.
+   */
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        caricaDati({ silenziosa: true });
+      }
+    }, 10000);
+
+    return () => window.clearInterval(timer);
+  }, [caricaDati]);
+
+  /* Avviso informativo al centro della pagina per 4 secondi. */
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setAvvisoInformativo(false),
+      4000
+    );
+
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const caricaConfigGmail = useCallback(async () => {
     try {
@@ -1108,7 +1310,15 @@ function CentroEventi({
       setUltimoControlloDrive(
         dati.ultimoControlloDrive || ""
       );
-      setUltimoEsitoDrive(dati.ultimoEsitoDrive || "");
+            setUltimoEsitoDrive(
+        dati.ultimoEsitoDrive || ""
+      );
+      setApprovazioneDrive(
+        Boolean(dati.approvazioneAutomaticaDrive)
+      );
+      setApprovazioneCollaboratori(
+        Boolean(dati.approvazioneAutomaticaCollaboratori)
+      );
     } catch (erroreConfig) {
       console.warn(
         "Configurazione Gmail non letta:",
@@ -1120,6 +1330,49 @@ function CentroEventi({
   useEffect(() => {
     if (isAdmin) caricaConfigGmail();
   }, [caricaConfigGmail, isAdmin]);
+
+  const cambiaApprovazioneEventi = async (quale) => {
+    if (salvandoApprovazione) return;
+
+    setErroreApprovazione("");
+    setSalvandoApprovazione(quale);
+
+    const nuovoValore =
+      quale === "drive"
+        ? !approvazioneDrive
+        : !approvazioneCollaboratori;
+    const corpo =
+      quale === "drive"
+        ? { approvazioneAutomaticaDrive: nuovoValore }
+        : { approvazioneAutomaticaCollaboratori: nuovoValore };
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/gmail/config",
+        {
+          method: "POST",
+          body: JSON.stringify(corpo)
+        }
+      );
+
+      setApprovazioneDrive(
+        Boolean(dati.approvazioneAutomaticaDrive)
+      );
+      setApprovazioneCollaboratori(
+        Boolean(dati.approvazioneAutomaticaCollaboratori)
+      );
+    } catch (erroreApprovazioneEventi) {
+      console.error(
+        "Errore nel salvataggio dell'approvazione automatica:",
+        erroreApprovazioneEventi
+      );
+      setErroreApprovazione(
+        "Non è stato possibile salvare l'impostazione. Riprova."
+      );
+    } finally {
+      setSalvandoApprovazione("");
+    }
+  };
 
   const categorie = useMemo(() => {
     const eliminate = new Set(categorieEliminate);
@@ -1144,10 +1397,6 @@ function CentroEventi({
         nome: personalizzata?.nome || categoria.nome,
         emoji:
           personalizzata?.emoji || categoria.emoji,
-        descrizione:
-          personalizzata?.descrizione !== undefined
-            ? personalizzata.descrizione
-            : categoria.descrizione || "",
         predefinita: true
       });
     });
@@ -1157,7 +1406,6 @@ function CentroEventi({
         id: categoria.id,
         nome: categoria.nome,
         emoji: categoria.emoji || "📍",
-        descrizione: categoria.descrizione || "",
         predefinita: false
       });
     });
@@ -1195,40 +1443,66 @@ function CentroEventi({
     [emojiCategorie]
   );
 
+  const oggiCorrente = oggiIso();
+
+  /*
+   * I due filtri si aggiornano a vicenda: il numero delle categorie
+   * e' quello degli eventi del giorno scelto, il numero dei giorni e'
+   * quello degli eventi della categoria scelta.
+   */
+  const eventiDellaCategoria = useMemo(
+    () =>
+      categoriaAttiva === "tutte"
+        ? eventi
+        : eventi.filter((evento) =>
+            categorieDiEvento(evento).includes(categoriaAttiva)
+          ),
+    [eventi, categoriaAttiva]
+  );
+
+  const eventiDelGiorno = useMemo(
+    () =>
+      eventi.filter((evento) =>
+        eventoNelGiorno(evento, giornoAttivo)
+      ),
+    [eventi, giornoAttivo]
+  );
+
   const conteggioPerCategoria = useMemo(() => {
     const conteggi = new Map();
 
-    eventi.forEach((evento) => {
+    eventiDelGiorno.forEach((evento) => {
       categorieDiEvento(evento).forEach((chiave) => {
         conteggi.set(chiave, (conteggi.get(chiave) || 0) + 1);
       });
     });
 
     return conteggi;
-  }, [eventi]);
-
-  const oggiCorrente = oggiIso();
+  }, [eventiDelGiorno]);
 
   const { giorniDisponibili, conteggioGiorni } = useMemo(() => {
-    const mappa = new Map();
-    const aggiungi = (iso, id) => {
-      if (!iso) return;
-      if (!mappa.has(iso)) mappa.set(iso, new Set());
-      mappa.get(iso).add(id);
-    };
+    const tuttiIGiorni = new Set();
 
     eventi.forEach((evento) => {
-      prossimeOccorrenze(evento, oggiCorrente, 8).forEach((iso) =>
-        aggiungi(iso, evento.id)
-      );
+      prossimeOccorrenze(evento, oggiCorrente, 8).forEach((iso) => {
+        if (iso) tuttiIGiorni.add(iso);
+      });
     });
 
-    const domani = aggiungiGiorniIso(oggiCorrente, 1);
+    tuttiIGiorni.add(oggiCorrente);
+    tuttiIGiorni.add(aggiungiGiorniIso(oggiCorrente, 1));
 
-    if (!mappa.has(oggiCorrente)) mappa.set(oggiCorrente, new Set());
-    if (!mappa.has(domani)) mappa.set(domani, new Set());
+    const giorni = [...tuttiIGiorni].sort().slice(0, 20);
+    const mappa = new Map();
 
-    const giorni = [...mappa.keys()].sort().slice(0, 20);
+    eventiDellaCategoria.forEach((evento) => {
+      prossimeOccorrenze(evento, oggiCorrente, 8).forEach((iso) => {
+        if (!iso) return;
+        if (!mappa.has(iso)) mappa.set(iso, new Set());
+        mappa.get(iso).add(evento.id);
+      });
+    });
+
     const conteggi = new Map();
 
     giorni.forEach((iso) =>
@@ -1236,59 +1510,82 @@ function CentroEventi({
     );
 
     return { giorniDisponibili: giorni, conteggioGiorni: conteggi };
-  }, [eventi, oggiCorrente]);
+  }, [eventi, eventiDellaCategoria, oggiCorrente]);
 
-  const eventiFiltrati = useMemo(
-    () =>
-      eventi
-        .filter(
+  const testoRicercaEventi = ricercaEventi.trim().toLowerCase();
+
+  const eventiFiltrati = useMemo(() => {
+    const base = testoRicercaEventi
+      ? eventi.filter((evento) => {
+          const testo = [
+            evento.titolo,
+            evento.luogo,
+            descrizioneConFonte(evento, isAdmin),
+            ...categorieDiEvento(evento).map((id) =>
+              nomeCategoria(id)
+            )
+          ]
+            .join(" ")
+            .toLowerCase();
+
+          return testo.includes(testoRicercaEventi);
+        })
+      : eventi.filter(
           (evento) =>
             (categoriaAttiva === "tutte" ||
               categorieDiEvento(evento).includes(
                 categoriaAttiva
               )) &&
-            (giornoAttivo === "tutti" ||
-              eventoNelGiorno(evento, giornoAttivo))
+            eventoNelGiorno(evento, giornoAttivo)
+        );
+
+    return base
+      .map((evento) => ({
+        ...evento,
+        prossime: prossimeOccorrenze(
+          evento,
+          oggiCorrente,
+          6
         )
-        .map((evento) => ({
-          ...evento,
-          prossime: prossimeOccorrenze(
-            evento,
-            oggiCorrente,
-            6
-          )
-        }))
-        .sort((a, b) => {
-          const attesaA = a.stato === "inAttesa" ? 0 : 1;
-          const attesaB = b.stato === "inAttesa" ? 0 : 1;
+      }))
+      .sort((a, b) => {
+        const dataA = a.prossime[0] || "9999-12-31";
+        const dataB = b.prossime[0] || "9999-12-31";
 
-          if (attesaA !== attesaB) return attesaA - attesaB;
+        if (dataA !== dataB) return dataA.localeCompare(dataB);
 
-          const dataA = a.prossime[0] || "9999-12-31";
-          const dataB = b.prossime[0] || "9999-12-31";
+        const oraA = String(a.ora || "99:99");
+        const oraB = String(b.ora || "99:99");
 
-          if (dataA !== dataB) return dataA.localeCompare(dataB);
+        if (oraA !== oraB) return oraA.localeCompare(oraB);
 
-          return String(a.titolo || "").localeCompare(
-            String(b.titolo || ""),
-            "it"
-          );
-        }),
-    [eventi, categoriaAttiva, giornoAttivo, oggiCorrente]
+        return String(a.titolo || "").localeCompare(
+          String(b.titolo || ""),
+          "it"
+        );
+      });
+  }, [
+    eventi,
+    categoriaAttiva,
+    giornoAttivo,
+    oggiCorrente,
+    testoRicercaEventi,
+    isAdmin,
+    nomeCategoria
+  ]);
+
+  const eventiPerMappa = useMemo(
+    () =>
+      eventiFiltrati.map((evento) => ({
+        ...evento,
+        descrizione: descrizioneConFonte(evento, isAdmin)
+      })),
+    [eventiFiltrati, isAdmin]
   );
 
   const eventiInAttesa = useMemo(
     () => eventi.filter((evento) => evento.stato === "inAttesa"),
     [eventi]
-  );
-
-  /* Gli eventi non ancora approvati restano nella lista, non sulla mappa. */
-  const eventiMappa = useMemo(
-    () =>
-      eventiFiltrati.filter(
-        (evento) => evento.stato !== "inAttesa"
-      ),
-    [eventiFiltrati]
   );
 
   const anteprimaDate = useMemo(() => {
@@ -1309,7 +1606,7 @@ function CentroEventi({
 
     const nuovo = eventoVuoto(iniziale);
 
-    if (giornoAttivo !== "tutti") {
+    if (dataDaIso(giornoAttivo)) {
       nuovo.data = giornoAttivo;
     }
 
@@ -1342,6 +1639,7 @@ function CentroEventi({
         evento.luogo && luogoLat !== null && luogoLon !== null
       ),
       descrizione: evento.descrizione || "",
+      assegnaA: evento.autoreId || "",
       ripetizioni: Array.isArray(evento.ripetizioni)
         ? evento.ripetizioni.map((regola) => ({
             tipo: regola.tipo || "giornaliera",
@@ -1557,7 +1855,10 @@ function CentroEventi({
             eventoInModifica === "nuovo"
               ? ""
               : eventoInModifica,
-          evento: dati
+          evento: dati,
+          ...(isAdmin && eventoInModifica !== "nuovo"
+            ? { assegnaA: form.assegnaA || "" }
+            : {})
         })
       });
 
@@ -1595,13 +1896,6 @@ function CentroEventi({
   };
 
   const reagisciEvento = async (evento, azione) => {
-    if (!utente?.uid) {
-      if (typeof onRichiediAccesso === "function") {
-        onRichiediAccesso();
-      }
-      return;
-    }
-
     if (!evento?.id || reazioneInCorso === evento.id) return;
 
     if (!utente?.uid) {
@@ -1635,6 +1929,11 @@ function CentroEventi({
                 dislike: Number(dati.dislike) || 0,
                 segnalazioni:
                   Number(dati.segnalazioni) || 0,
+                segnalazioniDettagli: Array.isArray(
+                  dati.segnalazioniDettagli
+                )
+                  ? dati.segnalazioniDettagli
+                  : voce.segnalazioniDettagli,
                 mioLike: Boolean(dati.mioLike),
                 mioDislike: Boolean(dati.mioDislike),
                 miaSegnalazione: Boolean(
@@ -1792,6 +2091,148 @@ function CentroEventi({
       );
     } finally {
       setPropostaInCorso(false);
+    }
+  };
+
+  const apriSegnalazione = (evento) => {
+    if (!utente?.uid) {
+      if (typeof onRichiediAccesso === "function") {
+        onRichiediAccesso();
+      }
+      return;
+    }
+
+    const mia = (evento.segnalazioniDettagli || []).find(
+      (voce) => voce.mia
+    );
+
+    setErroreSegnalazione("");
+    setSegnalazioneEvento({
+      id: evento.id,
+      titolo: evento.titolo || "",
+      motivo: mia?.motivo || "",
+      giaSegnalato: Boolean(evento.miaSegnalazione)
+    });
+  };
+
+  const inviaSegnalazione = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+    if (!segnalazioneEvento?.id || salvandoSegnalazione) return;
+
+    const motivo = String(
+      segnalazioneEvento.motivo || ""
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (motivo.length < 3) {
+      setErroreSegnalazione(
+        "Scrivi la motivazione della segnalazione (almeno 3 caratteri)."
+      );
+      return;
+    }
+
+    setErroreSegnalazione("");
+    setSalvandoSegnalazione(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/reazione",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: segnalazioneEvento.id,
+            azione: "segnala",
+            motivo
+          })
+        }
+      );
+      const idEvento = segnalazioneEvento.id;
+
+      setEventi((precedenti) =>
+        precedenti.map((voce) =>
+          voce.id === idEvento
+            ? {
+                ...voce,
+                segnalazioni:
+                  Number(dati.segnalazioni) || 0,
+                segnalazioniDettagli: Array.isArray(
+                  dati.segnalazioniDettagli
+                )
+                  ? dati.segnalazioniDettagli
+                  : voce.segnalazioniDettagli,
+                miaSegnalazione: Boolean(
+                  dati.miaSegnalazione
+                )
+              }
+            : voce
+        )
+      );
+      setSegnalazioneEvento(null);
+    } catch (erroreInvioSegnalazione) {
+      console.error(
+        "Errore nell'invio della segnalazione:",
+        erroreInvioSegnalazione
+      );
+      setErroreSegnalazione(
+        erroreInvioSegnalazione.message ||
+          "Non è stato possibile inviare la segnalazione. Riprova."
+      );
+    } finally {
+      setSalvandoSegnalazione(false);
+    }
+  };
+
+  const rimuoviSegnalazione = async () => {
+    if (!segnalazioneEvento?.id || salvandoSegnalazione) return;
+
+    setErroreSegnalazione("");
+    setSalvandoSegnalazione(true);
+
+    try {
+      const dati = await chiamaWorkerEventi(
+        "/eventi/reazione",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            id: segnalazioneEvento.id,
+            azione: "annulla-segnala"
+          })
+        }
+      );
+      const idEvento = segnalazioneEvento.id;
+
+      setEventi((precedenti) =>
+        precedenti.map((voce) =>
+          voce.id === idEvento
+            ? {
+                ...voce,
+                segnalazioni:
+                  Number(dati.segnalazioni) || 0,
+                segnalazioniDettagli: Array.isArray(
+                  dati.segnalazioniDettagli
+                )
+                  ? dati.segnalazioniDettagli
+                  : voce.segnalazioniDettagli,
+                miaSegnalazione: Boolean(
+                  dati.miaSegnalazione
+                )
+              }
+            : voce
+        )
+      );
+      setSegnalazioneEvento(null);
+    } catch (erroreRimozioneSegnalazione) {
+      console.error(
+        "Errore nella rimozione della segnalazione:",
+        erroreRimozioneSegnalazione
+      );
+      setErroreSegnalazione(
+        erroreRimozioneSegnalazione.message ||
+          "Non è stato possibile rimuovere la segnalazione."
+      );
+    } finally {
+      setSalvandoSegnalazione(false);
     }
   };
 
@@ -1972,7 +2413,7 @@ function CentroEventi({
 
       setCartellaDrive(dati?.cartellaDrive || link);
       setEsitoCartella(
-        "Cartella salvata. Il controllo automatico parte ogni giorno alle 8, anche se l'IA non è disponibile."
+        "Cartella salvata. Il controllo automatico parte ogni giorno alle 8."
       );
     } catch (erroreCartellaSalvataggio) {
       console.error(
@@ -2271,6 +2712,12 @@ function CentroEventi({
         setCategoriaAttiva("tutte");
       }
 
+      setModificheCategorie((precedenti) => {
+        const nuovo = { ...precedenti };
+        delete nuovo[categoria.id];
+        return nuovo;
+      });
+      setErroreCategorieModifica("");
       await caricaDati();
     } catch (erroreCategoria) {
       console.error(
@@ -2283,17 +2730,45 @@ function CentroEventi({
     }
   };
 
-  const salvaEmojiCategoria = async (categoria) => {
-    if (!categoria?.id || salvandoEmoji) return;
+  const salvaCategoriaModificata = async (categoria) => {
+    if (!categoria?.id || salvandoCategoria) return;
 
-    setErroreEmoji("");
-    setSalvandoEmoji(categoria.id);
-
+    setErroreCategorieModifica("");
+    const modifiche = modificheCategorie[categoria.id] || {};
+    const nome = String(
+      modifiche.nome !== undefined
+        ? modifiche.nome
+        : categoria.nome || ""
+    )
+      .trim()
+      .slice(0, 40);
     const emoji = String(
-      emojiInModifica[categoria.id] ??
-        categoria.emoji ??
-        ""
+      modifiche.emoji !== undefined
+        ? modifiche.emoji
+        : categoria.emoji || ""
     ).trim();
+
+    if (!nome) {
+      setErroreCategorieModifica(
+        "Scrivi un nome per la categoria."
+      );
+      return;
+    }
+
+    const duplicata = categorie.some(
+      (altra) =>
+        altra.id !== categoria.id &&
+        altra.nome.toLowerCase() === nome.toLowerCase()
+    );
+
+    if (duplicata) {
+      setErroreCategorieModifica(
+        "Esiste già un'altra categoria con questo nome."
+      );
+      return;
+    }
+
+    setSalvandoCategoria(categoria.id);
 
     try {
       await chiamaWorkerEventi(
@@ -2302,73 +2777,27 @@ function CentroEventi({
           method: "POST",
           body: JSON.stringify({
             id: categoria.id,
-            nome: categoria.nome,
+            nome,
             emoji
           })
         }
       );
-      setEmojiInModifica((precedenti) => {
+      setModificheCategorie((precedenti) => {
         const nuovo = { ...precedenti };
         delete nuovo[categoria.id];
         return nuovo;
       });
       await caricaDati();
-    } catch (erroreSalvataggioEmoji) {
+    } catch (erroreSalvataggioCategoria) {
       console.error(
-        "Errore nel salvataggio dell'emoji:",
-        erroreSalvataggioEmoji
+        "Errore nel salvataggio della categoria:",
+        erroreSalvataggioCategoria
       );
-      setErroreEmoji(
-        "Non è stato possibile salvare l'emoji. Riprova."
+      setErroreCategorieModifica(
+        "Non è stato possibile salvare la categoria. Riprova."
       );
     } finally {
-      setSalvandoEmoji("");
-    }
-  };
-
-  const salvaDescrizioneCategoria = async (categoria) => {
-    if (!categoria?.id || salvandoDescrizione) return;
-
-    setErroreDescrizione("");
-    setSalvandoDescrizione(categoria.id);
-
-    const descrizione = String(
-      descrizioniInModifica[categoria.id] ??
-        categoria.descrizione ??
-        ""
-    )
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 600);
-
-    try {
-      await chiamaWorkerEventi(
-        "/eventi/categorie/salva",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            id: categoria.id,
-            nome: categoria.nome,
-            descrizione
-          })
-        }
-      );
-      setDescrizioniInModifica((precedenti) => {
-        const nuovo = { ...precedenti };
-        delete nuovo[categoria.id];
-        return nuovo;
-      });
-      await caricaDati();
-    } catch (erroreSalvataggioDescrizione) {
-      console.error(
-        "Errore nel salvataggio del contenuto della categoria:",
-        erroreSalvataggioDescrizione
-      );
-      setErroreDescrizione(
-        "Non è stato possibile salvare il contenuto della categoria. Riprova."
-      );
-    } finally {
-      setSalvandoDescrizione("");
+      setSalvandoCategoria("");
     }
   };
 
@@ -2381,6 +2810,14 @@ function CentroEventi({
         }
       : {};
 
+  const fonteEventoInModifica =
+    isAdmin && eventoInModifica && eventoInModifica !== "nuovo"
+      ? String(
+          eventi.find((evento) => evento.id === eventoInModifica)
+            ?.fonte || ""
+        ).trim()
+      : "";
+
   return (
     <div
       className="eventi-pagina"
@@ -2391,41 +2828,155 @@ function CentroEventi({
       <div className="eventi-testa">
         <div className="eventi-testa-testi">
           <span className="eventi-eyebrow">
-            {ospite
-              ? "Ospite"
-              : etichettaRuolo === "admin"
-              ? "Solo admin"
-              : etichettaRuolo.charAt(0).toUpperCase() +
-                etichettaRuolo.slice(1)}
+            Spotted Bologna
           </span>
           <h1>Centro eventi</h1>
-          <p>
-            {ospite
-              ? "Swipe a destra per tornare indietro"
-              : "Swipe a destra per tornare alle chat"}
-          </p>
         </div>
+        <span className="eventi-testa-swipe">
+          {ospite
+            ? "Swipe a destra per tornare indietro"
+            : "Swipe a destra per tornare alle chat"}
+        </span>
       </div>
 
-      {errore && (
-        <p className="eventi-errore" role="alert">
-          {errore}
-        </p>
-      )}
+      <div className="eventi-scena">
+        <div className="eventi-mappa-sfondo" ref={mappaSezioneRef}>
+          <MappaEventi
+            eventi={eventiPerMappa}
+            nomeCategoria={nomeCategoria}
+            emojiCategoria={emojiPerCategoria}
+            eventoDaMostrare={eventoDaMostrareSullaMappa}
+            chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
+            onEventoSelezionato={scorriListaAllEvento}
+          />
+        </div>
+
+        <div className="eventi-sovrapposta is-alta">
+          <details className="eventi-ruolo">
+            <summary className="eventi-ruolo-barra">
+              <span className="eventi-ruolo-etichetta">
+                Accesso {etichettaRuolo}
+              </span>
+              <span
+                className="eventi-ruolo-freccia"
+                aria-hidden="true"
+              >
+                ▾
+              </span>
+            </summary>
+
+            <div className="eventi-ruolo-pannello">
+              <section className="eventi-sezione eventi-azioni-ruolo">
+                {(puoCreare ||
+                  (puoApprovare && eventiInAttesa.length > 0)) && (
+                  <div className="eventi-azioni-massa">
+                    {puoCreare && (
+                      <button
+                        type="button"
+                        className="eventi-btn eventi-btn-principale"
+                        onClick={apriNuovoEvento}
+                      >
+                        + Nuovo evento
+                      </button>
+                    )}
+
+                    {puoApprovare && eventiInAttesa.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="eventi-btn eventi-btn-principale"
+                          onClick={approvaTuttiEventi}
+                          disabled={Boolean(azioneMassiva)}
+                        >
+                          {azioneMassiva === "approva"
+                            ? "Approvazione..."
+                            : `✓ Approva tutti (${eventiInAttesa.length})`}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="eventi-btn eventi-btn-principale"
+                          onClick={eliminaTuttiEventi}
+                          disabled={Boolean(azioneMassiva)}
+                        >
+                          {azioneMassiva === "elimina"
+                            ? "Eliminazione..."
+                            : `🗑 Elimina tutti (${eventiInAttesa.length})`}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {puoApprovare && (
+                  <div className="eventi-ricerca">
+                    <input
+                      type="search"
+                      value={ricercaEventi}
+                      onChange={(evento) =>
+                        setRicercaEventi(evento.target.value)
+                      }
+                      placeholder="Cerca un evento per titolo, luogo o categoria"
+                      aria-label="Cerca eventi da modificare"
+                      maxLength={80}
+                    />
+
+                    {ricercaEventi && (
+                      <button
+                        type="button"
+                        className="eventi-ricerca-pulisci"
+                        aria-label="Cancella la ricerca"
+                        onClick={() => setRicercaEventi("")}
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {ruolo === "moderatore" && (
+                  <p className="eventi-aiuto">
+                    Puoi approvare o eliminare le proposte in
+                    attesa.
+                  </p>
+                )}
+                {!puoCreare && !puoApprovare && (
+                  <p className="eventi-aiuto">
+                    {ospite
+                      ? "Scopri gli eventi di Bologna. Accedi per mettere like, segnalare o proporre un gruppo."
+                      : "Scopri gli eventi di Bologna. Metti like, segnala o proponi un gruppo."}
+                  </p>
+                )}
+                {puoCollaborare && (
+                  <p className="eventi-aiuto">
+                    Puoi creare eventi e modificare solo quelli che
+                    hai creato tu. Il nuovo evento va in «Da
+                    controllare».
+                  </p>
+                )}
+                {isAdmin && (
+                  <p className="eventi-aiuto">
+                    Tocca un evento della lista per vederlo sulla
+                    mappa. Le proposte in attesa sono contrassegnate
+                    con «Da controllare».
+                  </p>
+                )}
+              </section>
 
       {isAdmin && (
       <section className="eventi-sezione eventi-auto">
         <div className="eventi-sezione-testa">
           <h2>CONTROLLI AUTOMATICI</h2>
-          <span className="eventi-auto-ogni">Ogni giorno alle 8</span>
+          <span className="eventi-auto-ogni">
+            Ogni giorno alle 8
+          </span>
         </div>
 
         <p className="eventi-aiuto">
-          Ogni giorno alle 8 il Worker controlla da solo i file della
-          cartella Google Drive, compresi i file Excel (.xlsx). Gli
-          eventi trovati arrivano tra gli eventi con l'etichetta «Da
-          controllare». Se l'IA non è disponibile, il controllo parte
-          lo stesso e riprova più tardi.
+          Ogni giorno alle 8 il Worker legge tutto il file Excel
+          della cartella Google Drive e crea gli eventi mancanti.
+          Gli eventi trovati arrivano tra gli eventi con l'etichetta
+          «Da controllare».
         </p>
 
         <div className="eventi-auto-riga">
@@ -2509,6 +3060,78 @@ function CentroEventi({
       {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
+          <h2>Approvazione automatica eventi</h2>
+          <span className="eventi-auto-ogni">
+            impostazioni live
+          </span>
+        </div>
+
+        <p className="eventi-aiuto">
+          Scegli se gli eventi entrano subito nel calendario oppure
+          vanno in «Da controllare». Le due opzioni sono separate.
+        </p>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={approvazioneDrive}
+          className={`community-switch-row ${
+            approvazioneDrive ? "is-on" : ""
+          }`}
+          onClick={() => cambiaApprovazioneEventi("drive")}
+          disabled={Boolean(salvandoApprovazione)}
+        >
+          <span className="community-switch-copy">
+            <strong>🟢 Eventi da Google Drive</strong>
+            <small>
+              {approvazioneDrive
+                ? "Approvazione automatica: entrano subito nel calendario"
+                : "Approvazione manuale: vanno in «Da controllare»"}
+            </small>
+          </span>
+
+          <span className="community-switch" aria-hidden="true">
+            <span />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="switch"
+          aria-checked={approvazioneCollaboratori}
+          className={`community-switch-row ${
+            approvazioneCollaboratori ? "is-on" : ""
+          }`}
+          onClick={() =>
+            cambiaApprovazioneEventi("collaboratori")
+          }
+          disabled={Boolean(salvandoApprovazione)}
+        >
+          <span className="community-switch-copy">
+            <strong>✍️ Eventi dei collaboratori</strong>
+            <small>
+              {approvazioneCollaboratori
+                ? "Approvazione automatica: gli eventi dei collaboratori entrano subito"
+                : "Approvazione manuale: vanno in «Da controllare»"}
+            </small>
+          </span>
+
+          <span className="community-switch" aria-hidden="true">
+            <span />
+          </span>
+        </button>
+
+        {erroreApprovazione && (
+          <p className="eventi-errore" role="alert">
+            {erroreApprovazione}
+          </p>
+        )}
+      </section>
+      )}
+
+      {isAdmin && (
+      <section className="eventi-sezione">
+        <div className="eventi-sezione-testa">
           <h2>Frasi per l'IA</h2>
         </div>
 
@@ -2562,166 +3185,144 @@ function CentroEventi({
       </section>
       )}
 
+      {isAdmin && (
       <section className="eventi-sezione">
         <div className="eventi-sezione-testa">
           <h2>Categorie</h2>
 
-          {isAdmin && (
-            <button
-              type="button"
-              className="eventi-btn"
-              onClick={() => {
-                setMostraNuovaCategoria(
-                  (valore) => !valore
-                );
-                setErroreCategoria("");
-              }}
-            >
-              {mostraNuovaCategoria
-                ? "Annulla"
-                : "+ Nuova categoria"}
-            </button>
-          )}
-        </div>
-
-        <FilaScorrevole
-          className="eventi-categorie"
-          role="group"
-          aria-label="Filtra per categoria"
-        >
           <button
             type="button"
-            className={`eventi-categoria${
-              categoriaAttiva === "tutte"
-                ? " is-attiva"
-                : ""
-            }`}
-            onClick={() => setCategoriaAttiva("tutte")}
+            className="eventi-btn"
+            onClick={() => {
+              setMostraNuovaCategoria(
+                (valore) => !valore
+              );
+              setErroreCategoria("");
+            }}
           >
-            Tutte
-            <span>{eventi.length}</span>
+            {mostraNuovaCategoria
+              ? "Annulla"
+              : "+ Nuova categoria"}
           </button>
+        </div>
 
-          {categorie.map((categoria) => (
-            <span
-              key={categoria.id}
-              className="eventi-categoria-wrap"
-            >
-              <button
-                type="button"
-                className={`eventi-categoria${
-                  categoriaAttiva === categoria.id
-                    ? " is-attiva"
-                    : ""
-                }`}
-                onClick={() =>
-                  setCategoriaAttiva(categoria.id)
-                }
-              >
-                {categoria.emoji
-                  ? `${categoria.emoji} `
-                  : ""}
-                {categoria.nome}
-                <span>
-                  {conteggioPerCategoria.get(categoria.id) ||
-                    0}
-                </span>
-              </button>
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  className="eventi-categoria-rimuovi"
-                  aria-label={`Rimuovi categoria ${categoria.nome}`}
-                  onClick={() =>
-                    eliminaCategoria(categoria)
-                  }
-                >
-                  ×
-                </button>
-              )}
-            </span>
-          ))}
-        </FilaScorrevole>
-
-        {isAdmin && categorie.length > 0 && (
+        {categorie.length > 0 && (
           <details className="eventi-emoji-modifica">
             <summary>
-              ✏️ Modifica emoji delle categorie
+              ✏️ Modifica categorie
             </summary>
 
             <p className="eventi-aiuto">
-              Le emoji compaiono sui segnaposto della mappa. Se un
-              evento ha due categorie, compaiono tutte e due.
+              Puoi cambiare nome ed emoji di tutte le categorie,
+              anche quelle predefinite, o eliminarne una. Le emoji
+              compaiono sui segnaposto della mappa: se un evento ha
+              due categorie, compaiono tutte e due.
             </p>
 
             <div className="eventi-emoji-elenco">
               {categorie.map((categoria) => {
-                const valore =
-                  emojiInModifica[categoria.id] !==
-                  undefined
-                    ? emojiInModifica[categoria.id]
+                const modifiche =
+                  modificheCategorie[categoria.id] || {};
+                const nomeValore =
+                  modifiche.nome !== undefined
+                    ? modifiche.nome
+                    : categoria.nome || "";
+                const emojiValore =
+                  modifiche.emoji !== undefined
+                    ? modifiche.emoji
                     : categoria.emoji || "";
+                const inSalvataggio =
+                  salvandoCategoria === categoria.id;
 
                 return (
                   <form
                     key={categoria.id}
-                    className="eventi-emoji-riga"
+                    className="eventi-emoji-riga eventi-categoria-riga"
                     onSubmit={(eventoModulo) => {
                       eventoModulo.preventDefault();
-                      salvaEmojiCategoria(categoria);
+                      salvaCategoriaModificata(categoria);
                     }}
                   >
-                    <span className="eventi-emoji-nome">
-                      {categoria.nome}
-                    </span>
+                    <input
+                      type="text"
+                      className="eventi-categoria-nome-input"
+                      value={nomeValore}
+                      onChange={(eventoInput) =>
+                        setModificheCategorie(
+                          (precedenti) => ({
+                            ...precedenti,
+                            [categoria.id]: {
+                              ...(precedenti[
+                                categoria.id
+                              ] || {}),
+                              nome: eventoInput.target.value
+                            }
+                          })
+                        )
+                      }
+                      placeholder="Nome categoria"
+                      maxLength={40}
+                      aria-label={`Nome della categoria ${categoria.nome}`}
+                      disabled={inSalvataggio}
+                    />
 
                     <input
                       type="text"
                       className="eventi-emoji-input"
-                      value={valore}
+                      value={emojiValore}
                       onChange={(eventoInput) =>
-                        setEmojiInModifica(
+                        setModificheCategorie(
                           (precedenti) => ({
                             ...precedenti,
-                            [categoria.id]:
-                              eventoInput.target.value
+                            [categoria.id]: {
+                              ...(precedenti[
+                                categoria.id
+                              ] || {}),
+                              emoji: eventoInput.target.value
+                            }
                           })
                         )
                       }
                       placeholder="📍"
                       maxLength={16}
                       aria-label={`Emoji per ${categoria.nome}`}
-                      disabled={
-                        salvandoEmoji === categoria.id
-                      }
+                      disabled={inSalvataggio}
                     />
 
                     <button
                       type="submit"
                       className="eventi-btn"
-                      disabled={
-                        salvandoEmoji === categoria.id
-                      }
+                      disabled={inSalvataggio}
                     >
-                      {salvandoEmoji === categoria.id
-                        ? "Salvo..."
-                        : "Salva"}
+                      {inSalvataggio ? "Salvo..." : "Salva"}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="eventi-emoji-elimina"
+                      aria-label={`Elimina categoria ${categoria.nome}`}
+                      title="Elimina categoria"
+                      onClick={() =>
+                        eliminaCategoria(categoria)
+                      }
+                      disabled={inSalvataggio}
+                    >
+                      🗑
                     </button>
                   </form>
                 );
               })}
             </div>
 
-            {erroreEmoji && (
+            {erroreCategorieModifica && (
               <p className="eventi-errore" role="alert">
-                {erroreEmoji}
+                {erroreCategorieModifica}
               </p>
             )}
           </details>
         )}
 
-        {isAdmin && mostraNuovaCategoria && (
+        {mostraNuovaCategoria && (
           <form
             className="eventi-nuova-categoria"
             onSubmit={aggiungiCategoria}
@@ -2751,153 +3352,7 @@ function CentroEventi({
           </p>
         )}
       </section>
-
-      {isAdmin && categorie.length > 0 && (
-        <section className="eventi-sezione eventi-categorie-ia">
-          <div className="eventi-sezione-testa">
-            <h2>Cosa contengono le categorie</h2>
-
-            <button
-              type="button"
-              className="eventi-btn"
-              onClick={() =>
-                setMostraContenutiCategorie(
-                  (valore) => !valore
-                )
-              }
-            >
-              {mostraContenutiCategorie
-                ? "Nascondi"
-                : "Mostra"}
-            </button>
-          </div>
-
-          <p className="eventi-aiuto">
-            Scrivi cosa include ogni categoria. L'IA legge questi
-            testi per scegliere la categoria giusta quando crea gli
-            eventi automatici. Puoi modificarli e salvarli: valgono
-            subito per i controlli successivi.
-          </p>
-
-          {mostraContenutiCategorie && (
-            <div className="eventi-contenuti-elenco">
-              {categorie.map((categoria) => {
-                const valore =
-                  descrizioniInModifica[categoria.id] !==
-                  undefined
-                    ? descrizioniInModifica[categoria.id]
-                    : categoria.descrizione || "";
-
-                return (
-                  <form
-                    key={categoria.id}
-                    className="eventi-contenuto-riga"
-                    onSubmit={(eventoModulo) => {
-                      eventoModulo.preventDefault();
-                      salvaDescrizioneCategoria(categoria);
-                    }}
-                  >
-                    <label
-                      className="eventi-contenuto-nome"
-                      htmlFor={`contenuto-categoria-${categoria.id}`}
-                    >
-                      {categoria.emoji
-                        ? `${categoria.emoji} `
-                        : ""}
-                      {categoria.nome}
-                    </label>
-
-                    <textarea
-                      id={`contenuto-categoria-${categoria.id}`}
-                      value={valore}
-                      onChange={(eventoInput) =>
-                        setDescrizioniInModifica(
-                          (precedenti) => ({
-                            ...precedenti,
-                            [categoria.id]:
-                              eventoInput.target.value
-                          })
-                        )
-                      }
-                      placeholder="Scrivi gli argomenti di questa categoria..."
-                      rows={2}
-                      maxLength={600}
-                      disabled={
-                        salvandoDescrizione === categoria.id
-                      }
-                    />
-
-                    <div className="eventi-contenuto-azioni">
-                      <span>{valore.length}/600</span>
-
-                      <button
-                        type="submit"
-                        className="eventi-btn"
-                        disabled={
-                          salvandoDescrizione === categoria.id
-                        }
-                      >
-                        {salvandoDescrizione === categoria.id
-                          ? "Salvo..."
-                          : "Salva contenuto"}
-                      </button>
-                    </div>
-                  </form>
-                );
-              })}
-            </div>
-          )}
-
-          {erroreDescrizione && (
-            <p className="eventi-errore" role="alert">
-              {erroreDescrizione}
-            </p>
-          )}
-        </section>
       )}
-
-      <section className="eventi-sezione">
-        <div className="eventi-sezione-testa">
-          <h2>Giorno</h2>
-        </div>
-
-        <FilaScorrevole
-          className="eventi-categorie"
-          role="group"
-          aria-label="Filtra per giorno"
-        >
-          <button
-            type="button"
-            className={`eventi-categoria${
-              giornoAttivo === "tutti" ? " is-attiva" : ""
-            }`}
-            aria-pressed={giornoAttivo === "tutti"}
-            onClick={() => setGiornoAttivo("tutti")}
-          >
-            Tutti
-            <span>{eventi.length}</span>
-          </button>
-
-          {giorniDisponibili.map((iso) => (
-            <button
-              key={iso}
-              type="button"
-              className={`eventi-categoria${
-                giornoAttivo === iso ? " is-attiva" : ""
-              }`}
-              aria-pressed={giornoAttivo === iso}
-              onClick={() =>
-                setGiornoAttivo(
-                  giornoAttivo === iso ? "tutti" : iso
-                )
-              }
-            >
-              {etichettaGiornoBreve(iso, oggiCorrente)}
-              <span>{conteggioGiorni.get(iso) || 0}</span>
-            </button>
-          ))}
-        </FilaScorrevole>
-      </section>
 
       {isAdmin && (
       <section className="eventi-sezione">
@@ -3107,101 +3562,114 @@ function CentroEventi({
       </section>
       )}
 
-      {isAdmin && (
-        <section
-          ref={mappaSezioneRef}
-          className="eventi-sezione eventi-mappa-sezione"
-        >
-          <div className="eventi-sezione-testa">
-            <h2>🗺️ Mappa eventi</h2>
-            <span className="eventi-mappa-solo-admin">
-              Solo admin
-            </span>
-          </div>
+            </div>
+          </details>
 
-          <p className="eventi-aiuto">
-            Vedi sulla mappa gli eventi approvati in programma per la
-            categoria e il giorno scelti. Gli eventi ancora da
-            approvare non compaiono sulla mappa. Gli indirizzi già
-            verificati sono esatti; gli altri vengono cercati dal
-            testo del luogo.
-          </p>
+          <div
+            className="eventi-filtri"
+            role="group"
+            aria-label="Filtri degli eventi"
+          >
+            <FilaScorrevole
+              className="eventi-categorie eventi-filtri-riga"
+              role="group"
+              aria-label="Filtra per giorno"
+            >
+              {giorniDisponibili.map((iso) => (
+                <button
+                  key={iso}
+                  type="button"
+                  className={`eventi-categoria eventi-filtro-chip${
+                    giornoAttivo === iso ? " is-attiva" : ""
+                  }`}
+                  aria-pressed={giornoAttivo === iso}
+                  onClick={() => setGiornoAttivo(iso)}
+                >
+                  {etichettaGiornoBreve(iso, oggiCorrente)}
+                  <span>
+                    {conteggioGiorni.get(iso) || 0}
+                  </span>
+                </button>
+              ))}
+            </FilaScorrevole>
 
-          <MappaEventi
-            eventi={eventiMappa}
-            nomeCategoria={nomeCategoria}
-            emojiCategoria={emojiPerCategoria}
-            eventoDaMostrare={eventoDaMostrareSullaMappa}
-          />
-        </section>
-      )}
-
-      <section className="eventi-sezione">
-        <div className="eventi-sezione-testa">
-          <h2>
-            Eventi
-            {categoriaAttiva !== "tutte" &&
-              ` · ${nomeCategoria(categoriaAttiva)}`}
-            {giornoAttivo !== "tutti" &&
-              ` · ${etichettaGiornoBreve(
-                giornoAttivo,
-                oggiCorrente
-              )}`}
-          </h2>
-
-          <div className="eventi-testa-azioni">
-            {isAdmin && (
-              <span className="eventi-totale-eventi">
-                Eventi totali:{" "}
-                <strong>{eventi.length}</strong>
-              </span>
-            )}
-
-            {puoCreare && (
+            <FilaScorrevole
+              className="eventi-categorie eventi-filtri-riga"
+              role="group"
+              aria-label="Filtra per categoria"
+            >
               <button
                 type="button"
-                className="eventi-btn eventi-btn-principale"
-                onClick={apriNuovoEvento}
+                className={`eventi-categoria eventi-filtro-chip${
+                  categoriaAttiva === "tutte"
+                    ? " is-attiva"
+                    : ""
+                }`}
+                aria-pressed={categoriaAttiva === "tutte"}
+                onClick={() => setCategoriaAttiva("tutte")}
               >
-                + Nuovo evento
+                Tutte
+                <span>{eventiDelGiorno.length}</span>
               </button>
-            )}
+
+              {categorie.map((categoria) => (
+                <button
+                  key={categoria.id}
+                  type="button"
+                  className={`eventi-categoria eventi-filtro-chip${
+                    categoriaAttiva === categoria.id
+                      ? " is-attiva"
+                      : ""
+                  }`}
+                  aria-pressed={categoriaAttiva === categoria.id}
+                  onClick={() =>
+                    setCategoriaAttiva(categoria.id)
+                  }
+                >
+                  {categoria.emoji
+                    ? `${categoria.emoji} `
+                    : ""}
+                  {categoria.nome}
+                  <span>
+                    {conteggioPerCategoria.get(categoria.id) ||
+                      0}
+                  </span>
+                </button>
+              ))}
+            </FilaScorrevole>
           </div>
+
+          {errore && (
+            <p
+              className="eventi-errore eventi-errore-mappa"
+              role="alert"
+            >
+              {errore}
+            </p>
+          )}
         </div>
 
-        <p className="eventi-aiuto">
-          Gli eventi passati senza ripetizioni vengono eliminati
-          automaticamente. Gli eventi con ripetizioni restano.
-          {isAdmin
-            ? " Tocca un evento approvato per vederlo sulla mappa."
-            : ""}
-        </p>
+        <div className="eventi-sovrapposta is-bassa">
+          <div className="eventi-lista-testa">
+            <h2>
+              {etichettaGiornoBreve(
+                giornoAttivo,
+                oggiCorrente
+              )}
+              {categoriaAttiva !== "tutte"
+                ? ` · ${nomeCategoria(categoriaAttiva)}`
+                : ""}
+              <span className="eventi-lista-numero">
+                {eventiFiltrati.length}
+              </span>
+            </h2>
 
-        {puoApprovare && eventiInAttesa.length > 0 && (
-          <div className="eventi-azioni-massa">
-            <button
-              type="button"
-              className="eventi-btn eventi-btn-principale"
-              onClick={approvaTuttiEventi}
-              disabled={Boolean(azioneMassiva)}
-            >
-              {azioneMassiva === "approva"
-                ? "Approvazione..."
-                : `✓ Approva tutti (${eventiInAttesa.length})`}
-            </button>
-
-            <button
-              type="button"
-              className="eventi-btn eventi-btn-principale"
-              onClick={eliminaTuttiEventi}
-              disabled={Boolean(azioneMassiva)}
-            >
-              {azioneMassiva === "elimina"
-                ? "Eliminazione..."
-                : `🗑 Elimina tutti (${eventiInAttesa.length})`}
-            </button>
+            {isAdmin && (
+              <span className="eventi-totale-eventi">
+                Totale <strong>{eventi.length}</strong>
+              </span>
+            )}
           </div>
-        )}
 
         {eventoInModifica &&
           createPortal(
@@ -3380,6 +3848,37 @@ function CentroEventi({
                 onSeleziona={selezionaLuogo}
               />
 
+              {isAdmin && eventoInModifica !== "nuovo" && (
+                <label className="eventi-campo is-largo">
+                  Proprietario (collaboratore)
+                  <select
+                    value={form.assegnaA || ""}
+                    onChange={(evento) =>
+                      cambiaCampo(
+                        "assegnaA",
+                        evento.target.value
+                      )
+                    }
+                  >
+                    <option value="">
+                      Nessuno (solo admin e moderatori)
+                    </option>
+                    {collaboratori.map((collaboratore) => (
+                      <option
+                        key={collaboratore.uid}
+                        value={collaboratore.uid}
+                      >
+                        {collaboratore.nome || collaboratore.uid}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="eventi-aiuto">
+                    Il collaboratore scelto potrà modificare questo
+                    evento dalla sua sezione.
+                  </span>
+                </label>
+              )}
+
               <label className="eventi-campo is-largo">
                 Descrizione
                 <textarea
@@ -3393,6 +3892,12 @@ function CentroEventi({
                   placeholder="Due righe per raccontare l'evento"
                   maxLength={600}
                 />
+                {fonteEventoInModifica && (
+                  <span className="eventi-aiuto">
+                    Fonte (visibile solo agli admin):{" "}
+                    {fonteEventoInModifica}
+                  </span>
+                )}
               </label>
             </div>
 
@@ -3619,20 +4124,14 @@ function CentroEventi({
           </p>
         )}
 
-        {ruolo === "moderatore" && (
-          <p className="eventi-aiuto">
-            Puoi approvare o eliminare le proposte in attesa.
-          </p>
-        )}
-
         {!caricamento && eventiFiltrati.length === 0 && (
           <p className="eventi-vuoto">
             {categoriaAttiva !== "tutte" ||
-            giornoAttivo !== "tutti"
+            giornoAttivo !== oggiCorrente
               ? "Nessun evento con questi filtri."
-              : "Nessun evento in questa categoria."}
+              : "Nessun evento in programma oggi."}
             {puoCreare
-              ? " Tocca «+ Nuovo evento» per aggiungerne uno."
+              ? " Apri il riquadro in alto per aggiungerne uno."
               : ""}
           </p>
         )}
@@ -3642,6 +4141,7 @@ function CentroEventi({
             {eventiFiltrati.map((evento) => (
               <article
                 key={evento.id}
+                data-evento-id={evento.id}
                 className={`evento-card${
                   evento.prossime.length === 0
                     ? " is-concluso"
@@ -3650,13 +4150,9 @@ function CentroEventi({
                   evento.stato === "inAttesa"
                     ? " is-in-attesa"
                     : ""
-                }${
-                  isAdmin && evento.stato !== "inAttesa"
-                    ? " is-selezionabile"
-                    : ""
-                }`}
+                }${isAdmin ? " is-selezionabile" : ""}`}
                 onClick={
-                  isAdmin && evento.stato !== "inAttesa"
+                  isAdmin
                     ? (clickEvent) => {
                         if (
                           clickEvent.target instanceof Element &&
@@ -3696,27 +4192,33 @@ function CentroEventi({
                     puoApprovare && (
                     <button
                       type="button"
+                      title="Approva"
+                      aria-label={`Approva ${evento.titolo}`}
                       onClick={() => approvaEvento(evento)}
                     >
-                      ✓ Approva
+                      ✓
                     </button>
                   )}
 
                   {puoModificareEvento(evento) && (
                     <button
                       type="button"
+                      title="Modifica"
+                      aria-label={`Modifica ${evento.titolo}`}
                       onClick={() => apriModifica(evento)}
                     >
-                      ✏️ Modifica
+                      ✏️
                     </button>
                   )}
 
                   {puoEliminareEvento(evento) && (
                     <button
                       type="button"
+                      title="Elimina"
+                      aria-label={`Elimina ${evento.titolo}`}
                       onClick={() => eliminaEvento(evento)}
                     >
-                      🗑 Elimina
+                      🗑
                     </button>
                   )}
                 </div>
@@ -3730,8 +4232,8 @@ function CentroEventi({
                 </p>
               )}
 
-              {evento.descrizione && (
-                <p>{evento.descrizione}</p>
+              {descrizioneConFonte(evento, isAdmin) && (
+                <p>{descrizioneConFonte(evento, isAdmin)}</p>
               )}
 
               <p className="evento-card-date">
@@ -3811,9 +4313,7 @@ function CentroEventi({
                       evento.miaSegnalazione
                     )}
                     disabled={reazioneInCorso === evento.id}
-                    onClick={() =>
-                      reagisciEvento(evento, "segnala")
-                    }
+                    onClick={() => apriSegnalazione(evento)}
                   >
                     🚩{" "}
                     <span>
@@ -3836,11 +4336,59 @@ function CentroEventi({
                     </button>
                   )}
                 </div>
+
+                {Array.isArray(evento.segnalazioniDettagli) &&
+                  evento.segnalazioniDettagli.length > 0 && (
+                    <div className="evento-segnalazioni">
+                      <strong>🚩 Segnalazioni</strong>
+                      <ul>
+                        {evento.segnalazioniDettagli.map(
+                          (segnalazione, indice) => (
+                            <li
+                              key={`${segnalazione.quando}-${indice}`}
+                            >
+                              <span>
+                                «{segnalazione.motivo}»
+                              </span>
+                              <small>
+                                {segnalazione.autore
+                                  ? `${segnalazione.autore} · `
+                                  : ""}
+                                {formattaSegnalazione(
+                                  segnalazione.quando
+                                )}
+                                {segnalazione.mia ? " · tua" : ""}
+                              </small>
+                            </li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  )}
               </article>
             ))}
           </FilaScorrevole>
         )}
-      </section>
+        </div>
+      </div>
+      {avvisoInformativo &&
+        createPortal(
+          <div
+            className="eventi-avviso-informativo"
+            role="status"
+            aria-live="polite"
+          >
+            <strong>
+              ⚠️ Controlla sempre i siti ufficiali
+            </strong>
+            <p>
+              Questa pagina è solo a scopo informativo. Verifica
+              sempre orari, luoghi e date sui siti ufficiali degli
+              organizzatori.
+            </p>
+          </div>,
+          document.body
+        )}
 
       {propostaEvento &&
         createPortal(
@@ -3947,6 +4495,107 @@ function CentroEventi({
           document.body
         )}
 
+      {segnalazioneEvento &&
+        createPortal(
+          <div
+            className="eventi-modale-sfondo"
+            onMouseDown={(evento) => {
+              if (evento.target === evento.currentTarget) {
+                setSegnalazioneEvento(null);
+              }
+            }}
+          >
+            <form
+              className="eventi-form eventi-modale eventi-modale-segnalazione"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Segnala evento"
+              onSubmit={inviaSegnalazione}
+            >
+              <div className="eventi-modale-testa">
+                <h3>🚩 Segnala evento</h3>
+
+                <button
+                  type="button"
+                  className="eventi-modale-chiudi"
+                  aria-label="Chiudi"
+                  onClick={() => setSegnalazioneEvento(null)}
+                  disabled={salvandoSegnalazione}
+                >
+                  ×
+                </button>
+              </div>
+
+              <p className="eventi-aiuto">
+                {segnalazioneEvento.titolo}
+              </p>
+
+              <label className="eventi-campo is-largo">
+                Motivazione della segnalazione
+                <textarea
+                  value={segnalazioneEvento.motivo}
+                  onChange={(evento) =>
+                    setSegnalazioneEvento((precedente) => ({
+                      ...precedente,
+                      motivo: evento.target.value
+                    }))
+                  }
+                  placeholder="Scrivi cosa non va o cosa va corretto..."
+                  rows={3}
+                  maxLength={300}
+                  disabled={salvandoSegnalazione}
+                  autoFocus
+                />
+              </label>
+
+              <p className="eventi-aiuto">
+                La motivazione resta attaccata all&apos;evento e si
+                vede in tempo reale.
+              </p>
+
+              {erroreSegnalazione && (
+                <p className="eventi-errore" role="alert">
+                  {erroreSegnalazione}
+                </p>
+              )}
+
+              <div className="eventi-form-azioni">
+                <button
+                  type="submit"
+                  className="eventi-salva"
+                  disabled={salvandoSegnalazione}
+                >
+                  {salvandoSegnalazione
+                    ? "Invio..."
+                    : segnalazioneEvento.giaSegnalato
+                    ? "Aggiorna segnalazione"
+                    : "Invia segnalazione"}
+                </button>
+
+                {segnalazioneEvento.giaSegnalato && (
+                  <button
+                    type="button"
+                    className="eventi-btn"
+                    onClick={rimuoviSegnalazione}
+                    disabled={salvandoSegnalazione}
+                  >
+                    Rimuovi segnalazione
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="eventi-btn"
+                  onClick={() => setSegnalazioneEvento(null)}
+                  disabled={salvandoSegnalazione}
+                >
+                  Annulla
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -710,7 +710,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     if (
       elemento &&
       elemento.closest(
-        ".maplibregl-map, .eventi-mappa-wrap, .eventi-mappa-sezione"
+        ".maplibregl-map, .eventi-mappa-wrap, .eventi-mappa-sezione, .eventi-sovrapposta, .eventi-ruolo, .eventi-ruolo-pannello"
       )
     ) {
       swipePagina.current = null;
@@ -1035,6 +1035,17 @@ const [
   approvalEnabledPhotos,
   setApprovalEnabledPhotos
 ] = useState(true);
+
+/* Approvazione automatica eventi: Google Drive e collaboratori. */
+const [
+  approvazioneEventiDrive,
+  setApprovazioneEventiDrive
+] = useState(false);
+
+const [
+  approvazioneEventiCollaboratori,
+  setApprovazioneEventiCollaboratori
+] = useState(false);
 
 const [
   mostraPropostaGruppo,
@@ -1962,6 +1973,14 @@ const caricaImpostazioni = async () => {
 
   setApprovalEnabledPhotos(
     snap.data().approvalEnabledPhotos ?? true
+  );
+
+  setApprovazioneEventiDrive(
+    snap.data().approvazioneAutomaticaEventiDrive ?? false
+  );
+
+  setApprovazioneEventiCollaboratori(
+    snap.data().approvazioneAutomaticaEventiCollaboratori ?? false
   );
 
   setInstagramAutoPublish(
@@ -5231,6 +5250,36 @@ async () => {
 
 };
 
+const toggleApprovazioneEventiDrive = async () => {
+
+  await updateDoc(
+    doc(db, "settings", "general"),
+    {
+      approvazioneAutomaticaEventiDrive:
+        !approvazioneEventiDrive
+    }
+  );
+
+  setApprovazioneEventiDrive(!approvazioneEventiDrive);
+
+};
+
+const toggleApprovazioneEventiCollaboratori = async () => {
+
+  await updateDoc(
+    doc(db, "settings", "general"),
+    {
+      approvazioneAutomaticaEventiCollaboratori:
+        !approvazioneEventiCollaboratori
+    }
+  );
+
+  setApprovazioneEventiCollaboratori(
+    !approvazioneEventiCollaboratori
+  );
+
+};
+
 const toggleInstagramAutoPublish =
 async () => {
 
@@ -8168,6 +8217,16 @@ return (
           toggleApprovalGroups={toggleApprovalGroups}
           approvalEnabledPhotos={approvalEnabledPhotos}
           toggleApprovalPhotos={toggleApprovalPhotos}
+          approvazioneEventiDrive={approvazioneEventiDrive}
+          approvazioneEventiCollaboratori={
+            approvazioneEventiCollaboratori
+          }
+          toggleApprovazioneEventiDrive={
+            toggleApprovazioneEventiDrive
+          }
+          toggleApprovazioneEventiCollaboratori={
+            toggleApprovazioneEventiCollaboratori
+          }
           manutenzioneAttiva={manutenzioneAttiva}
           manutenzioneInCorso={manutenzioneInCorso}
           toggleManutenzione={toggleManutenzione}

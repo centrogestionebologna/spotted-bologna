@@ -632,6 +632,10 @@ function CommunityDashboard({
   toggleApprovalPosts = () => {},
   toggleApprovalGroups = () => {},
   toggleApprovalPhotos = () => {},
+  approvazioneEventiDrive = false,
+  approvazioneEventiCollaboratori = false,
+  toggleApprovazioneEventiDrive = () => {},
+  toggleApprovazioneEventiCollaboratori = () => {},
   manutenzioneAttiva = false,
   manutenzioneInCorso = false,
   toggleManutenzione = () => {},
@@ -1438,6 +1442,80 @@ function CommunityDashboard({
 
             <p className="community-chart-note">
               Le modifiche sono immediate per tutti gli utenti.
+            </p>
+          </section>
+
+          <section className="community-card">
+            <div className="community-card-head">
+              <div>
+                <h3>Eventi</h3>
+                <span>
+                  Approvazione automatica degli eventi in ingresso
+                </span>
+              </div>
+
+              <span className="community-card-badge">
+                impostazioni live
+              </span>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={approvazioneEventiDrive}
+              className={`community-switch-row ${
+                approvazioneEventiDrive ? "is-on" : ""
+              }`}
+              onClick={toggleApprovazioneEventiDrive}
+            >
+              <span className="community-switch-copy">
+                <strong>🟢 Eventi da Google Drive</strong>
+                <small>
+                  {approvazioneEventiDrive
+                    ? "Approvazione automatica: entrano subito nel calendario"
+                    : "Approvazione manuale: vanno in «Da controllare»"}
+                </small>
+              </span>
+
+              <span
+                className="community-switch"
+                aria-hidden="true"
+              >
+                <span />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={approvazioneEventiCollaboratori}
+              className={`community-switch-row ${
+                approvazioneEventiCollaboratori ? "is-on" : ""
+              }`}
+              onClick={toggleApprovazioneEventiCollaboratori}
+            >
+              <span className="community-switch-copy">
+                <strong>✍️ Eventi dei collaboratori</strong>
+                <small>
+                  {approvazioneEventiCollaboratori
+                    ? "Approvazione automatica: gli eventi dei collaboratori entrano subito"
+                    : "Approvazione manuale: vanno in «Da controllare»"}
+                </small>
+              </span>
+
+              <span
+                className="community-switch"
+                aria-hidden="true"
+              >
+                <span />
+              </span>
+            </button>
+
+            <p className="community-chart-note">
+              Le due opzioni sono separate: puoi approvare in
+              automatico gli eventi del controllo Google Drive
+              senza approvare anche quelli inseriti a mano dai
+              collaboratori, o viceversa.
             </p>
           </section>
 
