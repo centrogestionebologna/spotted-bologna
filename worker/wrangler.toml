@@ -15,11 +15,6 @@ APP_URL = "https://spotted-bologna.centrogestionebologna.workers.dev"
 FIREBASE_PROJECT_ID = "spotted-bologna-official"
 SUPABASE_PROJECT_ID = "dxbpmroreeqzxexhfllj"
 
-# Ogni ora: l'ora italiana vera decide i compiti del giorno
-# (controllo Google Drive alle 8, riepiloghi alle 14, ecc.).
-[triggers]
-crons = ["0 * * * *"]
-
 [ai]
 binding = "AI"
 
