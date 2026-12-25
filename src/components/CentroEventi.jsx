@@ -1075,6 +1075,7 @@ function CentroEventi({
     useState("");
   const [propostaEvento, setPropostaEvento] = useState(null);
   const [propostaTesto, setPropostaTesto] = useState("");
+  const [propostaLike, setPropostaLike] = useState(10);
   const [propostaInCorso, setPropostaInCorso] = useState(false);
   const [propostaErrore, setPropostaErrore] = useState("");
   const [popupRegistrazione, setPopupRegistrazione] =
@@ -1996,6 +1997,7 @@ function CentroEventi({
 
     setPropostaErrore("");
     setPropostaTesto("");
+    setPropostaLike(10);
     setPropostaEvento(evento);
   };
 
@@ -2012,6 +2014,17 @@ function CentroEventi({
     }
 
     setPropostaErrore("");
+
+    /* Un gruppo nasce con almeno 3 utenti. */
+    const likeRichiesti = Math.floor(Number(propostaLike));
+
+    if (!Number.isFinite(likeRichiesti) || likeRichiesti < 3) {
+      setPropostaErrore(
+        "Servono almeno 3 like per creare un gruppo."
+      );
+      return;
+    }
+
     setPropostaInCorso(true);
 
     try {
@@ -2066,7 +2079,8 @@ function CentroEventi({
         groupName: String(evento.titolo || "Gruppo evento").slice(0, 60),
         text: testoProposta,
         groupLink: "",
-        requiredLikes: 10,
+        /* Like scelti dall'utente, minimo 3. */
+        requiredLikes: Math.max(3, likeRichiesti),
         authorId: utente.uid,
         createdAt: new Date().toISOString(),
         status: "published",
@@ -4542,10 +4556,29 @@ function CentroEventi({
                 />
               </label>
 
+              <label className="eventi-campo is-largo">
+                Numero minimo di like per aprire il gruppo
+                <input
+                  type="number"
+                  min="3"
+                  step="1"
+                  value={propostaLike}
+                  onChange={(evento) =>
+                    setPropostaLike(evento.target.value)
+                  }
+                  disabled={propostaInCorso}
+                />
+                <span className="eventi-aiuto">
+                  Puoi decidere tu quanti like servono. Minimo 3.
+                  Il gruppo resta nascosto fino a quel numero di
+                  like.
+                </span>
+              </label>
+
               <p className="eventi-aiuto">
                 ⏳ Stessa logica delle proposte gruppo: 7 giorni per
-                raggiungere 10 like, poi 7 giorni per usare la chat
-                del gruppo.
+                raggiungere {Math.max(3, Math.floor(Number(propostaLike)) || 10)}{" "}
+                like, poi 7 giorni per usare la chat del gruppo.
               </p>
 
               {propostaErrore && (
