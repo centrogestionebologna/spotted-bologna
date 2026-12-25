@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import CommentSection from "./CommentSection";
 import GroupChat from "./GroupChat";
 import { scaricaImmagineSpotted } from "../utils/immagineSpotted";
@@ -48,8 +49,23 @@ function Post({
   utenti = [],
   nickname = "",
 }) {
-  const [showLikes, setShowLikes] = useState(false);
+  const [popupLike, setPopupLike] = useState(false);
+  const [popupCommenti, setPopupCommenti] = useState(false);
   const [chatAperta, setChatAperta] = useState(false);
+
+  useEffect(() => {
+    if (!popupLike && !popupCommenti) return undefined;
+
+    const chiudiConEsc = (evento) => {
+      if (evento.key === "Escape") {
+        setPopupLike(false);
+        setPopupCommenti(false);
+      }
+    };
+
+    document.addEventListener("keydown", chiudiConEsc);
+    return () => document.removeEventListener("keydown", chiudiConEsc);
+  }, [popupLike, popupCommenti]);
 
   /*
    * Solo gli admin vedono chi ha scritto lo spotted e chi lo ha
@@ -497,16 +513,94 @@ const seguePost =
         </div>
       )}
 
-      {/* Contatori (solo post normali) */}
+      {/* Azioni in stile Instagram: like, commenti, segnala, condividi. */}
       {!isGroupProposal && user && (
-        <div className="interaction-bar">
-          <div className="interaction-left"></div>
-          <div
-            className="interaction-right"
-            onClick={() => setShowLikes(!showLikes)}
+        <div className="post-azioni" role="group" aria-label="Azioni dello spotted">
+          <button
+            type="button"
+            className={`post-azione${haMessoLike ? " is-attivo" : ""}`}
+            onClick={() => setPopupLike(true)}
+            aria-label={`Like: ${likesCount}`}
           >
-            {likesCount} like - {commentsCount} commenti
-          </div>
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="post-azione-icona">
+              <path
+                d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"
+                fill={haMessoLike ? "currentColor" : "none"}
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="post-azione-etichetta">Like</span>
+            {likesCount > 0 && (
+              <span className="post-azione-conteggio">{likesCount}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="post-azione"
+            onClick={() => setPopupCommenti(true)}
+            aria-label={`Commenti: ${commentsCount}`}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="post-azione-icona">
+              <path
+                d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="post-azione-etichetta">Commenti</span>
+            {commentsCount > 0 && (
+              <span className="post-azione-conteggio">{commentsCount}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`post-azione post-azione-segnala${
+              giaSegnalato ? " is-attivo is-segnalato" : ""
+            }`}
+            onClick={() => segnalaPost(post.id)}
+            aria-label={giaSegnalato ? "Spotted segnalato" : "Segnala spotted"}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="post-azione-icona">
+              <path
+                d="M4 22V4m0 0h13l-2.2 4L17 12H4"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="post-azione-etichetta">
+              {giaSegnalato ? "Segnalato" : "Segnala"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="post-azione"
+            onClick={condividi}
+            aria-label="Condividi spotted"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="post-azione-icona">
+              <path
+                d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="post-azione-etichetta">Condividi</span>
+          </button>
         </div>
       )}
 
@@ -516,19 +610,80 @@ const seguePost =
         </p>
       )}
 
-      {/* Lista di chi ha messo like */}
-      {user && showLikes && !isGroupProposal && (
-        <div className="like-panel" style={{ marginBottom: "20px" }}>
-          <strong>Hanno messo like:</strong>
-          {postLikes.map((like) => (
-            <div key={like.id}>{like.nickname}</div>
-          ))}
-        </div>
-      )}
+      {/* Popup dei like */}
+      {user &&
+        !isGroupProposal &&
+        popupLike &&
+        createPortal(
+          <div
+            className="post-popup-sfondo"
+            role="presentation"
+            onMouseDown={(evento) => {
+              if (evento.target === evento.currentTarget) {
+                setPopupLike(false);
+              }
+            }}
+          >
+            <div
+              className="post-popup post-popup-like"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Like dello spotted"
+            >
+              <div className="post-popup-testa">
+                <h4>
+                  <span className="post-popup-titolo-icona">❤️</span> Like
+                  <span className="post-popup-conteggio">{likesCount}</span>
+                </h4>
+                <button
+                  type="button"
+                  className="post-popup-chiudi"
+                  aria-label="Chiudi like"
+                  onClick={() => setPopupLike(false)}
+                >
+                  ×
+                </button>
+              </div>
 
-      {/* Commenti */}
+              <div className="post-popup-lista">
+                {postLikes.length === 0 ? (
+                  <p className="post-popup-vuoto">
+                    Ancora nessun like. Puoi essere il primo.
+                  </p>
+                ) : (
+                  postLikes.map((like) => (
+                    <div className="post-popup-like-riga" key={like.id}>
+                      <span className="post-popup-avatar" aria-hidden="true">
+                        {(like.nickname || "U").charAt(0).toUpperCase()}
+                      </span>
+                      <strong>{like.nickname || "Utente"}</strong>
+                      <span className="post-popup-like-pos">❤️</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="post-popup-piede">
+                <button
+                  type="button"
+                  className={`post-popup-like-btn${
+                    haMessoLike ? " is-attivo" : ""
+                  }`}
+                  onClick={() => toggleLike(post.id)}
+                >
+                  {haMessoLike ? "💔 Togli like" : "❤️ Metti like"}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Popup dei commenti */}
       {user && !isGroupProposal && (
         <CommentSection
+          aperto={popupCommenti}
+          onClose={() => setPopupCommenti(false)}
           post={post}
           comments={comments}
           user={user}

@@ -8,7 +8,9 @@ import {
 
 import { createPortal } from "react-dom";
 
-import { auth } from "../firebase";
+import { auth, db } from "../firebase";
+import { addDoc, collection } from "../datiSql";
+import { notificaPropostaGruppo } from "../services/pushSender";
 import MappaEventi from "./MappaEventi";
 import {
   CATEGORIE_PREDEFINITE,
@@ -36,8 +38,9 @@ const WORKER_URL =
 
 async function chiamaWorkerEventi(percorso, opzioni = {}) {
   const token = await auth.currentUser?.getIdToken();
+  const pubblico = percorso === "/eventi/dati";
 
-  if (!token) {
+  if (!token && !pubblico) {
     throw new Error("Sessione scaduta: rifai l'accesso.");
   }
 
@@ -46,7 +49,7 @@ async function chiamaWorkerEventi(percorso, opzioni = {}) {
     headers: {
       "Content-Type": "application/json",
       ...(opzioni.headers || {}),
-      Authorization: `Bearer ${token}`
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
     }
   });
 
@@ -883,11 +886,17 @@ function FilaScorrevole({
   );
 }
 
-function CentroEventi({ ruolo = "admin", utente = {} }) {
+function CentroEventi({
+  ruolo = "admin",
+  utente = {},
+  onRichiediAccesso = null,
+  onPropostaCreata = null
+}) {
   const isAdmin = ruolo === "admin";
   const puoApprovare = isAdmin || ruolo === "moderatore";
   const puoCollaborare = ruolo === "collaboratore";
   const puoCreare = isAdmin || puoCollaborare;
+  const ospite = !utente?.uid;
   const puoModificareEvento = (evento) =>
     isAdmin ||
     (puoCollaborare &&
@@ -896,6 +905,15 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const puoEliminareEvento = (evento) =>
     puoModificareEvento(evento) ||
     (ruolo === "moderatore" && evento?.stato === "inAttesa");
+  const etichettaRuolo = ospite
+    ? "ospite"
+    : isAdmin
+    ? "admin"
+    : ruolo === "moderatore"
+    ? "moderatore"
+    : ruolo === "collaboratore"
+    ? "collaboratore"
+    : "utente";
 
   const [eventi, setEventi] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
@@ -979,6 +997,10 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   const [salvataggio, setSalvataggio] = useState(false);
   const [azioneMassiva, setAzioneMassiva] = useState("");
 
+  const [propostaEvento, setPropostaEvento] = useState(null);
+  const [propostaTesto, setPropostaTesto] = useState("");
+  const [propostaInCorso, setPropostaInCorso] = useState(false);
+  const [propostaErrore, setPropostaErrore] = useState("");
   const mostraEventoSullaMappa = (evento) => {
     if (
       !isAdmin ||
@@ -1573,7 +1595,21 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
   };
 
   const reagisciEvento = async (evento, azione) => {
+    if (!utente?.uid) {
+      if (typeof onRichiediAccesso === "function") {
+        onRichiediAccesso();
+      }
+      return;
+    }
+
     if (!evento?.id || reazioneInCorso === evento.id) return;
+
+    if (!utente?.uid) {
+      if (typeof onRichiediAccesso === "function") {
+        onRichiediAccesso();
+      }
+      return;
+    }
 
     setErrore("");
     setReazioneInCorso(evento.id);
@@ -1618,6 +1654,144 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       );
     } finally {
       setReazioneInCorso("");
+    }
+  };
+
+  const apriPropostaGruppo = (evento) => {
+    if (!utente?.uid) {
+      if (typeof onRichiediAccesso === "function") {
+        onRichiediAccesso();
+      }
+      return;
+    }
+
+    setPropostaErrore("");
+    setPropostaTesto("");
+    setPropostaEvento(evento);
+  };
+
+  const inviaPropostaGruppo = async (eventoModulo) => {
+    eventoModulo.preventDefault();
+
+    if (!propostaEvento?.id || propostaInCorso) return;
+
+    if (!utente?.uid) {
+      if (typeof onRichiediAccesso === "function") {
+        onRichiediAccesso();
+      }
+      return;
+    }
+
+    setPropostaErrore("");
+    setPropostaInCorso(true);
+
+    try {
+      const evento = propostaEvento;
+      const descrizioneUtente = propostaTesto.trim();
+      const categorieNome = categorieDiEvento(evento)
+        .map((id) => nomeCategoria(id))
+        .filter(Boolean);
+      const dateEvento = (
+        Array.isArray(evento.prossime) && evento.prossime.length > 0
+          ? evento.prossime
+          : prossimeOccorrenze(evento, oggiIso(), 3)
+      )
+        .slice(0, 3)
+        .map(
+          (iso) =>
+            formattaDataIso(iso, true) +
+            (evento.ora
+              ? ` · ${evento.ora}${
+                  evento.oraFine ? `–${evento.oraFine}` : ""
+                }`
+              : "")
+        )
+        .join(" · ");
+
+      const righeEvento = [
+        `📅 ${evento.titolo || "Evento"}`,
+        dateEvento ? `🕒 ${dateEvento}` : "",
+        evento.luogo ? `📍 ${evento.luogo}` : "",
+        categorieNome.length
+          ? `🏷️ ${categorieNome.join(" · ")}`
+          : "",
+        evento.descrizione ? `\n${evento.descrizione}` : ""
+      ].filter(Boolean);
+
+      const testoProposta = [
+        ...righeEvento,
+        descrizioneUtente ? `\n${descrizioneUtente}` : ""
+      ]
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 1800);
+
+      /*
+       * Stessa logica delle proposte gruppo, ma approvazione
+       * automatica: il contenuto sono le informazioni dell'evento più
+       * la descrizione facoltativa scritta dall'utente.
+       */
+      const nuovaProposta = {
+        type: "groupProposal",
+        groupKind: "interno",
+        groupName: String(evento.titolo || "Gruppo evento").slice(0, 60),
+        text: testoProposta,
+        groupLink: "",
+        requiredLikes: 10,
+        authorId: utente.uid,
+        createdAt: new Date().toISOString(),
+        status: "published",
+        reports: 0,
+        reportedBy: [],
+        unlockedAt: null,
+        flagReason: null,
+        eventoCollegato: evento.id,
+        eventoInfo: {
+          id: evento.id,
+          titolo: evento.titolo || "",
+          data: evento.data || "",
+          ora: evento.ora || "",
+          oraFine: evento.oraFine || "",
+          luogo: evento.luogo || "",
+          categorie: categorieDiEvento(evento)
+        },
+        descrizioneUtente
+      };
+
+      const postRef = await addDoc(
+        collection(db, "posts"),
+        nuovaProposta
+      );
+
+      notificaPropostaGruppo(postRef.id).catch((erroreNotifica) => {
+        console.warn(
+          "Proposta gruppo evento pubblicata, notifica admin non inviata:",
+          erroreNotifica
+        );
+      });
+
+      if (typeof onPropostaCreata === "function") {
+        Promise.resolve(onPropostaCreata()).catch((errorePost) => {
+          console.warn(
+            "Proposta gruppo evento creata, feed non ricaricato:",
+            errorePost
+          );
+        });
+      }
+
+      setPropostaEvento(null);
+      setPropostaTesto("");
+      alert("Proposta gruppo pubblicata. La trovi negli spotted.");
+    } catch (erroreProposta) {
+      console.error(
+        "Errore nella pubblicazione della proposta gruppo:",
+        erroreProposta
+      );
+      setPropostaErrore(
+        "Non è stato possibile pubblicare la proposta. Riprova."
+      );
+    } finally {
+      setPropostaInCorso(false);
     }
   };
 
@@ -2217,14 +2391,19 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
       <div className="eventi-testa">
         <div className="eventi-testa-testi">
           <span className="eventi-eyebrow">
-            {isAdmin
+            {ospite
+              ? "Ospite"
+              : etichettaRuolo === "admin"
               ? "Solo admin"
-              : ruolo === "moderatore"
-              ? "Moderatore"
-              : "Collaboratore"}
+              : etichettaRuolo.charAt(0).toUpperCase() +
+                etichettaRuolo.slice(1)}
           </span>
           <h1>Centro eventi</h1>
-          <p>Swipe a destra per tornare alle chat</p>
+          <p>
+            {ospite
+              ? "Swipe a destra per tornare indietro"
+              : "Swipe a destra per tornare alle chat"}
+          </p>
         </div>
       </div>
 
@@ -3646,12 +3825,128 @@ function CentroEventi({ ruolo = "admin", utente = {} }) {
                       <strong>{evento.segnalazioni}</strong>
                     )}
                   </button>
+
+                  {evento.stato !== "inAttesa" && (
+                    <button
+                      type="button"
+                      className="evento-reazione is-proponi"
+                      onClick={() => apriPropostaGruppo(evento)}
+                    >
+                      👥 <span>Proponi gruppo</span>
+                    </button>
+                  )}
                 </div>
               </article>
             ))}
           </FilaScorrevole>
         )}
       </section>
+
+      {propostaEvento &&
+        createPortal(
+          <div
+            className="eventi-modale-sfondo"
+            onMouseDown={(evento) => {
+              if (evento.target === evento.currentTarget && !propostaInCorso) {
+                setPropostaEvento(null);
+              }
+            }}
+          >
+            <form
+              className="eventi-form eventi-modale eventi-modale-proposta"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Proponi gruppo per l'evento"
+              onSubmit={inviaPropostaGruppo}
+            >
+              <div className="eventi-modale-testa">
+                <h3>👥 Proponi gruppo per l'evento</h3>
+
+                <button
+                  type="button"
+                  className="eventi-modale-chiudi"
+                  aria-label="Chiudi"
+                  onClick={() => setPropostaEvento(null)}
+                  disabled={propostaInCorso}
+                >
+                  ×
+                </button>
+              </div>
+
+              <p className="eventi-aiuto">
+                Il gruppo usa le informazioni dell&apos;evento. Puoi
+                aggiungere una descrizione facoltativa. La proposta
+                viene pubblicata subito, senza approvazione.
+              </p>
+
+              <div className="evento-proposta-riepilogo">
+                <strong>{propostaEvento.titolo}</strong>
+                <span>
+                  {propostaEvento.luogo
+                    ? `📍 ${propostaEvento.luogo}`
+                    : "Evento di Bologna"}
+                  {propostaEvento.ora
+                    ? ` · 🕒 ${propostaEvento.ora}${
+                        propostaEvento.oraFine
+                          ? `–${propostaEvento.oraFine}`
+                          : ""
+                      }`
+                    : ""}
+                </span>
+              </div>
+
+              <label className="eventi-campo is-largo">
+                Descrizione facoltativa
+                <textarea
+                  value={propostaTesto}
+                  onChange={(evento) =>
+                    setPropostaTesto(evento.target.value)
+                  }
+                  placeholder="Perché vuoi creare questo gruppo? Aggiungi un messaggio per gli altri utenti..."
+                  rows={3}
+                  maxLength={400}
+                  disabled={propostaInCorso}
+                  autoFocus
+                />
+              </label>
+
+              <p className="eventi-aiuto">
+                ⏳ Stessa logica delle proposte gruppo: 7 giorni per
+                raggiungere 10 like, poi 7 giorni per usare la chat
+                del gruppo.
+              </p>
+
+              {propostaErrore && (
+                <p className="eventi-errore" role="alert">
+                  {propostaErrore}
+                </p>
+              )}
+
+              <div className="eventi-form-azioni">
+                <button
+                  type="submit"
+                  className="eventi-salva"
+                  disabled={propostaInCorso}
+                >
+                  {propostaInCorso
+                    ? "Pubblicazione..."
+                    : "Pubblica proposta"}
+                </button>
+
+                <button
+                  type="button"
+                  className="eventi-btn"
+                  onClick={() => setPropostaEvento(null)}
+                  disabled={propostaInCorso}
+                >
+                  Annulla
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
+
     </div>
   );
 }
