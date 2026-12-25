@@ -979,6 +979,8 @@ async function leggiDocumentoConServiceAccount({
     }
   });
 
+  await incrementaUsoFirestore(env, "letture", 1);
+
   if (risposta.status === 404) {
     return null;
   }
@@ -1016,6 +1018,91 @@ const COLLEZIONI_FIRESTORE_IN_CACHE = new Set([
 ]);
 const DIMENSIONE_BLOCCO_CACHE = 400000;
 let tabellaCachePronta = false;
+let tabellaUsoServiziPronta = false;
+
+/*
+ * Contatori giornalieri dei consumi Firestore tracciati dal Worker.
+ * Vivono su D1 (piano gratuito), cosi' la dashboard puo' mostrare
+ * anche letture, scritture ed eliminazioni senza chiamare API a pagamento.
+ */
+async function assicuraTabellaUsoServizi(env) {
+  if (tabellaUsoServiziPronta || !env.VERSIONE_DB) return;
+  try {
+    await env.VERSIONE_DB.prepare(
+      "CREATE TABLE IF NOT EXISTS uso_servizi (" +
+        "giorno TEXT NOT NULL, " +
+        "chiave TEXT NOT NULL, " +
+        "valore INTEGER NOT NULL DEFAULT 0, " +
+        "PRIMARY KEY (giorno, chiave))"
+    ).run();
+    tabellaUsoServiziPronta = true;
+  } catch (errore) {
+    console.warn(
+      "Tabella uso servizi non pronta:",
+      errore?.message || errore
+    );
+  }
+}
+
+async function incrementaUsoFirestore(env, chiave, quantita = 1) {
+  if (!env?.VERSIONE_DB || !chiave) return;
+  const valore = Math.max(0, Math.trunc(Number(quantita) || 0));
+  if (valore <= 0) return;
+  await assicuraTabellaUsoServizi(env);
+  try {
+    const giorno = dataChiaveItalia(new Date());
+    await env.VERSIONE_DB.prepare(
+      "INSERT INTO uso_servizi (giorno, chiave, valore) " +
+        "VALUES (?, ?, ?) " +
+        "ON CONFLICT(giorno, chiave) DO UPDATE SET " +
+        "valore = valore + excluded.valore"
+    )
+      .bind(giorno, chiave, valore)
+      .run();
+  } catch (errore) {
+    console.warn(
+      "Uso Firestore non contato:",
+      errore?.message || errore
+    );
+  }
+}
+
+async function leggiUsoFirestore(env) {
+  const vuoto = {
+    letture: 0,
+    scritture: 0,
+    eliminazioni: 0,
+    lettureCache: 0
+  };
+  if (!env?.VERSIONE_DB) return vuoto;
+  await assicuraTabellaUsoServizi(env);
+  try {
+    const giorno = dataChiaveItalia(new Date());
+    const risultato = await env.VERSIONE_DB.prepare(
+      "SELECT chiave, valore FROM uso_servizi WHERE giorno = ?"
+    )
+      .bind(giorno)
+      .all();
+    const mappa = new Map(
+      (risultato?.results || []).map((riga) => [
+        String(riga.chiave),
+        Number(riga.valore) || 0
+      ])
+    );
+    return {
+      letture: mappa.get("letture") || 0,
+      scritture: mappa.get("scritture") || 0,
+      eliminazioni: mappa.get("eliminazioni") || 0,
+      lettureCache: mappa.get("letture_cache") || 0
+    };
+  } catch (errore) {
+    console.warn(
+      "Uso Firestore non letto:",
+      errore?.message || errore
+    );
+    return vuoto;
+  }
+}
 
 function chiaveCacheFirestore(collezione) {
   return `firestore:${collezione}`;
@@ -1135,6 +1222,11 @@ async function leggiConCacheFirestore(env, collezione, carica) {
     }
   }
   if (valoreSalvato !== null && salvata && !salvata.sporco) {
+    await incrementaUsoFirestore(
+      env,
+      "letture_cache",
+      Array.isArray(valoreSalvato) ? valoreSalvato.length : 1
+    );
     return valoreSalvato;
   }
   try {
@@ -1209,6 +1301,7 @@ async function leggiCollezioneFirestoreDiretta({
     if (!pageToken) break;
   }
 
+  await incrementaUsoFirestore(env, "letture", tutti.length);
   return tutti;
 }
 
@@ -1281,6 +1374,8 @@ async function creaDocumentoConServiceAccount({
     );
   }
 
+  await incrementaUsoFirestore(env, "scritture", 1);
+
   if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collectionId)) {
     await segnaCacheFirestoreSporca(env, collectionId);
   }
@@ -1334,6 +1429,19 @@ async function eseguiCommitFirestore({
     throw new Error(
       "Impossibile salvare i documenti su Firestore."
     );
+  }
+
+  let scrittureCommit = 0;
+  let eliminazioniCommit = 0;
+  scrittureValide.forEach((scrittura) => {
+    if (scrittura?.delete) eliminazioniCommit += 1;
+    else scrittureCommit += 1;
+  });
+  if (scrittureCommit > 0) {
+    await incrementaUsoFirestore(env, "scritture", scrittureCommit);
+  }
+  if (eliminazioniCommit > 0) {
+    await incrementaUsoFirestore(env, "eliminazioni", eliminazioniCommit);
   }
 
   const collezioniDaAggiornare = new Set();
@@ -1430,6 +1538,7 @@ async function scriviDocumentoConServiceAccount({
   }
 
   const risultato = await risposta.json();
+  await incrementaUsoFirestore(env, "scritture", 1);
   const collezione = collezioneDaPercorso(percorso);
   if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) {
     await segnaCacheFirestoreSporca(env, collezione);
@@ -1474,6 +1583,9 @@ async function eliminaDocumentoConServiceAccount({
     );
   }
 
+  if (risposta.ok) {
+    await incrementaUsoFirestore(env, "eliminazioni", 1);
+  }
   const collezione = collezioneDaPercorso(percorso);
   if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) {
     await segnaCacheFirestoreSporca(env, collezione);
@@ -3369,6 +3481,10 @@ notifyGroupProposals:
   valoreFirestore(
     fields.notifyGroupProposals
   ),
+notifyUsageAlerts:
+  valoreFirestore(
+    fields.notifyUsageAlerts
+  ),
 newsletter:
   valoreFirestore(
     fields.newsletter
@@ -3846,7 +3962,8 @@ const PREFERENZA_ADMIN = {
   "new-post": "notifyNewPosts",
   pending: "notifyPending",
   report: "notifyReports",
-  "group-proposal": "notifyGroupProposals"
+  "group-proposal": "notifyGroupProposals",
+  "usage-alert": "notifyUsageAlerts"
 };
 
 /*
@@ -16142,6 +16259,431 @@ async function statisticheAI({ env, accessToken }) {
   return { chiamate, fornitori, funzioni, configurati };
 }
 
+
+/*
+ * Consumi dei servizi e avvisi agli admin.
+ *
+ * Ogni voce con un limite del piano gratuito ha valore, limite,
+ * percentuale e livello (ok / attenzione / critico). Le letture,
+ * scritture ed eliminazioni Firestore sono contate dal Worker su D1.
+ */
+function voceConsumo({
+  chiave = "",
+  nome,
+  valore = null,
+  limite = null,
+  unita = "",
+  testo = "",
+  nota = ""
+}) {
+  const numero = Number(valore);
+  const haValore =
+    valore !== null &&
+    valore !== undefined &&
+    Number.isFinite(numero);
+  const limiteNumero = Number(limite);
+  const haLimite = Number.isFinite(limiteNumero) && limiteNumero > 0;
+  const percentuale =
+    haValore && haLimite
+      ? Math.min(100, Math.round((numero / limiteNumero) * 100))
+      : null;
+  const livello =
+    percentuale === null
+      ? "info"
+      : percentuale >= 95
+      ? "critico"
+      : percentuale >= 80
+      ? "attenzione"
+      : "ok";
+
+  return {
+    chiave,
+    nome,
+    valore: haValore ? numero : null,
+    limite: haLimite ? limiteNumero : null,
+    unita,
+    testo,
+    percentuale,
+    livello,
+    nota
+  };
+}
+
+async function calcolaConsumiServizi({ env, accessToken }) {
+  const cloudflare = await statisticheCloudflare({
+    env,
+    accessToken
+  });
+  const [firebase, supabase, ai, usoFirestore] = await Promise.all([
+    statisticheFirebase({ env, accessToken }).catch(() => ({ ok: false })),
+    statisticheSupabase({ env }).catch(() => ({ ok: false })),
+    statisticheAI({ env, accessToken }).catch(() => ({
+      chiamate: 0,
+      fornitori: [],
+      funzioni: [],
+      configurati: []
+    })),
+    leggiUsoFirestore(env)
+  ]);
+  const servizi = [];
+
+  /* Cloudflare */
+  {
+    const consumo = [];
+
+    if (cloudflare.ok) {
+      consumo.push(
+        voceConsumo({
+          chiave: "worker_richieste",
+          nome: "Worker",
+          valore: cloudflare.worker.richieste,
+          limite: 100000,
+          unita: "richieste",
+          testo: `${numeroIt(cloudflare.worker.richieste)} di 100.000 richieste oggi`,
+          nota: "Richieste giornaliere del Worker"
+        })
+      );
+      consumo.push(
+        voceConsumo({
+          chiave: "workers_ai_neuroni",
+          nome: "Workers AI",
+          valore: cloudflare.ai.neuroni,
+          limite: 10000,
+          unita: "neuroni",
+          testo: `${decimaliIt(cloudflare.ai.neuroni)} di 10.000 neuroni oggi · ${numeroIt(cloudflare.ai.chiamate)} chiamate`,
+          nota: "Neuroni giornalieri di Workers AI"
+        })
+      );
+    } else {
+      consumo.push(
+        voceConsumo({
+          chiave: "cloudflare",
+          nome: "Cloudflare",
+          testo: "Dati non disponibili"
+        })
+      );
+    }
+
+    const top = [];
+
+    if (cloudflare.ok) {
+      if (cloudflare.worker.richieste > 0) {
+        top.push(
+          `Worker ${cloudflare.worker.script || ""}: ${numeroIt(
+            cloudflare.worker.richieste
+          )} richieste`
+        );
+      }
+      if (cloudflare.ai.neuroni > 0 && cloudflare.ai.modello) {
+        top.push(
+          `Workers AI: ${String(cloudflare.ai.modello)
+            .split("/")
+            .pop()} (${decimaliIt(cloudflare.ai.neuroni)} neuroni)`
+        );
+      }
+    }
+
+    servizi.push({
+      id: "cloudflare",
+      nome: "Cloudflare",
+      icona: "☁️",
+      piano: "Piano gratuito",
+      ok: cloudflare.ok,
+      consumo,
+      limiti: [
+        "100.000 richieste Worker al giorno",
+        "10.000 neuroni Workers AI al giorno"
+      ],
+      top: top.join(" · ") || "Nessun consumo registrato oggi"
+    });
+  }
+
+  /* Firebase */
+  {
+    const consumo = [];
+
+    consumo.push(
+      voceConsumo({
+        chiave: "documenti",
+        nome: "Documenti salvati",
+        valore: firebase.ok ? firebase.documenti : null,
+        unita: "documenti",
+        testo: firebase.ok
+          ? `${numeroIt(firebase.documenti)} documenti salvati su Firestore`
+          : "Documenti salvati: dati non disponibili",
+        nota: "Archivio Firestore: limite gratuito 1 GiB"
+      })
+    );
+    consumo.push(
+      voceConsumo({
+        chiave: "letture",
+        nome: "Letture Firestore",
+        valore: usoFirestore.letture,
+        limite: 50000,
+        unita: "letture",
+        testo: `${numeroIt(usoFirestore.letture)} di 50.000 letture oggi`,
+        nota: "Letture contate dal Worker; la cache D1 evita quelle ripetute"
+      })
+    );
+    consumo.push(
+      voceConsumo({
+        chiave: "scritture",
+        nome: "Scritture Firestore",
+        valore: usoFirestore.scritture,
+        limite: 20000,
+        unita: "scritture",
+        testo: `${numeroIt(usoFirestore.scritture)} di 20.000 scritture oggi`
+      })
+    );
+    consumo.push(
+      voceConsumo({
+        chiave: "eliminazioni",
+        nome: "Eliminazioni Firestore",
+        valore: usoFirestore.eliminazioni,
+        limite: 20000,
+        unita: "eliminazioni",
+        testo: `${numeroIt(usoFirestore.eliminazioni)} di 20.000 eliminazioni oggi`
+      })
+    );
+    consumo.push(
+      voceConsumo({
+        chiave: "cache",
+        nome: "Letture dalla cache D1",
+        valore: usoFirestore.lettureCache,
+        unita: "documenti",
+        testo: `${numeroIt(usoFirestore.lettureCache)} documenti serviti dalla cache oggi`,
+        nota: "Le letture dalla cache non consumano quota Firestore"
+      })
+    );
+
+    servizi.push({
+      id: "firebase",
+      nome: "Firebase",
+      icona: "🔥",
+      piano: "Quota gratuita",
+      ok: true,
+      consumo,
+      limiti: [
+        "1 GiB di archivio Firestore",
+        "50.000 letture, 20.000 scritture, 20.000 eliminazioni al giorno",
+        "Letture, scritture ed eliminazioni sono contate dal Worker"
+      ],
+      top:
+        firebase.ok && firebase.top
+          ? `${firebase.top.nome} (${numeroIt(firebase.top.documenti)} documenti)`
+          : "Nessun dato disponibile"
+    });
+  }
+
+  /* Supabase */
+  {
+    const consumo = [];
+
+    if (supabase.ok) {
+      consumo.push(
+        voceConsumo({
+          chiave: "database",
+          nome: "Database",
+          valore: supabase.dbBytes,
+          limite: 500 * 1024 * 1024,
+          unita: "byte",
+          testo: `${formattaByteIt(supabase.dbBytes)} di 500 MB usati`,
+          nota: "Spazio occupato dal database Supabase"
+        })
+      );
+      consumo.push(
+        voceConsumo({
+          chiave: "api",
+          nome: "API",
+          valore: supabase.richieste24h,
+          unita: "richieste",
+          testo: `${numeroIt(supabase.richieste24h)} richieste nelle ultime 24 ore`,
+          nota: "Il traffico gratuito è 5 GB al mese"
+        })
+      );
+    } else {
+      consumo.push(
+        voceConsumo({
+          chiave: "database",
+          nome: "Database",
+          testo: "Dati non disponibili"
+        })
+      );
+    }
+
+    const tabellaTop =
+      supabase.ok && supabase.tabelle?.[0]
+        ? supabase.tabelle[0]
+        : null;
+
+    servizi.push({
+      id: "supabase",
+      nome: "Supabase",
+      icona: "🗄️",
+      piano: "Piano gratuito",
+      ok: supabase.ok,
+      consumo,
+      limiti: [
+        "500 MB di database",
+        "5 GB di traffico al mese",
+        "50.000 utenti attivi al mese"
+      ],
+      top: tabellaTop
+        ? `${tabellaTop.nome} (${formattaByteIt(
+            tabellaTop.bytes
+          )}, ${numeroIt(tabellaTop.righe)} righe)`
+        : "Nessun dato disponibile"
+    });
+  }
+
+  /* AI */
+  {
+    const consumo = [
+      voceConsumo({
+        chiave: "chiamate_ia",
+        nome: "Chiamate IA",
+        valore: ai.chiamate,
+        unita: "chiamate",
+        testo: `${numeroIt(ai.chiamate)} chiamate oggi`,
+        nota: "Include tutti i fornitori configurati"
+      })
+    ];
+
+    if (cloudflare.ok) {
+      consumo.push(
+        voceConsumo({
+          chiave: "workers_ai_neuroni",
+          nome: "Workers AI",
+          valore: cloudflare.ai.neuroni,
+          limite: 10000,
+          unita: "neuroni",
+          testo: `${decimaliIt(cloudflare.ai.neuroni)} di 10.000 neuroni oggi`
+        })
+      );
+    }
+
+    const topAI = [];
+
+    if (ai.funzioni?.[0]) {
+      topAI.push(
+        `${ai.funzioni[0].nome} (${numeroIt(
+          ai.funzioni[0].valore
+        )} chiamate)`
+      );
+    }
+    if (ai.fornitori?.[0]) {
+      topAI.push(
+        `Fornitore: ${ai.fornitori[0].nome} (${numeroIt(
+          ai.fornitori[0].valore
+        )})`
+      );
+    }
+    if (topAI.length === 0 && cloudflare.ok && cloudflare.ai.modello) {
+      topAI.push(
+        `Workers AI: ${String(cloudflare.ai.modello).split("/").pop()}`
+      );
+    }
+
+    servizi.push({
+      id: "ai",
+      nome: "AI",
+      icona: "🤖",
+      piano: "Fornitori gratuiti",
+      ok: true,
+      consumo,
+      limiti: [
+        "Workers AI: 10.000 neuroni al giorno",
+        "Altri fornitori: limiti del piano gratuito",
+        `Attivi: ${
+          ai.configurati.length > 0
+            ? ai.configurati.join(", ")
+            : "nessuno"
+        }`
+      ],
+      top: topAI.join(" · ") || "Nessuna chiamata registrata oggi"
+    });
+  }
+
+  return servizi;
+}
+
+const SOGLIA_AVVISO_CONSUMI = 80;
+
+function chiaveAvvisoConsumo(servizio, voce) {
+  return [
+    servizio.id,
+    voce.chiave || voce.nome,
+    dataChiaveItalia(new Date())
+  ]
+    .join("_")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_");
+}
+
+/*
+ * Manda una notifica interna e una push solo agli admin quando un
+ * consumo con limite arriva all'80%. L'ID stabile per giorno e voce
+ * evita avvisi ripetuti nello stesso giorno.
+ */
+async function inviaAvvisiConsumi({ env, accessToken, servizi }) {
+  let inviati = 0;
+
+  for (const servizio of servizi || []) {
+    for (const voce of servizio.consumo || []) {
+      const percentuale = Number(voce.percentuale);
+
+      if (
+        voce.percentuale === null ||
+        !Number.isFinite(percentuale) ||
+        percentuale < SOGLIA_AVVISO_CONSUMI
+      ) {
+        continue;
+      }
+
+      const titolo =
+        percentuale >= 100
+          ? `🚨 Limite raggiunto: ${voce.nome}`
+          : percentuale >= 95
+          ? `🚨 Consumo quasi esaurito: ${voce.nome}`
+          : `⚠️ Consumo all'80%: ${voce.nome}`;
+      const testo = `${servizio.nome}: ${voce.testo}. Limite del piano gratuito: ${
+        voce.limite
+          ? `${numeroIt(voce.limite)} ${voce.unita}`
+          : "vedi dashboard"
+      }.`;
+
+      try {
+        const risultato = await notificaAmministratoriServer({
+          env,
+          accessToken,
+          attore: { uid: chiaveAvvisoConsumo(servizio, voce) },
+          type: "usage-alert",
+          title: titolo,
+          testo,
+          inviaPush: true
+        });
+        inviati += risultato.notificate || 0;
+      } catch (erroreAvviso) {
+        console.error(
+          "Avviso consumo non inviato:",
+          servizio.id,
+          voce.nome,
+          erroreAvviso?.message || erroreAvviso
+        );
+      }
+    }
+  }
+
+  return { inviati };
+}
+
+async function controlloAvvisiConsumiAutomatico(env) {
+  const serviceAccount = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT);
+  const accessToken = await ottieniAccessToken(serviceAccount);
+  const servizi = await calcolaConsumiServizi({ env, accessToken });
+  return inviaAvvisiConsumi({ env, accessToken, servizi });
+}
+
 /*
  * Geocodifica dei luoghi per la mappa del Centro eventi.
  *
@@ -16969,6 +17511,15 @@ export default {
         }
       );
 
+    /*
+     * Ogni ora controlla i consumi dei servizi: se una voce con limite
+     * arriva all'80%, avvisa solo gli admin (una volta al giorno).
+     */
+    const avvisiConsumi =
+      controlloAvvisiConsumiAutomatico(env).catch((errore) => {
+        console.error("Errore avvisi consumi:", errore);
+      });
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
@@ -16978,6 +17529,7 @@ export default {
       ctx.waitUntil(controlliEventi);
       ctx.waitUntil(geocodificaEventi);
       ctx.waitUntil(puliziaEventi);
+      ctx.waitUntil(avvisiConsumi);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
@@ -16987,6 +17539,7 @@ export default {
       await controlliEventi;
       await geocodificaEventi;
       await puliziaEventi;
+      await avvisiConsumi;
     }
   },
 
@@ -17373,25 +17926,42 @@ export default {
       urlRichiesta.pathname === "/eventi/dati"
     ) {
       try {
-        const controllo = await verificaRuoloRichiesta(
-          request,
-          env,
-          ["admin", "moderatore", "collaboratore"],
-          "Solo admin, moderatori e collaboratori possono vedere gli eventi."
-        );
+        let uid = "";
+        let ruolo = "ospite";
+        const idTokenEventi = leggiBearerToken(request);
 
-        if (controllo.errore) {
-          return rispostaJson(
-            {
-              success: false,
-              error: controllo.errore.messaggio
-            },
-            controllo.errore.stato,
-            origin,
-            env
-          );
+        if (idTokenEventi) {
+          try {
+            const identita = await verificaFirebaseIdToken(
+              idTokenEventi,
+              env
+            );
+            const profilo = await recuperaUtenteFirestore(
+              identita.uid,
+              idTokenEventi,
+              env
+            );
+            uid = identita.uid;
+            ruolo = String(profilo?.role || "user");
+          } catch (erroreToken) {
+            return rispostaJson(
+              {
+                success: false,
+                error: "Sessione scaduta: rifai l'accesso."
+              },
+              401,
+              origin,
+              env
+            );
+          }
         }
 
+        const membroStaff = [
+          "admin",
+          "moderatore",
+          "collaboratore"
+        ].includes(ruolo);
+        const amministratore = ruolo === "admin";
         const serviceAccount = JSON.parse(
           env.FIREBASE_SERVICE_ACCOUNT
         );
@@ -17420,8 +17990,6 @@ export default {
           })
         ]);
 
-        const amministratore =
-          controllo.profilo?.role === "admin";
         let collaboratori = null;
 
         if (amministratore) {
@@ -17459,14 +18027,27 @@ export default {
           }
         }
 
+        let listaEventi = eventiDaDocumenti(
+          documentiEventi,
+          uid,
+          amministratore
+        );
+
+        if (!membroStaff) {
+          listaEventi = listaEventi
+            .filter((evento) => evento.stato !== "inAttesa")
+            .map((evento) => {
+              const copia = { ...evento };
+              delete copia.autoreId;
+              delete copia.segnalazioniDettagli;
+              return copia;
+            });
+        }
+
         return rispostaJson(
           {
             success: true,
-            eventi: eventiDaDocumenti(
-              documentiEventi,
-              controllo.uid,
-              amministratore
-            ),
+            eventi: listaEventi,
             ...(collaboratori
               ? { collaboratori }
               : {}),
@@ -18123,20 +18704,40 @@ export default {
       urlRichiesta.pathname === "/eventi/reazione"
     ) {
       try {
-        const controllo = await verificaRuoloRichiesta(
-          request,
-          env,
-          ["admin", "moderatore", "collaboratore"],
-          "Solo admin, moderatori e collaboratori possono reagire agli eventi."
-        );
+        const idTokenReazione = leggiBearerToken(request);
 
-        if (controllo.errore) {
+        if (!idTokenReazione) {
           return rispostaJson(
             {
               success: false,
-              error: controllo.errore.messaggio
+              error: "Accedi per reagire agli eventi."
             },
-            controllo.errore.stato,
+            401,
+            origin,
+            env
+          );
+        }
+
+        let controllo;
+
+        try {
+          const identita = await verificaFirebaseIdToken(
+            idTokenReazione,
+            env
+          );
+          const profilo = await recuperaUtenteFirestore(
+            identita.uid,
+            idTokenReazione,
+            env
+          );
+          controllo = { uid: identita.uid, profilo };
+        } catch (erroreToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Sessione scaduta: rifai l'accesso."
+            },
+            401,
             origin,
             env
           );
@@ -18206,6 +18807,24 @@ export default {
         }
 
         const esistente = eventiDatiDaDocumento(documento);
+        const ruoloUtente = String(
+          controllo.profilo?.role || "user"
+        );
+
+        if (
+          esistente.stato === "inAttesa" &&
+          !["admin", "moderatore", "collaboratore"].includes(
+            ruoloUtente
+          )
+        ) {
+          return rispostaJson(
+            { success: false, error: "Evento non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
         const uid = controllo.uid;
         const adesso = new Date().toISOString();
         let likeUtenti = elencoUtentiEvento(
@@ -18323,14 +18942,18 @@ export default {
               segnalatoDa.length,
               dettagliSegnalazioni.length
             ),
-            segnalazioniDettagli: dettagliSegnalazioni.map(
-              (voce) => ({
-                motivo: voce.motivo,
-                autore: voce.autore,
-                quando: voce.quando,
-                mia: voce.uid === uid
-              })
-            ),
+            segnalazioniDettagli: [
+              "admin",
+              "moderatore",
+              "collaboratore"
+            ].includes(ruoloUtente)
+              ? dettagliSegnalazioni.map((voce) => ({
+                  motivo: voce.motivo,
+                  autore: voce.autore,
+                  quando: voce.quando,
+                  mia: voce.uid === uid
+                }))
+              : [],
             mioLike: likeUtenti.includes(uid),
             mioDislike: dislikeUtenti.includes(uid),
             miaSegnalazione: segnalatoDa.includes(uid)
@@ -22902,10 +23525,7 @@ if (
       urlRichiesta.pathname === "/usage-servizi"
     ) {
       try {
-        const controllo = await verificaAdminRichiesta(
-          request,
-          env
-        );
+        const controllo = await verificaAdminRichiesta(request, env);
 
         if (controllo.errore) {
           return rispostaJson(
@@ -22922,278 +23542,27 @@ if (
         const serviceAccount = JSON.parse(
           env.FIREBASE_SERVICE_ACCOUNT
         );
-        const accessToken = await ottieniAccessToken(
-          serviceAccount
-        );
-        const cloudflare = await statisticheCloudflare({
+        const accessToken = await ottieniAccessToken(serviceAccount);
+        const servizi = await calcolaConsumiServizi({
           env,
           accessToken
         });
-        const [firebase, supabase, ai] = await Promise.all([
-          statisticheFirebase({ env, accessToken }),
-          statisticheSupabase({ env }),
-          statisticheAI({ env, accessToken })
-        ]);
-        const servizi = [];
 
-        /* Cloudflare */
-        {
-          const consumo = [];
+        const avvisoConsumi = inviaAvvisiConsumi({
+          env,
+          accessToken,
+          servizi
+        }).catch((erroreAvviso) => {
+          console.error(
+            "Avvisi consumi non inviati:",
+            erroreAvviso?.message || erroreAvviso
+          );
+        });
 
-          if (cloudflare.ok) {
-            consumo.push({
-              nome: "Worker",
-              testo: `${numeroIt(
-                cloudflare.worker.richieste
-              )} richieste oggi`,
-              percentuale: Math.min(
-                100,
-                Math.round(
-                  (cloudflare.worker.richieste /
-                    100000) *
-                    100
-                )
-              )
-            });
-            consumo.push({
-              nome: "Workers AI",
-              testo: `${numeroIt(
-                cloudflare.ai.chiamate
-              )} chiamate · ${decimaliIt(
-                cloudflare.ai.neuroni
-              )} neuroni oggi`,
-              percentuale: Math.min(
-                100,
-                Math.round(
-                  (cloudflare.ai.neuroni / 10000) *
-                    100
-                )
-              )
-            });
-          } else {
-            consumo.push({
-              nome: "Cloudflare",
-              testo: "Dati non disponibili",
-              percentuale: null
-            });
-          }
-
-          const top = [];
-
-          if (cloudflare.ok) {
-            if (cloudflare.worker.richieste > 0) {
-              top.push(
-                `Worker ${
-                  cloudflare.worker.script || ""
-                }: ${numeroIt(
-                  cloudflare.worker.richieste
-                )} richieste`
-              );
-            }
-            if (
-              cloudflare.ai.neuroni > 0 &&
-              cloudflare.ai.modello
-            ) {
-              top.push(
-                `Workers AI: ${String(
-                  cloudflare.ai.modello
-                ).split("/").pop()} (${decimaliIt(
-                  cloudflare.ai.neuroni
-                )} neuroni)`
-              );
-            }
-          }
-
-          servizi.push({
-            id: "cloudflare",
-            nome: "Cloudflare",
-            icona: "☁️",
-            piano: "Piano gratuito",
-            ok: cloudflare.ok,
-            consumo,
-            limiti: [
-              "100.000 richieste Worker al giorno",
-              "10.000 neuroni Workers AI al giorno"
-            ],
-            top:
-              top.join(" · ") ||
-              "Nessun consumo registrato oggi"
-          });
-        }
-
-        /* Firebase */
-        {
-          const consumo = firebase.ok
-            ? [
-                {
-                  nome: "Firestore",
-                  testo: `${numeroIt(
-                    firebase.documenti
-                  )} documenti salvati`,
-                  percentuale: null
-                }
-              ]
-            : [
-                {
-                  nome: "Firestore",
-                  testo: "Dati non disponibili",
-                  percentuale: null
-                }
-              ];
-
-          servizi.push({
-            id: "firebase",
-            nome: "Firebase",
-            icona: "🔥",
-            piano: "Quota gratuita",
-            ok: firebase.ok,
-            consumo,
-            limiti: [
-              "1 GiB di archivio Firestore",
-              "50.000 letture, 20.000 scritture, 20.000 eliminazioni al giorno"
-            ],
-            top:
-              firebase.ok && firebase.top
-                ? `${firebase.top.nome} (${numeroIt(
-                    firebase.top.documenti
-                  )} documenti)`
-                : "Nessun dato disponibile"
-          });
-        }
-
-        /* Supabase */
-        {
-          const consumo = [];
-
-          if (supabase.ok) {
-            consumo.push({
-              nome: "Database",
-              testo: `${formattaByteIt(
-                supabase.dbBytes
-              )} usati`,
-              percentuale: Math.min(
-                100,
-                Math.round(
-                  (supabase.dbBytes /
-                    (500 * 1024 * 1024)) *
-                    100
-                )
-              )
-            });
-            consumo.push({
-              nome: "API",
-              testo: `${numeroIt(
-                supabase.richieste24h
-              )} richieste (24 h)`,
-              percentuale: null
-            });
-          } else {
-            consumo.push({
-              nome: "Database",
-              testo: "Dati non disponibili",
-              percentuale: null
-            });
-          }
-
-          const tabellaTop =
-            supabase.ok && supabase.tabelle?.[0]
-              ? supabase.tabelle[0]
-              : null;
-
-          servizi.push({
-            id: "supabase",
-            nome: "Supabase",
-            icona: "🗄️",
-            piano: "Piano gratuito",
-            ok: supabase.ok,
-            consumo,
-            limiti: [
-              "500 MB di database",
-              "5 GB di traffico al mese",
-              "50.000 utenti attivi al mese"
-            ],
-            top: tabellaTop
-              ? `${tabellaTop.nome} (${formattaByteIt(
-                  tabellaTop.bytes
-                )}, ${numeroIt(tabellaTop.righe)} righe)`
-              : "Nessun dato disponibile"
-          });
-        }
-
-        /* AI */
-        {
-          const consumo = [
-            {
-              nome: "Chiamate IA",
-              testo: `${numeroIt(ai.chiamate)} oggi`,
-              percentuale: null
-            }
-          ];
-
-          if (cloudflare.ok) {
-            consumo.push({
-              nome: "Workers AI",
-              testo: `${decimaliIt(
-                cloudflare.ai.neuroni
-              )} neuroni oggi`,
-              percentuale: Math.min(
-                100,
-                Math.round(
-                  (cloudflare.ai.neuroni / 10000) *
-                    100
-                )
-              )
-            });
-          }
-
-          const topAI = [];
-
-          if (ai.funzioni?.[0]) {
-            topAI.push(
-              `${ai.funzioni[0].nome} (${numeroIt(
-                ai.funzioni[0].valore
-              )} chiamate)`
-            );
-          }
-          if (ai.fornitori?.[0]) {
-            topAI.push(
-              `Fornitore: ${ai.fornitori[0].nome} (${numeroIt(
-                ai.fornitori[0].valore
-              )})`
-            );
-          }
-          if (
-            topAI.length === 0 &&
-            cloudflare.ok &&
-            cloudflare.ai.modello
-          ) {
-            topAI.push(
-              `Workers AI: ${String(
-                cloudflare.ai.modello
-              ).split("/").pop()}`
-            );
-          }
-
-          servizi.push({
-            id: "ai",
-            nome: "AI",
-            icona: "🤖",
-            piano: "Fornitori gratuiti",
-            ok: true,
-            consumo,
-            limiti: [
-              "Workers AI: 10.000 neuroni al giorno",
-              "Altri fornitori: limiti del piano gratuito",
-              `Attivi: ${
-                ai.configurati.length > 0
-                  ? ai.configurati.join(", ")
-                  : "nessuno"
-              }`
-            ],
-            top:
-              topAI.join(" · ") ||
-              "Nessuna chiamata registrata oggi"
-          });
+        if (ctx?.waitUntil) {
+          ctx.waitUntil(avvisoConsumi);
+        } else {
+          await avvisoConsumi;
         }
 
         return rispostaJson(
@@ -23207,10 +23576,7 @@ if (
           env
         );
       } catch (errore) {
-        console.error(
-          "Errore endpoint /usage-servizi:",
-          errore
-        );
+        console.error("Errore endpoint /usage-servizi:", errore);
 
         return rispostaJson(
           {

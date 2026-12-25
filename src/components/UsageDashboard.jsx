@@ -668,6 +668,24 @@ function UsageDashboard({
     caricaServizi();
   }, [caricaServizi]);
 
+  const avvisiConsumi = useMemo(
+    () =>
+      servizi.flatMap((servizio) =>
+        (servizio.consumo || [])
+          .filter(
+            (voce) =>
+              typeof voce.percentuale === "number" &&
+              voce.percentuale >= 80
+          )
+          .map((voce) => ({
+            ...voce,
+            servizio: servizio.nome,
+            icona: servizio.icona
+          }))
+      ),
+    [servizi]
+  );
+
   const adminUids = useMemo(
     () =>
       new Set(
@@ -2466,15 +2484,29 @@ function UsageDashboard({
                 </p>
               )}
 
+            {avvisiConsumi.length > 0 && (
+              <div className="usage-servizi-avviso" role="alert">
+                <strong>⚠️ Consumi vicini al limite gratuito</strong>
+                <ul>
+                  {avvisiConsumi.map((voce) => (
+                    <li key={`${voce.servizio}-${voce.chiave || voce.nome}`}>
+                      {voce.servizio} · {voce.nome}:{" "}
+                      <strong>{voce.percentuale}%</strong> ({voce.testo})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {servizi.length > 0 && (
               <div className="usage-table-wrap">
                 <table className="usage-table usage-servizi-table">
                   <thead>
                     <tr>
                       <th>Servizio</th>
-                      <th>Consumo totale</th>
-                      <th>Limite</th>
-                      <th>Cosa consuma di più</th>
+                      <th>Consumi di oggi</th>
+                      <th>Limite gratuito</th>
+                      <th>Dettagli</th>
                     </tr>
                   </thead>
 
@@ -2494,22 +2526,53 @@ function UsageDashboard({
                         </td>
 
                         <td>
-                          {(servizio.consumo || []).map(
-                            (voce) => (
+                          {(servizio.consumo || []).map((voce) => {
+                            const livello =
+                              voce.livello ||
+                              (typeof voce.percentuale === "number"
+                                ? voce.percentuale >= 95
+                                  ? "critico"
+                                  : voce.percentuale >= 80
+                                  ? "attenzione"
+                                  : "ok"
+                                : "info");
+
+                            return (
                               <div
-                                className="usage-servizi-riga"
-                                key={voce.nome}
+                                className={`usage-servizi-riga is-${livello}`}
+                                key={voce.chiave || voce.nome}
                               >
-                                <span>
-                                  <strong>{voce.nome}:</strong>{" "}
+                                <div className="usage-servizi-riga-testa">
+                                  <span>
+                                    <strong>{voce.nome}</strong>
+                                  </span>
+
+                                  {typeof voce.percentuale ===
+                                    "number" ? (
+                                    <span
+                                      className={`usage-servizi-percentuale is-${livello}`}
+                                      title={`${voce.percentuale}% del limite`}
+                                    >
+                                      {voce.percentuale}%
+                                    </span>
+                                  ) : (
+                                    <span className="usage-servizi-info">
+                                      Informativo
+                                    </span>
+                                  )}
+                                </div>
+
+                                <span className="usage-servizi-testo">
                                   {voce.testo}
                                 </span>
 
                                 {typeof voce.percentuale ===
                                   "number" && (
                                   <span
-                                    className="usage-servizi-barra"
+                                    className={`usage-servizi-barra is-${livello}`}
                                     title={`${voce.percentuale}% del limite`}
+                                    role="img"
+                                    aria-label={`${voce.nome}: ${voce.percentuale}% del limite`}
                                   >
                                     <span
                                       style={{
@@ -2524,9 +2587,15 @@ function UsageDashboard({
                                     />
                                   </span>
                                 )}
+
+                                {voce.nota && (
+                                  <small className="usage-servizi-nota">
+                                    {voce.nota}
+                                  </small>
+                                )}
                               </div>
-                            )
-                          )}
+                            );
+                          })}
                         </td>
 
                         <td>
@@ -2548,8 +2617,12 @@ function UsageDashboard({
             )}
 
             <p className="usage-nota">
-              Dati letti ora dalle API dei servizi. I limiti sono
-              quelli dei piani gratuiti.
+              Dati di oggi (ora italiana) dai piani gratuiti. La barra
+              è verde fino al 79%, arancione dall&apos;80% e rossa dal
+              95%. All&apos;80% il Worker manda una notifica solo agli
+              admin, una volta al giorno per ogni consumo. Le letture
+              Firestore sono contate dal Worker; la cache D1 evita le
+              letture ripetute.
             </p>
           </section>
 

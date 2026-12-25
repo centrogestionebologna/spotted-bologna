@@ -579,10 +579,9 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const [isAdmin, setIsAdmin] = useState(false);
   const [ruolo, setRuolo] = useState("user");
   const isModeratore = ruolo === "moderatore";
-  const isCollaboratore = ruolo === "collaboratore";
   const puoModerare = isAdmin || isModeratore;
-  const puoAccedereEventi =
-    isAdmin || isModeratore || isCollaboratore;
+  /* Il Centro eventi è aperto a tutti: ospiti e utenti connessi. */
+  const puoAccedereEventi = true;
 
   /*
    * Pagina admin: si apre con uno swipe verso destra dal bordo
@@ -771,12 +770,15 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     /* Uno swipe non e' un click: blocca quello che arriva subito dopo. */
     ignoraClickFinoA.current = Date.now() + 600;
 
-    /* Verso sinistra: dal feed si apre il Direct, solo con l'accesso. */
+    /*
+     * Verso sinistra: per gli ospiti si apre subito il Centro eventi;
+     * per chi è connesso si apre prima il Direct e, con un secondo
+     * swipe a sinistra dal Direct, il Centro eventi.
+     */
     if (dx < 0) {
       if (adminHubAperto || paginaEventiAperta) return;
 
       if (schermataDirect) {
-        /* Ancora a sinistra dal Direct: centro eventi per i ruoli abilitati. */
         if (puoAccedereEventi) {
           setPaginaEventiAperta(true);
         }
@@ -786,6 +788,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
       if (user && savedNickname && !onboardingInCorso) {
         setSchermataDirect(true);
+        return;
+      }
+
+      if (!user) {
+        setPaginaEventiAperta(true);
       }
 
       return;
@@ -941,12 +948,15 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     };
   }, [adminHubAperto]);
 
-  /* Il centro eventi vive solo dentro il Direct e per i ruoli abilitati. */
+  /*
+   * Il Centro eventi vive dentro il Direct per chi è connesso, mentre
+   * per gli ospiti si apre direttamente dal feed.
+   */
   useEffect(() => {
-    if (!schermataDirect || !puoAccedereEventi) {
+    if (!puoAccedereEventi || (user && !schermataDirect)) {
       setPaginaEventiAperta(false);
     }
-  }, [schermataDirect, puoAccedereEventi]);
+  }, [schermataDirect, puoAccedereEventi, user]);
 
   /* Il moderatore non ha la dashboard Community: resta su Pending. */
   useEffect(() => {
@@ -6324,7 +6334,7 @@ useEffect(() => {
  * finché l'utente non tocca “Non mostrare più”.
  */
 useEffect(() => {
-  if (!user || onboardingInCorso || schermataDirect) {
+  if (onboardingInCorso || schermataDirect || paginaEventiAperta) {
     return undefined;
   }
 
@@ -6351,7 +6361,8 @@ useEffect(() => {
   user,
   savedNickname,
   onboardingInCorso,
-  schermataDirect
+  schermataDirect,
+  paginaEventiAperta
 ]);
 
 /* Chiudendo il Direct si chiude anche il pop up della chat. */
@@ -8513,8 +8524,7 @@ setRicercaSpotted(e.target.value)
         <h1>Direct</h1>
         <p>
           Chat dei gruppi e chat temporanea
-          {isAdmin &&
-            " · swipe a sinistra per il centro eventi"}
+          {" · swipe a sinistra per il centro eventi"}
         </p>
       </div>
 
@@ -8812,14 +8822,18 @@ setRicercaSpotted(e.target.value)
   </div>
 )}
 
-{/* Centro eventi: admin, moderatori e collaboratori, sopra il Direct. */}
-{puoAccedereEventi && schermataDirect && paginaEventiAperta && (
+{/* Centro eventi: aperto a tutti, sopra il Direct o il feed ospiti. */}
+{puoAccedereEventi &&
+  paginaEventiAperta &&
+  (schermataDirect || !user) && (
   <CentroEventi
     ruolo={ruolo}
     utente={{
       uid: user?.uid || "",
       nickname: savedNickname || ""
     }}
+    onRichiediAccesso={apriAccesso}
+    onPropostaCreata={caricaPost}
   />
 )}
 
@@ -8889,11 +8903,13 @@ setRicercaSpotted(e.target.value)
   </div>
 )}
 
-{mostraAvvisoDirect && !schermataDirect && (
+{mostraAvvisoDirect && !schermataDirect && !paginaEventiAperta && (
   <div
     className="direct-avviso"
     role="dialog"
-    aria-label="Swipe per aprire le chat"
+    aria-label={
+      user ? "Swipe per aprire le chat" : "Swipe per aprire gli eventi"
+    }
   >
     <button
       type="button"
@@ -8912,8 +8928,16 @@ setRicercaSpotted(e.target.value)
     </span>
 
     <div className="direct-avviso-testi">
-      <strong>Swipe a sinistra per le chat</strong>
-      <p>Il Direct raccoglie le chat dei gruppi e la chat temporanea.</p>
+      <strong>
+        {user
+          ? "Swipe a sinistra per le chat"
+          : "Swipe a sinistra per gli eventi"}
+      </strong>
+      <p>
+        {user
+          ? "Il Direct raccoglie le chat dei gruppi e la chat temporanea."
+          : "Il Centro eventi raccoglie gli eventi di Bologna."}
+      </p>
     </div>
 
     <button

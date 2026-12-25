@@ -1,9 +1,11 @@
-import LikeButton from "./LikeButton";
-import { useState } from "react";
+import { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { doc, deleteDoc } from "../datiSql";
 import { db } from "../firebase";
 
 function CommentSection({
+  aperto = false,
+  onClose = () => {},
   post,
   comments,
   user,
@@ -11,12 +13,24 @@ function CommentSection({
   setCommentInputs,
   inviaCommento,
   isAdmin,
-  caricaCommenti,
-  likes,
-  toggleLike,
-  segnalaPost
+  caricaCommenti
 }) {
-  const [commentiVisibili, setCommentiVisibili] = useState(3);
+  const commentiPost = comments.filter(
+    (commento) => commento.postId === post.id
+  );
+
+  useEffect(() => {
+    if (!aperto) return undefined;
+
+    const chiudiConEsc = (evento) => {
+      if (evento.key === "Escape") onClose();
+    };
+
+    document.addEventListener("keydown", chiudiConEsc);
+    return () => document.removeEventListener("keydown", chiudiConEsc);
+  }, [aperto, onClose]);
+
+  if (!aperto) return null;
 
   const eliminaCommento = async (id) => {
     try {
@@ -28,133 +42,114 @@ function CommentSection({
     }
   };
 
-  const giaSegnalato = !!post.reportedBy?.includes(user?.uid);
-
-  const commentiPost = comments.filter(
-    (commento) => commento.postId === post.id
-  );
-
-  const condividi = async () => {
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          text: post.text,
-          url: window.location.origin
-        });
-      } else {
-        await navigator.clipboard.writeText(
-          `${post.text}\n\n${window.location.origin}`
-        );
-        alert("Link copiato!");
-      }
-    } catch (error) {
-      // L'utente ha chiuso la finestra di condivisione: nessun problema
-      console.error(error);
-    }
+  const invia = () => {
+    if (!(commentInputs[post.id] || "").trim()) return;
+    inviaCommento(post.id);
   };
 
-  return (
-    <>
-      <h4>Commenti</h4>
-
-      {commentiPost.slice(0, commentiVisibili).map((commento) => (
-        <div className="comment-card" key={commento.id}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center"
-            }}
+  return createPortal(
+    <div
+      className="post-popup-sfondo"
+      role="presentation"
+      onMouseDown={(evento) => {
+        if (evento.target === evento.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="post-popup post-popup-commenti"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Commenti dello spotted"
+      >
+        <div className="post-popup-testa">
+          <h4>
+            <span className="post-popup-titolo-icona">💬</span> Commenti
+            <span className="post-popup-conteggio">{commentiPost.length}</span>
+          </h4>
+          <button
+            type="button"
+            className="post-popup-chiudi"
+            aria-label="Chiudi commenti"
+            onClick={onClose}
           >
-            <div>
-              <strong>{commento.nickname}:</strong> {commento.text}
-            </div>
-
-            {user && (commento.userId === user.uid || isAdmin) && (
-              <button
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      "Vuoi davvero eliminare questo commento?"
-                    )
-                  ) {
-                    eliminaCommento(commento.id);
-                  }
-                }}
-                style={{ marginLeft: "auto" }}
-              >
-                🗑
-              </button>
-            )}
-          </div>
+            ×
+          </button>
         </div>
-      ))}
 
-      {commentiPost.length > 3 && (
-        <button
-          onClick={() =>
-            setCommentiVisibili(commentiVisibili === 3 ? 999 : 3)
-          }
-        >
-          {commentiVisibili === 3
-            ? "Mostra altri commenti"
-            : "Mostra meno"}
-        </button>
-      )}
+        <div className="post-popup-commenti-lista">
+          {commentiPost.length === 0 ? (
+            <p className="post-popup-vuoto">
+              Ancora nessun commento. Scrivi il primo.
+            </p>
+          ) : (
+            commentiPost.map((commento) => (
+              <div className="post-popup-commento" key={commento.id}>
+                <span className="post-popup-avatar" aria-hidden="true">
+                  {(commento.nickname || "U").charAt(0).toUpperCase()}
+                </span>
+                <div className="post-popup-commento-testo">
+                  <strong>{commento.nickname || "Utente"}</strong>
+                  <p>{commento.text}</p>
+                </div>
 
-      {user && (
-        <div>
-          <input
-            type="text"
-            placeholder="Scrivi un commento"
-            value={commentInputs[post.id] || ""}
-            maxLength={500}
-            onChange={(e) =>
-              setCommentInputs({
-                ...commentInputs,
-                [post.id]: e.target.value
-              })
-            }
-          />
+                {user && (commento.userId === user.uid || isAdmin) && (
+                  <button
+                    type="button"
+                    className="post-popup-elimina"
+                    aria-label="Elimina commento"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Vuoi davvero eliminare questo commento?"
+                        )
+                      ) {
+                        eliminaCommento(commento.id);
+                      }
+                    }}
+                  >
+                    🗑
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
 
-          <div
-            style={{
-              display: "flex",
-              gap: "10px",
-              marginTop: "8px",
-              alignItems: "center"
-            }}
-          >
-            <LikeButton
-              liked={likes.some(
-                (like) =>
-                  like.postId === post.id && like.userId === user.uid
-              )}
-              onToggleLike={() => toggleLike(post.id)}
-            />
-
-            <button
-              onClick={() => segnalaPost(post.id)}
-              style={{
-                backgroundColor: giaSegnalato ? "#d32f2f" : "white",
-                color: giaSegnalato ? "white" : "black"
+        {user ? (
+          <div className="post-popup-commenti-form">
+            <input
+              type="text"
+              placeholder="Scrivi un commento..."
+              aria-label="Scrivi un commento"
+              value={commentInputs[post.id] || ""}
+              maxLength={500}
+              onChange={(evento) =>
+                setCommentInputs({
+                  ...commentInputs,
+                  [post.id]: evento.target.value
+                })
+              }
+              onKeyDown={(evento) => {
+                if (evento.key === "Enter") {
+                  evento.preventDefault();
+                  invia();
+                }
               }}
-            >
-              🚩
-            </button>
-
-            <button onClick={condividi}>🔗</button>
-
+            />
             <button
-              style={{ marginLeft: "auto" }}
-              onClick={() => inviaCommento(post.id)}
+              type="button"
+              onClick={invia}
+              disabled={!(commentInputs[post.id] || "").trim()}
             >
               Invia
             </button>
           </div>
-        </div>
-      )}
-    </>
+        ) : (
+          <p className="post-popup-vuoto">Accedi per commentare.</p>
+        )}
+      </div>
+    </div>,
+    document.body
   );
 }
 
