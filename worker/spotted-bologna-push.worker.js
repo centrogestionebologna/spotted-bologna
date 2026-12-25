@@ -1000,11 +1000,165 @@ async function leggiDocumentoConServiceAccount({
 }
 
 /*
+ * Cache Firestore su D1 (Cloudflare, piano gratuito).
+ *
+ * Eventi, categorie e utilizzo giornaliero cambiano poco: si leggono
+ * da Firestore una volta e restano in D1 finche' una scrittura del
+ * Worker non li segna come "sporchi". Alla richiesta successiva si
+ * ricaricano una volta sola, poi tornano in cache. Se Firestore non
+ * risponde (per esempio quota esaurita), si usa l'ultima copia Buona.
+ */
+const COLLEZIONI_FIRESTORE_IN_CACHE = new Set([
+  "eventi",
+  "eventiCategorie",
+  "eventiCategorieEliminate",
+  "usageDaily"
+]);
+const DIMENSIONE_BLOCCO_CACHE = 400000;
+let tabellaCachePronta = false;
+
+function chiaveCacheFirestore(collezione) {
+  return `firestore:${collezione}`;
+}
+
+async function assicuraTabellaCache(env) {
+  if (tabellaCachePronta || !env.VERSIONE_DB) return;
+  try {
+    await env.VERSIONE_DB.prepare(
+      "CREATE TABLE IF NOT EXISTS cache_blocchi (" +
+        "chiave TEXT NOT NULL, " +
+        "indice INTEGER NOT NULL, " +
+        "valore TEXT NOT NULL, " +
+        "aggiornato INTEGER NOT NULL, " +
+        "sporco INTEGER NOT NULL DEFAULT 0, " +
+        "PRIMARY KEY (chiave, indice))"
+    ).run();
+    tabellaCachePronta = true;
+  } catch (errore) {
+    console.warn("Tabella cache non pronta:", errore?.message || errore);
+  }
+}
+
+async function leggiCacheBlocchi(env, chiave) {
+  if (!env.VERSIONE_DB) return null;
+  await assicuraTabellaCache(env);
+  try {
+    const risultato = await env.VERSIONE_DB.prepare(
+      "SELECT indice, valore, sporco FROM cache_blocchi " +
+        "WHERE chiave = ? ORDER BY indice"
+    ).bind(chiave).all();
+    const righe = risultato?.results || [];
+    if (righe.length === 0) return null;
+    let testo = "";
+    let sporco = false;
+    for (const riga of righe) {
+      testo += String(riga.valore || "");
+      if (Number(riga.sporco) === 1) sporco = true;
+    }
+    return { testo, sporco };
+  } catch (errore) {
+    console.warn("Cache non leggibile:", errore?.message || errore);
+    return null;
+  }
+}
+
+async function scriviCacheBlocchi(env, chiave, valore) {
+  if (!env.VERSIONE_DB) return;
+  await assicuraTabellaCache(env);
+  try {
+    const testo = JSON.stringify(valore);
+    const blocchi = [];
+    for (
+      let inizio = 0;
+      inizio < testo.length;
+      inizio += DIMENSIONE_BLOCCO_CACHE
+    ) {
+      blocchi.push(
+        testo.slice(inizio, inizio + DIMENSIONE_BLOCCO_CACHE)
+      );
+    }
+    if (blocchi.length === 0) blocchi.push("null");
+    const adesso = Date.now();
+    const istruzioni = [
+      env.VERSIONE_DB.prepare(
+        "DELETE FROM cache_blocchi WHERE chiave = ?"
+      ).bind(chiave)
+    ];
+    blocchi.forEach((blocco, indice) => {
+      istruzioni.push(
+        env.VERSIONE_DB.prepare(
+          "INSERT INTO cache_blocchi " +
+            "(chiave, indice, valore, aggiornato, sporco) " +
+            "VALUES (?, ?, ?, ?, 0)"
+        ).bind(chiave, indice, blocco, adesso)
+      );
+    });
+    await env.VERSIONE_DB.batch(istruzioni);
+  } catch (errore) {
+    console.warn("Cache non salvata:", errore?.message || errore);
+  }
+}
+
+async function segnaCacheFirestoreSporca(env, collezione) {
+  if (!COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) return;
+  if (!env.VERSIONE_DB) return;
+  await assicuraTabellaCache(env);
+  try {
+    await env.VERSIONE_DB.prepare(
+      "UPDATE cache_blocchi SET sporco = 1 " +
+        "WHERE chiave = ? AND sporco = 0"
+    ).bind(chiaveCacheFirestore(collezione)).run();
+  } catch (errore) {
+    console.warn(
+      "Cache non segnata da aggiornare:",
+      errore?.message || errore
+    );
+  }
+}
+
+function collezioneDaPercorso(percorso) {
+  return String(percorso || "").split("/")[0];
+}
+
+async function leggiConCacheFirestore(env, collezione, carica) {
+  if (!env.VERSIONE_DB || !COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) {
+    return carica();
+  }
+  const chiave = chiaveCacheFirestore(collezione);
+  const salvata = await leggiCacheBlocchi(env, chiave);
+  let valoreSalvato = null;
+  if (salvata) {
+    try {
+      valoreSalvato = JSON.parse(salvata.testo);
+    } catch (errore) {
+      valoreSalvato = null;
+    }
+  }
+  if (valoreSalvato !== null && salvata && !salvata.sporco) {
+    return valoreSalvato;
+  }
+  try {
+    const fresco = await carica();
+    await scriviCacheBlocchi(env, chiave, fresco);
+    return fresco;
+  } catch (errore) {
+    if (valoreSalvato !== null) {
+      console.warn(
+        `Cache ${collezione} servita non aggiornata:`,
+        errore?.message || errore
+      );
+      return valoreSalvato;
+    }
+    throw errore;
+  }
+}
+
+/*
  * Legge tutti i documenti di una collezione o sottocollezione.
  * Serve per i membri della chat di un gruppo: una query di gruppo di
  * collezioni richiederebbe un indice in piu'.
  */
-async function leggiCollezioneConServiceAccount({
+async function leggiCollezioneFirestoreDiretta({
   env,
   accessToken,
   percorso
@@ -1041,6 +1195,27 @@ async function leggiCollezioneConServiceAccount({
   }
 
   return risultato?.documents || [];
+}
+
+async function leggiCollezioneConServiceAccount({
+  env,
+  accessToken,
+  percorso
+}) {
+  if (!COLLEZIONI_FIRESTORE_IN_CACHE.has(percorso)) {
+    return leggiCollezioneFirestoreDiretta({
+      env,
+      accessToken,
+      percorso
+    });
+  }
+  return leggiConCacheFirestore(env, percorso, () =>
+    leggiCollezioneFirestoreDiretta({
+      env,
+      accessToken,
+      percorso
+    })
+  );
 }
 
 /*
@@ -1089,6 +1264,10 @@ async function creaDocumentoConServiceAccount({
     throw new Error(
       "Impossibile creare il documento su Firestore."
     );
+  }
+
+  if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collectionId)) {
+    await segnaCacheFirestoreSporca(env, collectionId);
   }
 
   return risultato;
@@ -1140,6 +1319,25 @@ async function eseguiCommitFirestore({
     throw new Error(
       "Impossibile salvare i documenti su Firestore."
     );
+  }
+
+  const collezioniDaAggiornare = new Set();
+  scrittureValide.forEach((scrittura) => {
+    const nome = String(
+      scrittura?.update?.name ||
+        scrittura?.delete ||
+        ""
+    );
+    const trovato = /\/documents\/([^/]+)\//.exec(nome);
+    if (
+      trovato &&
+      COLLEZIONI_FIRESTORE_IN_CACHE.has(trovato[1])
+    ) {
+      collezioniDaAggiornare.add(trovato[1]);
+    }
+  });
+  for (const collezione of collezioniDaAggiornare) {
+    await segnaCacheFirestoreSporca(env, collezione);
   }
 
   return risultato;
@@ -1216,7 +1414,13 @@ async function scriviDocumentoConServiceAccount({
     );
   }
 
-  return risposta.json();
+  const risultato = await risposta.json();
+  const collezione = collezioneDaPercorso(percorso);
+  if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) {
+    await segnaCacheFirestoreSporca(env, collezione);
+  }
+
+  return risultato;
 }
 
 /* Elimina un documento Firestore con il service account. */
@@ -1253,6 +1457,11 @@ async function eliminaDocumentoConServiceAccount({
     throw new Error(
       "Impossibile cancellare il documento su Firestore."
     );
+  }
+
+  const collezione = collezioneDaPercorso(percorso);
+  if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) {
+    await segnaCacheFirestoreSporca(env, collezione);
   }
 
   return true;
@@ -5308,6 +5517,8 @@ async function registraUtilizzo({
     await inviaCommit([writes[0]]);
   }
 
+  await segnaCacheFirestoreSporca(env, "usageDaily");
+
   return giorno;
 }
 
@@ -5371,6 +5582,8 @@ async function registraVisitaLogin({
       `Firestore ${risposta.status}: ${dettaglio.slice(0, 400)}`
     );
   }
+
+  await segnaCacheFirestoreSporca(env, "usageDaily");
 
   return giorno;
 }
