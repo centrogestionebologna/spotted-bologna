@@ -14482,6 +14482,79 @@ details summary {
 }
 
 
+/* Centro eventi: popup di registrazione sopra la mappa. */
+.eventi-popup-accesso-sfondo {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(6, 9, 22, 0.38);
+}
+
+.eventi-popup-accesso {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 300px;
+  padding: 18px 16px 16px;
+  border: 1px solid rgba(244, 197, 66, 0.55);
+  border-radius: 16px;
+  background: rgba(18, 18, 26, 0.96);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  text-align: center;
+  color: #f7f7fa;
+}
+
+.eventi-popup-accesso-chiudi {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #b7b7c2;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.eventi-popup-accesso-lucchetto {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.eventi-popup-accesso strong {
+  font-size: 14.5px;
+}
+
+.eventi-popup-accesso p {
+  margin: 0;
+  color: #c9c9d4;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.eventi-popup-accesso-btn {
+  margin-top: 4px;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: #f4c542;
+  color: #181207;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
 /* Centro eventi: pulsante Proponi gruppo e relativo popup. */
 .evento-reazione.is-proponi {
   border-color: rgba(244, 197, 66, 0.55);

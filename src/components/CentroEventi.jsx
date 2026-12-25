@@ -36,18 +36,50 @@ import {
 const WORKER_URL =
   "https://spotted-bologna-push.centrogestionebologna.workers.dev";
 
+/*
+ * Identificativo anonimo salvato nel browser: permette a chi non ha
+ * un account di mettere like, dislike e segnalazioni agli eventi.
+ */
+const CHIAVE_OSPITE_EVENTI = "spotted-ospite-id";
+
+const idOspiteEventi = () => {
+  try {
+    let valore = window.localStorage.getItem(
+      CHIAVE_OSPITE_EVENTI
+    );
+
+    if (!/^ospite-[a-z0-9-]{8,64}$/i.test(valore || "")) {
+      valore = `ospite-${Date.now().toString(36)}-${Math.random()
+        .toString(36)
+        .slice(2, 12)}`;
+      window.localStorage.setItem(
+        CHIAVE_OSPITE_EVENTI,
+        valore
+      );
+    }
+
+    return valore;
+  } catch (errore) {
+    return "";
+  }
+};
+
 async function chiamaWorkerEventi(percorso, opzioni = {}) {
   const token = await auth.currentUser?.getIdToken();
-  const pubblico = percorso === "/eventi/dati";
+  const pubblico =
+    percorso === "/eventi/dati" ||
+    percorso === "/eventi/reazione";
 
   if (!token && !pubblico) {
     throw new Error("Sessione scaduta: rifai l'accesso.");
   }
 
+  const ospiteId = token ? "" : idOspiteEventi();
   const risposta = await fetch(`${WORKER_URL}${percorso}`, {
     ...opzioni,
     headers: {
       "Content-Type": "application/json",
+      ...(ospiteId ? { "X-Ospite-Id": ospiteId } : {}),
       ...(opzioni.headers || {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     }
@@ -1045,9 +1077,16 @@ function CentroEventi({
   const [propostaTesto, setPropostaTesto] = useState("");
   const [propostaInCorso, setPropostaInCorso] = useState(false);
   const [propostaErrore, setPropostaErrore] = useState("");
+  const [popupRegistrazione, setPopupRegistrazione] =
+    useState(false);
+
+  /* Dopo l'accesso il popup di registrazione non serve piu'. */
+  useEffect(() => {
+    if (utente?.uid) setPopupRegistrazione(false);
+  }, [utente?.uid]);
 
   const mostraEventoSullaMappa = (evento) => {
-    if (!isAdmin || !evento?.id) return;
+    if (!evento?.id) return;
 
     nonceMappaRef.current += 1;
     setEventoDaMostrareSullaMappa({
@@ -1898,13 +1937,6 @@ function CentroEventi({
   const reagisciEvento = async (evento, azione) => {
     if (!evento?.id || reazioneInCorso === evento.id) return;
 
-    if (!utente?.uid) {
-      if (typeof onRichiediAccesso === "function") {
-        onRichiediAccesso();
-      }
-      return;
-    }
-
     setErrore("");
     setReazioneInCorso(evento.id);
 
@@ -1958,9 +1990,7 @@ function CentroEventi({
 
   const apriPropostaGruppo = (evento) => {
     if (!utente?.uid) {
-      if (typeof onRichiediAccesso === "function") {
-        onRichiediAccesso();
-      }
+      setPopupRegistrazione(true);
       return;
     }
 
@@ -2095,13 +2125,6 @@ function CentroEventi({
   };
 
   const apriSegnalazione = (evento) => {
-    if (!utente?.uid) {
-      if (typeof onRichiediAccesso === "function") {
-        onRichiediAccesso();
-      }
-      return;
-    }
-
     const mia = (evento.segnalazioniDettagli || []).find(
       (voce) => voce.mia
     );
@@ -2851,6 +2874,63 @@ function CentroEventi({
           />
         </div>
 
+        {popupRegistrazione && ospite && (
+          <div
+            className="eventi-popup-accesso-sfondo"
+            role="presentation"
+            onClick={() => setPopupRegistrazione(false)}
+          >
+            <div
+              className="eventi-popup-accesso"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Registrati per proporre un gruppo"
+              onClick={(eventoClick) =>
+                eventoClick.stopPropagation()
+              }
+            >
+              <button
+                type="button"
+                className="eventi-popup-accesso-chiudi"
+                aria-label="Chiudi"
+                onClick={() => setPopupRegistrazione(false)}
+              >
+                ×
+              </button>
+
+              <span
+                className="eventi-popup-accesso-lucchetto"
+                aria-hidden="true"
+              >
+                🔒
+              </span>
+
+              <strong>
+                Registrati per proporre un gruppo
+              </strong>
+
+              <p>
+                «Proponi gruppo» è solo per gli utenti
+                registrati. Accedi o crea un account: è gratis.
+              </p>
+
+              <button
+                type="button"
+                className="eventi-popup-accesso-btn"
+                onClick={() => {
+                  setPopupRegistrazione(false);
+
+                  if (typeof onRichiediAccesso === "function") {
+                    onRichiediAccesso();
+                  }
+                }}
+              >
+                Accedi o registrati
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="eventi-sovrapposta is-alta">
           <details className="eventi-ruolo">
             <summary className="eventi-ruolo-barra">
@@ -2943,8 +3023,8 @@ function CentroEventi({
                 {!puoCreare && !puoApprovare && (
                   <p className="eventi-aiuto">
                     {ospite
-                      ? "Scopri gli eventi di Bologna. Accedi per mettere like, segnalare o proporre un gruppo."
-                      : "Scopri gli eventi di Bologna. Metti like, segnala o proponi un gruppo."}
+                      ? "Scopri gli eventi di Bologna. Tocca un evento della lista per vederlo sulla mappa. Metti like, dislike o segnala. Accedi per proporre un gruppo."
+                      : "Scopri gli eventi di Bologna. Tocca un evento della lista per vederlo sulla mappa. Metti like, dislike o segnala, oppure proponi un gruppo."}
                   </p>
                 )}
                 {puoCollaborare && (
@@ -4150,21 +4230,17 @@ function CentroEventi({
                   evento.stato === "inAttesa"
                     ? " is-in-attesa"
                     : ""
-                }${isAdmin ? " is-selezionabile" : ""}`}
-                onClick={
-                  isAdmin
-                    ? (clickEvent) => {
-                        if (
-                          clickEvent.target instanceof Element &&
-                          clickEvent.target.closest("a, button")
-                        ) {
-                          return;
-                        }
+                } is-selezionabile`}
+                onClick={(clickEvent) => {
+                  if (
+                    clickEvent.target instanceof Element &&
+                    clickEvent.target.closest("a, button")
+                  ) {
+                    return;
+                  }
 
-                        mostraEventoSullaMappa(evento);
-                      }
-                    : undefined
-                }
+                  mostraEventoSullaMappa(evento);
+                }}
               >
               <div className="evento-card-testa">
                 <div className="evento-card-etichette">
@@ -4329,10 +4405,18 @@ function CentroEventi({
                   {evento.stato !== "inAttesa" && (
                     <button
                       type="button"
-                      className="evento-reazione is-proponi"
+                      className={`evento-reazione is-proponi${
+                        ospite ? " is-bloccata" : ""
+                      }`}
+                      title={
+                        ospite
+                          ? "Solo per utenti registrati"
+                          : undefined
+                      }
                       onClick={() => apriPropostaGruppo(evento)}
                     >
-                      👥 <span>Proponi gruppo</span>
+                      {ospite ? "🔒" : "👥"}{" "}
+                      <span>Proponi gruppo</span>
                     </button>
                   )}
                 </div>

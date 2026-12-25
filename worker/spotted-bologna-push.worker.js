@@ -915,7 +915,7 @@ function creaHeadersCors(origin, env) {
     "Access-Control-Allow-Methods":
       "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers":
-      "Content-Type, Authorization",
+      "Content-Type, Authorization, X-Ospite-Id",
     "Content-Type":
       "application/json",
     "Vary":
@@ -9152,7 +9152,7 @@ function intestazioniDati() {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Ospite-Id",
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
     "Vary": "Origin"
@@ -11572,6 +11572,27 @@ function elencoUtentiEvento(valore) {
         .filter(Boolean)
     )
   ].slice(0, 2000);
+}
+
+/*
+ * Identificativo anonimo del visitatore senza account: serve per
+ * like, dislike e segnalazioni degli ospiti, cosi' ognuno puo'
+ * togliere il proprio voto senza accedere.
+ */
+function idOspiteEvento(request, corpo) {
+  const daHeader = String(
+    request.headers.get("X-Ospite-Id") || ""
+  ).trim();
+  const daCorpo = String(corpo?.ospiteId || "").trim();
+  const valore = daHeader || daCorpo;
+
+  return /^ospite-[a-z0-9-]{8,64}$/i.test(valore)
+    ? valore.slice(0, 80)
+    : "";
+}
+
+function uidOspiteEvento(uid) {
+  return String(uid || "").startsWith("ospite-");
 }
 
 function eventiDaDocumenti(
@@ -17954,6 +17975,13 @@ export default {
               env
             );
           }
+        } else {
+          const ospite = idOspiteEvento(request);
+
+          if (ospite) {
+            uid = ospite;
+            ruolo = "ospite";
+          }
         }
 
         const membroStaff = [
@@ -18705,8 +18733,43 @@ export default {
     ) {
       try {
         const idTokenReazione = leggiBearerToken(request);
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        let controllo = null;
 
-        if (!idTokenReazione) {
+        if (idTokenReazione) {
+          try {
+            const identita = await verificaFirebaseIdToken(
+              idTokenReazione,
+              env
+            );
+            const profilo = await recuperaUtenteFirestore(
+              identita.uid,
+              idTokenReazione,
+              env
+            );
+            controllo = { uid: identita.uid, profilo };
+          } catch (erroreToken) {
+            return rispostaJson(
+              {
+                success: false,
+                error: "Sessione scaduta: rifai l'accesso."
+              },
+              401,
+              origin,
+              env
+            );
+          }
+        } else {
+          const ospite = idOspiteEvento(request, corpo);
+
+          if (ospite) {
+            controllo = { uid: ospite, profilo: null };
+          }
+        }
+
+        if (!controllo) {
           return rispostaJson(
             {
               success: false,
@@ -18717,35 +18780,6 @@ export default {
             env
           );
         }
-
-        let controllo;
-
-        try {
-          const identita = await verificaFirebaseIdToken(
-            idTokenReazione,
-            env
-          );
-          const profilo = await recuperaUtenteFirestore(
-            identita.uid,
-            idTokenReazione,
-            env
-          );
-          controllo = { uid: identita.uid, profilo };
-        } catch (erroreToken) {
-          return rispostaJson(
-            {
-              success: false,
-              error: "Sessione scaduta: rifai l'accesso."
-            },
-            401,
-            origin,
-            env
-          );
-        }
-
-        const corpo = await request
-          .json()
-          .catch(() => ({}));
         const id = String(corpo.id || "").trim();
         const azione = String(corpo.azione || "")
           .trim()
@@ -18808,7 +18842,8 @@ export default {
 
         const esistente = eventiDatiDaDocumento(documento);
         const ruoloUtente = String(
-          controllo.profilo?.role || "user"
+          controllo.profilo?.role ||
+            (uidOspiteEvento(controllo.uid) ? "ospite" : "user")
         );
 
         if (
@@ -18888,7 +18923,8 @@ export default {
             uid,
             motivo,
             autore: String(
-              controllo.profilo?.nickname || ""
+              controllo.profilo?.nickname ||
+                (uidOspiteEvento(uid) ? "Ospite" : "")
             ).slice(0, 80),
             quando: adesso
           });

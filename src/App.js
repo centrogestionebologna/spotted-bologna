@@ -709,7 +709,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     if (
       elemento &&
       elemento.closest(
-        ".maplibregl-map, .eventi-mappa-wrap, .eventi-mappa-sezione, .eventi-sovrapposta, .eventi-ruolo, .eventi-ruolo-pannello"
+        ".maplibregl-map, .eventi-mappa-wrap, .eventi-mappa-sezione, .eventi-sovrapposta, .eventi-ruolo, .eventi-ruolo-pannello, .eventi-popup-accesso-sfondo, .eventi-popup-accesso"
       )
     ) {
       swipePagina.current = null;
