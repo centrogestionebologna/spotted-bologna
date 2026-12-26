@@ -109,11 +109,13 @@ function Post({
 
   const testoCondivisione = isQuestionAnswer
     ? `💬 ${post.questionText || "Domanda"}\n\n${
-        post.text || "Risposta con immagine"
+        post.text ||
+        (post.video ? "Risposta con video" : "Risposta con immagine")
       }`
     : infoTipoCommunity
     ? `${infoTipoCommunity.emoji} ${infoTipoCommunity.etichetta}\n\n${
-        post.text || "Foto allegata"
+        post.text ||
+        (post.video ? "Video allegato" : "Foto allegata")
       }`
     : post.text;
 
@@ -295,6 +297,17 @@ const seguePost =
           src={post.photo}
           alt="Foto allegata allo spotted"
           loading="lazy"
+        />
+      )}
+
+      {post.video && (!isQuestionAnswer || user) && (
+        <video
+          className="post-video"
+          src={post.video}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label="Video allegato allo spotted"
         />
       )}
 

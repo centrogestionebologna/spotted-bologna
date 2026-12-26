@@ -13,6 +13,7 @@ import {
 } from "../datiSql";
 
 import { db } from "../firebase";
+import { caricaVideo, eVideo } from "../utils/video";
 
 const ORDINA_PER_DATA = (prima, seconda) =>
   new Date(seconda.createdAt || 0) -
@@ -92,11 +93,11 @@ const TIPI_RISPOSTA = [
   },
   {
     valore: "testo-immagine",
-    etichetta: "Testo e/o immagine"
+    etichetta: "Testo e/o foto/video"
   },
   {
     valore: "immagine",
-    etichetta: "Solo immagine"
+    etichetta: "Solo foto/video"
   }
 ];
 
@@ -117,7 +118,8 @@ function QuestionBox({
   isAdmin,
   nickname,
   pubblicaRisposta,
-  comprimiImmagine
+  comprimiImmagine,
+  inPopup = false
 }) {
   const [domandeAttive, setDomandeAttive] =
     useState([]);
@@ -128,6 +130,7 @@ function QuestionBox({
   ] = useState("");
   const [risposta, setRisposta] = useState("");
   const [fotoRisposta, setFotoRisposta] = useState("");
+  const [videoRisposta, setVideoRisposta] = useState("");
   const [caricamentoFoto, setCaricamentoFoto] =
     useState(false);
   const [nuovaDomanda, setNuovaDomanda] =
@@ -185,8 +188,8 @@ function QuestionBox({
   ] = useState("");
 
   /* La card parte compressa: il titolo apre il resto, il tocco sul
-     titolo la richiude. */
-  const [compressa, setCompressa] = useState(true);
+     titolo la richiude. Nel popup e' gia' aperta. */
+  const [compressa, setCompressa] = useState(!inPopup);
   const [indiceRuota, setIndiceRuota] = useState(0);
   const [pausaRuota, setPausaRuota] = useState(false);
   const [
@@ -375,6 +378,7 @@ function QuestionBox({
 
     setRisposta("");
     setFotoRisposta("");
+    setVideoRisposta("");
     setErrore("");
     setDomandaSelezionata(domanda.id);
     setVistaPopup("risposta");
@@ -515,17 +519,45 @@ function QuestionBox({
 
   /*
    * La foto della risposta resta in memoria come data URL compresso:
-   * viaggia insieme allo spotted, come le foto dei gruppi.
+   * viaggia insieme allo spotted. Il video va su Supabase Storage
+   * tramite il Worker e viaggia come URL pubblico, con le stesse
+   * regole della foto.
    */
-  const selezionaFotoRisposta = async (evento) => {
+  const selezionaMediaRisposta = async (evento) => {
     const file = evento.target.files?.[0];
 
     evento.target.value = "";
 
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setErrore("Scegli un file immagine.");
+    setErrore("");
+
+    if (eVideo(file)) {
+      setCaricamentoFoto(true);
+
+      try {
+        const url = await caricaVideo(file);
+        setVideoRisposta(url);
+        setFotoRisposta("");
+      } catch (erroreVideo) {
+        console.error(
+          "Errore caricamento video risposta:",
+          erroreVideo
+        );
+
+        setErrore(
+          erroreVideo?.message ||
+            "Non riesco a caricare il video: riprova."
+        );
+      } finally {
+        setCaricamentoFoto(false);
+      }
+
+      return;
+    }
+
+    if (!String(file.type || "").startsWith("image/")) {
+      setErrore("Scegli una foto o un video.");
       return;
     }
 
@@ -537,7 +569,6 @@ function QuestionBox({
     }
 
     setCaricamentoFoto(true);
-    setErrore("");
 
     try {
       const base64 = await comprimiImmagine(
@@ -554,6 +585,7 @@ function QuestionBox({
       }
 
       setFotoRisposta(base64);
+      setVideoRisposta("");
     } catch (erroreFoto) {
       console.error(
         "Errore caricamento immagine risposta:",
@@ -577,6 +609,10 @@ function QuestionBox({
     const immagine = rispostaConFoto
       ? fotoRisposta
       : "";
+    const video = rispostaConFoto
+      ? videoRisposta
+      : "";
+    const haMedia = Boolean(immagine || video);
 
     if (!domandaSelezionata) {
       setErrore(
@@ -585,9 +621,9 @@ function QuestionBox({
       return;
     }
 
-    if (rispostaFlessibile && !testo && !immagine) {
+    if (rispostaFlessibile && !testo && !haMedia) {
       setErrore(
-        "Scrivi una risposta o aggiungi un'immagine."
+        "Scrivi una risposta o aggiungi una foto o un video."
       );
       return;
     }
@@ -599,9 +635,9 @@ function QuestionBox({
       return;
     }
 
-    if (tipoRisposta === "immagine" && !immagine) {
+    if (tipoRisposta === "immagine" && !haMedia) {
       setErrore(
-        "Aggiungi l'immagine della risposta."
+        "Aggiungi una foto o un video alla risposta."
       );
       return;
     }
@@ -636,11 +672,13 @@ function QuestionBox({
        */
       await pubblicaRisposta(domanda, {
         testo,
-        immagine
+        immagine,
+        video
       });
 
       setRisposta("");
       setFotoRisposta("");
+      setVideoRisposta("");
       setDomandaSelezionata("");
       setMessaggio(
         "Risposta pubblicata come spotted anonimo. La trovi nel feed."
@@ -873,35 +911,48 @@ function QuestionBox({
       {rispostaConFoto && (
         <div className="question-image-field">
           <span className="question-image-label">
-            Immagine della risposta
+            Foto o video della risposta
             {rispostaFlessibile ? " (facoltativa)" : ""}
           </span>
 
-          {fotoRisposta ? (
+          {fotoRisposta || videoRisposta ? (
             <div className="question-image-preview">
-              <img
-                src={fotoRisposta}
-                alt="Anteprima della risposta"
-              />
+              {videoRisposta ? (
+                <video
+                  src={videoRisposta}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  aria-label="Anteprima video della risposta"
+                />
+              ) : (
+                <img
+                  src={fotoRisposta}
+                  alt="Anteprima della risposta"
+                />
+              )}
 
               <button
                 type="button"
                 className="question-image-remove"
-                onClick={() => setFotoRisposta("")}
+                onClick={() => {
+                  setFotoRisposta("");
+                  setVideoRisposta("");
+                }}
               >
-                Cambia immagine
+                Cambia foto o video
               </button>
             </div>
           ) : (
             <label className="question-image-picker">
               {caricamentoFoto
-                ? "Carico l'immagine..."
-                : "📷 Scegli un'immagine"}
+                ? "Carico il file..."
+                : "📷 Scegli una foto o un video"}
 
               <input
                 type="file"
-                accept="image/*"
-                onChange={selezionaFotoRisposta}
+                accept="image/*,video/*"
+                onChange={selezionaMediaRisposta}
                 disabled={caricamentoFoto}
               />
             </label>
@@ -913,9 +964,9 @@ function QuestionBox({
         🕶️ La risposta sarà pubblicata come spotted
         anonimo, con domanda e{" "}
         {tipoRisposta === "immagine"
-          ? "immagine"
+          ? "foto o video"
           : tipoRisposta === "testo-immagine"
-          ? "testo, immagine o entrambi"
+          ? "testo, foto, video o entrambi"
           : "testo"}
         .
       </p>
@@ -932,10 +983,12 @@ function QuestionBox({
             (tipoRisposta === "testo" &&
               !risposta.trim()) ||
             (tipoRisposta === "immagine" &&
-              !fotoRisposta) ||
+              !fotoRisposta &&
+              !videoRisposta) ||
             (rispostaFlessibile &&
               !risposta.trim() &&
-              !fotoRisposta)
+              !fotoRisposta &&
+              !videoRisposta)
           }
         >
           {invioRisposta
@@ -950,54 +1003,58 @@ function QuestionBox({
     <section
       className={`section-card question-box${
         compressa ? " is-compressa" : ""
-      }`}
-      onClick={() => setCompressa(false)}
+      }${inPopup ? " is-in-popup" : ""}`}
+      onClick={() => {
+        if (!inPopup) setCompressa(false);
+      }}
     >
-      <div
-        className="question-head"
-        role="button"
-        tabIndex={0}
-        aria-expanded={!compressa}
-        aria-label={
-          compressa
-            ? "Apri la domanda della community"
-            : "Comprimi la domanda della community"
-        }
-        onClick={(evento) => {
-          evento.stopPropagation();
-          setCompressa((corrente) => !corrente);
-        }}
-        onKeyDown={(evento) => {
-          if (
-            evento.key === "Enter" ||
-            evento.key === " "
-          ) {
-            evento.preventDefault();
-            setCompressa(
-              (corrente) => !corrente
-            );
+      {!inPopup && (
+        <div
+          className="question-head"
+          role="button"
+          tabIndex={0}
+          aria-expanded={!compressa}
+          aria-label={
+            compressa
+              ? "Apri la domanda della community"
+              : "Comprimi la domanda della community"
           }
-        }}
-      >
-        <div>
-          <span className="question-eyebrow">
-            Domanda della community
-          </span>
-          <h2>💬 Rispondi a questa domanda...</h2>
-        </div>
+          onClick={(evento) => {
+            evento.stopPropagation();
+            setCompressa((corrente) => !corrente);
+          }}
+          onKeyDown={(evento) => {
+            if (
+              evento.key === "Enter" ||
+              evento.key === " "
+            ) {
+              evento.preventDefault();
+              setCompressa(
+                (corrente) => !corrente
+              );
+            }
+          }}
+        >
+          <div>
+            <span className="question-eyebrow">
+              Domanda della community
+            </span>
+            <h2>💬 Rispondi a questa domanda...</h2>
+          </div>
 
-        <div className="card-testa-extra">
-          <span className="question-anon-badge">
-            🕶️ Anonimo
-          </span>
+          <div className="card-testa-extra">
+            <span className="question-anon-badge">
+              🕶️ Anonimo
+            </span>
 
-          <span className="card-testa-apri">
-            {compressa
-              ? "Tocca per aprire ▾"
-              : "Tocca il titolo per chiudere ▴"}
-          </span>
+            <span className="card-testa-apri">
+              {compressa
+                ? "Tocca per aprire ▾"
+                : "Tocca il titolo per chiudere ▴"}
+            </span>
+          </div>
         </div>
-      </div>
+      )}
 
       <p className="question-intro">
         Scegli una domanda e racconta la tua esperienza.
@@ -1213,8 +1270,8 @@ function QuestionBox({
 
             <small className="question-field-hint">
               Chi risponde usa il formato scelto. Con «Testo
-              e/o immagine» basta il testo, l'immagine o
-              entrambi.
+              e/o foto/video» basta il testo, la foto, il video
+              o entrambi.
             </small>
           </label>
 
@@ -1507,6 +1564,17 @@ function QuestionBox({
                         src={rispostaPost.photo}
                         alt="Immagine della risposta"
                         loading="lazy"
+                      />
+                    )}
+
+                    {rispostaPost.video && (
+                      <video
+                        className="question-popup-video"
+                        src={rispostaPost.video}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        aria-label="Video della risposta"
                       />
                     )}
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { caricaVideo, eVideo } from "../utils/video";
 
 /*
  * Card sotto Domanda e risposta: segnalazioni, collab e oggetti
@@ -38,13 +39,21 @@ export const TIPI_SEGNALAZIONE = [
 
 function SegnalazioniCard({
   pubblica,
-  comprimiImmagine
+  comprimiImmagine,
+  tipoIniziale,
+  inPopup = false,
+  onTipoChange
 }) {
-  const [tipo, setTipo] = useState(
-    TIPI_SEGNALAZIONE[0].id
+  const [tipo, setTipo] = useState(() =>
+    TIPI_SEGNALAZIONE.some(
+      (voce) => voce.id === tipoIniziale
+    )
+      ? tipoIniziale
+      : TIPI_SEGNALAZIONE[0].id
   );
   const [testo, setTesto] = useState("");
   const [foto, setFoto] = useState("");
+  const [video, setVideo] = useState("");
   const [caricamentoFoto, setCaricamentoFoto] =
     useState(false);
   const [invio, setInvio] = useState(false);
@@ -59,17 +68,46 @@ function SegnalazioniCard({
     setTipo(nuovoTipo);
     setMessaggio("");
     setErrore("");
+
+    if (typeof onTipoChange === "function") {
+      onTipoChange(nuovoTipo);
+    }
   };
 
-  const selezionaFoto = async (evento) => {
+  const selezionaMedia = async (evento) => {
     const file = evento.target.files?.[0];
 
     evento.target.value = "";
 
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setErrore("Scegli un file immagine.");
+    setErrore("");
+
+    if (eVideo(file)) {
+      setCaricamentoFoto(true);
+
+      try {
+        const url = await caricaVideo(file);
+        setVideo(url);
+        setFoto("");
+      } catch (erroreVideo) {
+        console.error(
+          "Errore caricamento video segnalazione:",
+          erroreVideo
+        );
+        setErrore(
+          erroreVideo?.message ||
+            "Non riesco a caricare il video: riprova."
+        );
+      } finally {
+        setCaricamentoFoto(false);
+      }
+
+      return;
+    }
+
+    if (!String(file.type || "").startsWith("image/")) {
+      setErrore("Scegli una foto o un video.");
       return;
     }
 
@@ -81,7 +119,6 @@ function SegnalazioniCard({
     }
 
     setCaricamentoFoto(true);
-    setErrore("");
 
     try {
       const base64 = await comprimiImmagine(
@@ -98,6 +135,7 @@ function SegnalazioniCard({
       }
 
       setFoto(base64);
+      setVideo("");
     } catch (erroreFoto) {
       console.error(
         "Errore caricamento immagine segnalazione:",
@@ -116,14 +154,16 @@ function SegnalazioniCard({
 
     const pulito = testo.trim();
 
-    if (!pulito && !foto) {
+    const haMedia = Boolean(foto || video);
+
+    if (!pulito && !haMedia) {
       setErrore(
-        "Scrivi un messaggio o aggiungi una foto."
+        "Scrivi un messaggio o aggiungi una foto o un video."
       );
       return;
     }
 
-    if (!foto && pulito.length < 10) {
+    if (!haMedia && pulito.length < 10) {
       setErrore(
         "Il messaggio deve contenere almeno 10 caratteri."
       );
@@ -150,11 +190,13 @@ function SegnalazioniCard({
       const esito = await pubblica({
         tipo,
         testo: pulito,
-        foto
+        foto,
+        video
       });
 
       setTesto("");
       setFoto("");
+      setVideo("");
       setMessaggio(
         esito?.pubblicato
           ? "Pubblicato nel feed."
@@ -174,28 +216,34 @@ function SegnalazioniCard({
 
   return (
     <section
-      className="section-card segnalazioni-box"
+      className={`section-card segnalazioni-box${
+        inPopup ? " is-in-popup" : ""
+      }`}
       aria-label="Segnalazioni, collab e oggetti smarriti"
     >
-      <div className="segnalazioni-head">
-        <div>
-          <span className="segnalazioni-eyebrow">
-            Community
-          </span>
-          <h2>
-            📣 Segnalazioni / Collab / Oggetti smarriti
-          </h2>
-        </div>
+      {!inPopup && (
+        <>
+          <div className="segnalazioni-head">
+            <div>
+              <span className="segnalazioni-eyebrow">
+                Community
+              </span>
+              <h2>
+                📣 Segnalazioni / Collab / Oggetti smarriti
+              </h2>
+            </div>
 
-        <span className="composer-anon-badge">
-          🕶️ Anonimo
-        </span>
-      </div>
+            <span className="composer-anon-badge">
+              🕶️ Anonimo
+            </span>
+          </div>
 
-      <p className="segnalazioni-intro">
-        Scegli il tipo e scrivi il tuo messaggio. Puoi anche
-        allegare una foto.
-      </p>
+          <p className="segnalazioni-intro">
+            Scegli il tipo e scrivi il tuo messaggio. Puoi anche
+            allegare una foto o un video.
+          </p>
+        </>
+      )}
 
       <div
         className="segnalazioni-tipi"
@@ -244,18 +292,31 @@ function SegnalazioniCard({
           </span>
         </div>
 
-        {foto && (
+        {(foto || video) && (
           <div className="composer-photo-preview">
-            <img
-              src={foto}
-              alt="Foto allegata al messaggio"
-            />
+            {video ? (
+              <video
+                src={video}
+                controls
+                playsInline
+                preload="metadata"
+                aria-label="Video allegato al messaggio"
+              />
+            ) : (
+              <img
+                src={foto}
+                alt="Foto allegata al messaggio"
+              />
+            )}
 
             <button
               type="button"
               className="composer-photo-remove"
-              aria-label="Rimuovi la foto"
-              onClick={() => setFoto("")}
+              aria-label="Rimuovi il file"
+              onClick={() => {
+                setFoto("");
+                setVideo("");
+              }}
             >
               ✕
             </button>
@@ -274,14 +335,15 @@ function SegnalazioniCard({
 
             <label
               className="composer-photo-btn"
-              title="Aggiungi una foto"
+              title="Aggiungi una foto o un video"
             >
               <input
                 type="file"
-                accept="image/*"
-                aria-label="Aggiungi una foto al messaggio"
+                accept="image/*,video/*"
+                aria-label="Aggiungi una foto o un video al messaggio"
                 className="composer-photo-input"
-                onChange={selezionaFoto}
+                disabled={caricamentoFoto}
+                onChange={selezionaMedia}
               />
 
               {caricamentoFoto ? (

@@ -1419,7 +1419,7 @@ function CommunityDashboard({
               onClick={toggleApprovalPhotos}
             >
               <span className="community-switch-copy">
-                <strong>📷 Spotted con foto</strong>
+                <strong>📷 Spotted con foto o video</strong>
                 <small>
                   {approvalEnabledPhotos
                     ? "Sempre in approvazione, anche con pubblicazione automatica"
@@ -1436,8 +1436,9 @@ function CommunityDashboard({
             </button>
 
             <p className="community-chart-note">
-              Le foto non si possono controllare con le parole vietate:
-              con l'interruttore attivo passano sempre dalla moderazione.
+              Le foto e i video non si possono controllare con le parole
+              vietate: con l'interruttore attivo passano sempre dalla
+              moderazione.
             </p>
 
             <p className="community-chart-note">
@@ -1663,6 +1664,8 @@ function CommunityDashboard({
                           ? "📚 Proposta gruppo"
                           : post.photo
                           ? "📷 Spotted con foto"
+                          : post.video
+                          ? "🎥 Spotted con video"
                           : "📝 Spotted"}
                       </span>
 

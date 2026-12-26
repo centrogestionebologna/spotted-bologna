@@ -955,7 +955,8 @@ function CentroEventi({
   ruolo = "admin",
   utente = {},
   onRichiediAccesso = null,
-  onPropostaCreata = null
+  onPropostaCreata = null,
+  navDesktop = null
 }) {
   const isAdmin = ruolo === "admin";
   const puoApprovare = isAdmin || ruolo === "moderatore";
@@ -981,6 +982,7 @@ function CentroEventi({
     : "utente";
 
   const [eventi, setEventi] = useState([]);
+  const [proposteCommunity, setProposteCommunity] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
   const [categorieEliminate, setCategorieEliminate] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
@@ -1066,7 +1068,6 @@ function CentroEventi({
   const [salvandoApprovazione, setSalvandoApprovazione] =
     useState("");
   const [erroreApprovazione, setErroreApprovazione] = useState("");
-  const [avvisoInformativo, setAvvisoInformativo] = useState(true);
   const [segnalazioneEvento, setSegnalazioneEvento] =
     useState(null);
   const [salvandoSegnalazione, setSalvandoSegnalazione] =
@@ -1169,6 +1170,30 @@ function CentroEventi({
       );
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
+      setProposteCommunity(
+        (Array.isArray(dati.proposteCommunity)
+          ? dati.proposteCommunity
+          : []
+        )
+          .map((proposta) => ({
+            id: String(proposta?.id || ""),
+            titolo: String(
+              proposta?.titolo || "Proposta gruppo"
+            ),
+            descrizione: String(proposta?.descrizione || ""),
+            luogo: String(proposta?.luogo || ""),
+            luogoLat: numeroCoordinate(proposta?.luogoLat),
+            luogoLon: numeroCoordinate(proposta?.luogoLon),
+            community: true
+          }))
+          .filter(
+            (proposta) =>
+              proposta.id &&
+              proposta.luogo &&
+              proposta.luogoLat !== null &&
+              proposta.luogoLon !== null
+          )
+      );
       setCollaboratori(
         Array.isArray(dati.collaboratori)
           ? dati.collaboratori
@@ -1317,16 +1342,6 @@ function CentroEventi({
 
     return () => window.clearInterval(timer);
   }, [caricaDati]);
-
-  /* Avviso informativo al centro della pagina per 4 secondi. */
-  useEffect(() => {
-    const timer = window.setTimeout(
-      () => setAvvisoInformativo(false),
-      4000
-    );
-
-    return () => window.clearTimeout(timer);
-  }, []);
 
   const caricaConfigGmail = useCallback(async () => {
     try {
@@ -1614,12 +1629,14 @@ function CentroEventi({
   ]);
 
   const eventiPerMappa = useMemo(
-    () =>
-      eventiFiltrati.map((evento) => ({
+    () => [
+      ...eventiFiltrati.map((evento) => ({
         ...evento,
         descrizione: descrizioneConFonte(evento, isAdmin)
       })),
-    [eventiFiltrati, isAdmin]
+      ...proposteCommunity
+    ],
+    [eventiFiltrati, isAdmin, proposteCommunity]
   );
 
   const eventiInAttesa = useMemo(
@@ -2855,11 +2872,13 @@ function CentroEventi({
           </span>
           <h1>Centro eventi</h1>
         </div>
-        <span className="eventi-testa-swipe">
+        <span className="eventi-testa-swipe solo-touch">
           {ospite
             ? "Swipe a destra per tornare indietro"
             : "Swipe a destra per tornare alle chat"}
         </span>
+
+        {navDesktop}
       </div>
 
       <div className="eventi-scena">
@@ -4455,25 +4474,6 @@ function CentroEventi({
         )}
         </div>
       </div>
-      {avvisoInformativo &&
-        createPortal(
-          <div
-            className="eventi-avviso-informativo"
-            role="status"
-            aria-live="polite"
-          >
-            <strong>
-              ⚠️ Controlla sempre i siti ufficiali
-            </strong>
-            <p>
-              Questa pagina è solo a scopo informativo. Verifica
-              sempre orari, luoghi e date sui siti ufficiali degli
-              organizzatori.
-            </p>
-          </div>,
-          document.body
-        )}
-
       {propostaEvento &&
         createPortal(
           <div

@@ -5057,11 +5057,16 @@ async function recuperaAnteprimePost({
         const dati = riga.data || {};
         const testo = dati.text;
         const haFoto = dati.hasPhoto === true;
-        if (!testo && !haFoto) return null;
+        const haVideo = dati.hasVideo === true;
+        if (!testo && !haFoto && !haVideo) return null;
         return {
           postId: riga.id,
-          text: `${haFoto ? "📷 " : ""}${
-            testo ? anteprimaTesto(testo, 140) : "Foto"
+          text: `${haVideo ? "🎥 " : haFoto ? "📷 " : ""}${
+            testo
+              ? anteprimaTesto(testo, 140)
+              : haVideo
+              ? "Video"
+              : "Foto"
           }`,
           createdAt:
             typeof dati.createdAt === "string"
@@ -5095,7 +5100,8 @@ async function recuperaAnteprimePost({
           fields: [
             { fieldPath: "text" },
             { fieldPath: "createdAt" },
-            { fieldPath: "hasPhoto" }
+            { fieldPath: "hasPhoto" },
+            { fieldPath: "hasVideo" }
           ]
         },
         where: {
@@ -5145,16 +5151,22 @@ async function recuperaAnteprimePost({
       const testo = valoreFirestore(fields.text);
       const haFoto =
         valoreFirestore(fields.hasPhoto) === true;
+      const haVideo =
+        valoreFirestore(fields.hasVideo) === true;
       const createdAt = valoreFirestore(
         fields.createdAt
       );
 
-      if (!testo && !haFoto) return null;
+      if (!testo && !haFoto && !haVideo) return null;
 
       return {
         postId: documento.name.split("/").pop(),
-        text: `${haFoto ? "📷 " : ""}${
-          testo ? anteprimaTesto(testo, 140) : "Foto"
+        text: `${haVideo ? "🎥 " : haFoto ? "📷 " : ""}${
+          testo
+            ? anteprimaTesto(testo, 140)
+            : haVideo
+            ? "Video"
+            : "Foto"
         }`,
         createdAt:
           typeof createdAt === "string"
@@ -7474,6 +7486,7 @@ async function moderaSpottedInCoda({
     valoreFirestore(fields.authorId) || "anonimo";
 
   const foto = valoreFirestore(fields.photo);
+  const video = valoreFirestore(fields.video);
 
   const motivoIniziale = String(
     valoreFirestore(fields.flagReason) || ""
@@ -7501,7 +7514,8 @@ async function moderaSpottedInCoda({
       accessToken,
       pendingPostId,
       testo,
-      autoreId
+      autoreId,
+      haVideo: Boolean(video)
     });
 
     return "pending";
@@ -7605,7 +7619,8 @@ async function moderaSpottedInCoda({
       accessToken,
       pendingPostId,
       testo,
-      autoreId
+      autoreId,
+      haVideo: Boolean(video)
     });
 
     return "pending";
@@ -7628,6 +7643,11 @@ async function moderaSpottedInCoda({
   if (foto) {
     campiPost.photo = { stringValue: foto };
     campiPost.hasPhoto = { booleanValue: true };
+  }
+
+  if (video) {
+    campiPost.video = { stringValue: video };
+    campiPost.hasVideo = { booleanValue: true };
   }
 
   const creato =
@@ -7654,7 +7674,10 @@ async function moderaSpottedInCoda({
     type: "new-post",
     title: "📝 Nuovo spotted pubblicato",
     testo:
-      testo || "📷 Spotted con foto pubblicato.",
+      testo ||
+      (video
+        ? "🎥 Spotted con video pubblicato."
+        : "📷 Spotted con foto pubblicato."),
     postId: nuovoPostId,
     inviaPush: true
   }).catch((errore) => {
@@ -7672,7 +7695,8 @@ async function notificaSpottedPending({
   accessToken,
   pendingPostId,
   testo,
-  autoreId
+  autoreId,
+  haVideo = false
 }) {
   await notificaAmministratoriServer({
     env,
@@ -7680,10 +7704,12 @@ async function notificaSpottedPending({
     attore: { uid: autoreId || "anonimo" },
     type: "pending",
     title: "📩 Nuovo spotted da approvare",
-    testo: (testo || "📷 Spotted con foto in attesa.").slice(
-      0,
-      240
-    ),
+    testo: (
+      testo ||
+      (haVideo
+        ? "🎥 Spotted con video in attesa."
+        : "📷 Spotted con foto in attesa.")
+    ).slice(0, 240),
     postId: pendingPostId,
     inviaPush: true
   }).catch((errore) => {
@@ -8452,6 +8478,9 @@ async function recuperaNotificheMancanti(env) {
     const haFoto = Boolean(
       valoreFirestore(post.fields.photo)
     );
+    const haVideo = Boolean(
+      valoreFirestore(post.fields.video)
+    );
 
     try {
       await notificaAmministratoriServer({
@@ -8462,7 +8491,9 @@ async function recuperaNotificheMancanti(env) {
         title: "📝 Nuovo spotted pubblicato",
         testo:
           testo ||
-          (haFoto
+          (haVideo
+            ? "🎥 Spotted con video."
+            : haFoto
             ? "📷 Spotted con foto."
             : "È stato pubblicato un nuovo spotted."),
         postId: post.id,
@@ -8669,6 +8700,114 @@ async function supabaseFetch(env, tabella, parametri = "", opzioni = {}) {
       ...(opzioni.headers || {})
     }
   });
+}
+
+/*
+ * Video dei post: stanno su Supabase Storage, in un bucket pubblico.
+ * Il Worker crea il bucket al primo uso e carica il file con la chiave
+ * segreta, cosi' il browser non la vede mai. Le immagini restano
+ * dentro il documento del post; i video sono troppo pesanti per
+ * Firestore e per la colonna JSON di Supabase.
+ */
+const VIDEO_BUCKET = "spotted-media";
+const VIDEO_MAX_BYTES = 25 * 1024 * 1024;
+const VIDEO_TIPI = {
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+  "video/ogg": "ogv"
+};
+
+async function supabaseStorageFetch(env, percorso, opzioni = {}) {
+  const { url, chiave } = configSupabase(env);
+  if (!url || !chiave) {
+    throw new Error("Supabase non configurato nel Worker.");
+  }
+  return fetch(`${url}/storage/v1${percorso}`, {
+    ...opzioni,
+    headers: {
+      apikey: chiave,
+      Authorization: `Bearer ${chiave}`,
+      ...(opzioni.headers || {})
+    }
+  });
+}
+
+async function assicuraBucketVideo(env) {
+  const esistente = await supabaseStorageFetch(
+    env,
+    `/bucket/${VIDEO_BUCKET}`
+  );
+
+  if (esistente.ok) return;
+
+  const creazione = await supabaseStorageFetch(env, "/bucket", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: VIDEO_BUCKET,
+      name: VIDEO_BUCKET,
+      public: true,
+      file_size_limit: VIDEO_MAX_BYTES,
+      allowed_mime_types: Object.keys(VIDEO_TIPI)
+    })
+  });
+
+  if (!creazione.ok) {
+    const testo = await creazione.text().catch(() => "");
+
+    if (!/already exists|duplicate/i.test(testo)) {
+      console.error(
+        "Bucket video Supabase non disponibile:",
+        creazione.status,
+        testo.slice(0, 300)
+      );
+      throw new Error(
+        "Spazio video non disponibile. Riprova piu' tardi."
+      );
+    }
+  }
+}
+
+async function salvaVideoSupabase(env, bytes, tipo) {
+  const estensione = VIDEO_TIPI[tipo];
+
+  if (!estensione) {
+    throw new Error("Formato video non supportato.");
+  }
+
+  await assicuraBucketVideo(env);
+
+  const nome = `${crypto.randomUUID()}.${estensione}`;
+  const caricamento = await supabaseStorageFetch(
+    env,
+    `/object/${VIDEO_BUCKET}/${nome}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": tipo,
+        "x-upsert": "false",
+        "cache-control": "31536000"
+      },
+      body: bytes
+    }
+  );
+
+  if (!caricamento.ok) {
+    const testo = await caricamento.text().catch(() => "");
+    console.error(
+      "Caricamento video Supabase non riuscito:",
+      caricamento.status,
+      testo.slice(0, 300)
+    );
+    throw new Error(
+      "Non e' stato possibile salvare il video. Riprova."
+    );
+  }
+
+  const { url } = configSupabase(env);
+
+  return `${url}/storage/v1/object/public/${VIDEO_BUCKET}/${nome}`;
 }
 
 /* Legge tutte le righe di una query, anche oltre una pagina sola. */
@@ -11681,6 +11820,84 @@ function eventiDaDocumenti(
       };
     }
   );
+}
+
+/*
+ * Proposte gruppo della community con una posizione facoltativa:
+ * diventano segnaposto sulla mappa, distinti dagli eventi.
+ */
+const GIORNI_VALIDITA_PROPOSTA_COMMUNITY = 7;
+const MS_GIORNO_PROPOSTA_COMMUNITY = 24 * 60 * 60 * 1000;
+
+function proposteCommunityDaRighe(righe) {
+  const adesso = Date.now();
+
+  return (Array.isArray(righe) ? righe : [])
+    .map((riga) => {
+      const dati =
+        riga?.data && typeof riga.data === "object"
+          ? riga.data
+          : {};
+
+      if (dati.type !== "groupProposal") return null;
+
+      const luogo = String(dati.luogo || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 140);
+      const lat = Number(dati.luogoLat);
+      const lon = Number(dati.luogoLon);
+
+      if (
+        luogo.length < 3 ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        Math.abs(lat) > 90 ||
+        Math.abs(lon) > 180
+      ) {
+        return null;
+      }
+
+      const creatoIl = Date.parse(dati.createdAt || "");
+      const sbloccatoIl = Date.parse(dati.unlockedAt || "");
+      const scadenzaBase = Number.isFinite(sbloccatoIl)
+        ? sbloccatoIl
+        : creatoIl;
+
+      if (
+        Number.isFinite(scadenzaBase) &&
+        adesso >
+          scadenzaBase +
+            GIORNI_VALIDITA_PROPOSTA_COMMUNITY *
+              MS_GIORNO_PROPOSTA_COMMUNITY
+      ) {
+        return null;
+      }
+
+      const id = String(riga?.id || "").trim();
+
+      if (!id) return null;
+
+      const titolo =
+        String(dati.groupName || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 80) || "Proposta gruppo";
+      const descrizione = String(dati.text || "")
+        .trim()
+        .slice(0, 600);
+
+      return {
+        id: `community-${id}`,
+        titolo,
+        descrizione,
+        luogo,
+        luogoLat: lat,
+        luogoLon: lon,
+        community: true
+      };
+    })
+    .filter(Boolean);
 }
 
 function numeroEventoFirestore(valore) {
@@ -17996,10 +18213,27 @@ export default {
         const accessToken = await ottieniAccessToken(
           serviceAccount
         );
+        const proposteCommunityPromise = supabaseLeggiRighe(
+          env,
+          "posts",
+          `select=id,data&${parametroUguale(
+            "type",
+            "groupProposal"
+          )}`
+        )
+          .then((righe) => proposteCommunityDaRighe(righe))
+          .catch((erroreProposte) => {
+            console.warn(
+              "Proposte community non lette:",
+              erroreProposte?.message || erroreProposte
+            );
+            return [];
+          });
         const [
           documentiEventi,
           documentiCategorie,
-          documentiEliminati
+          documentiEliminati,
+          proposteCommunity
         ] = await Promise.all([
           leggiCollezioneConServiceAccount({
             env,
@@ -18015,7 +18249,8 @@ export default {
             env,
             accessToken,
             percorso: "eventiCategorieEliminate"
-          })
+          }),
+          proposteCommunityPromise
         ]);
 
         let collaboratori = null;
@@ -18076,6 +18311,7 @@ export default {
           {
             success: true,
             eventi: listaEventi,
+            proposteCommunity,
             ...(collaboratori
               ? { collaboratori }
               : {}),
@@ -20116,6 +20352,110 @@ export default {
     }
 
     /*
+     * Video di uno spotted o di una risposta: stesso accesso delle
+     * immagini (anche senza account), ma il file va su Supabase
+     * Storage perche' e' troppo pesante per il documento del post.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/media/video"
+    ) {
+      try {
+        const tipo = String(
+          request.headers.get("Content-Type") || ""
+        )
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+
+        if (!VIDEO_TIPI[tipo]) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Formato video non supportato. Usa MP4, MOV, WebM o OGG."
+            },
+            415,
+            origin,
+            env
+          );
+        }
+
+        const lunghezzaDichiarata = Number(
+          request.headers.get("Content-Length") || 0
+        );
+
+        if (
+          Number.isFinite(lunghezzaDichiarata) &&
+          lunghezzaDichiarata > VIDEO_MAX_BYTES
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Video troppo pesante: massimo 25 MB."
+            },
+            413,
+            origin,
+            env
+          );
+        }
+
+        const bytes = await request.arrayBuffer();
+
+        if (!bytes || bytes.byteLength === 0) {
+          return rispostaJson(
+            { success: false, error: "Video mancante." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        if (bytes.byteLength > VIDEO_MAX_BYTES) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Video troppo pesante: massimo 25 MB."
+            },
+            413,
+            origin,
+            env
+          );
+        }
+
+        const urlVideo = await salvaVideoSupabase(
+          env,
+          bytes,
+          tipo
+        );
+
+        return rispostaJson(
+          { success: true, url: urlVideo },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /media/video:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non e' stato possibile caricare il video. Riprova."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Immagine pubblica della card: e' l'URL che Instagram scarica
      * quando crea il contenitore. La stessa immagine finisce sul
      * profilo, quindi non c'e' nulla di privato da proteggere.
@@ -21613,6 +21953,9 @@ if (
         const haFoto = Boolean(
           valoreFirestore(campi.photo)
         );
+        const haVideo = Boolean(
+          valoreFirestore(campi.video)
+        );
 
         await notificaAmministratoriServer({
           env,
@@ -21631,7 +21974,9 @@ if (
                 isQuestionAnswer && domanda
                   ? `“${domanda}”\n${testo}`
                   : testo ||
-                    (haFoto
+                    (haVideo
+                      ? "🎥 Spotted con video."
+                      : haFoto
                       ? "📷 Spotted con foto."
                       : "È stato pubblicato un nuovo spotted.")
               ).slice(0, 240)

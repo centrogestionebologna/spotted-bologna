@@ -4785,11 +4785,17 @@ details summary {
   background: #0d1117;
 }
 
-.composer-photo-preview img {
+.composer-photo-preview img,
+.composer-photo-preview video {
   display: block;
   width: 100%;
   max-height: 320px;
   object-fit: cover;
+  background: #000;
+}
+
+.composer-photo-preview video {
+  object-fit: contain;
 }
 
 .composer-photo-remove {
@@ -4825,6 +4831,17 @@ details summary {
   object-fit: cover;
 }
 
+.post-video {
+  display: block;
+  width: 100%;
+  max-height: 520px;
+  margin-top: 12px;
+  border: 1px solid #2a2a2a;
+  border-radius: 14px;
+  background: #000;
+  object-fit: contain;
+}
+
 .admin-pending-photo {
   display: block;
   width: 100%;
@@ -4832,6 +4849,11 @@ details summary {
   margin: 12px 0;
   border-radius: 12px;
   object-fit: cover;
+}
+
+.admin-pending-video {
+  background: #000;
+  object-fit: contain;
 }
 
 .composer-actions {
@@ -5306,13 +5328,30 @@ details summary {
   max-width: 100%;
 }
 
-.question-image-preview img {
+.question-image-preview img,
+.question-image-preview video {
   display: block;
   max-width: 100%;
   max-height: 260px;
   border: 1px solid #334155;
   border-radius: 12px;
   object-fit: cover;
+  background: #000;
+}
+
+.question-image-preview video {
+  object-fit: contain;
+}
+
+.question-popup-video {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  margin-top: 8px;
+  border: 1px solid #334155;
+  border-radius: 12px;
+  background: #000;
+  object-fit: contain;
 }
 
 .question-image-remove {
@@ -9120,6 +9159,75 @@ details summary {
   }
 }
 
+/* Navigazione desktop: pulsanti in alto al posto degli swipe. */
+.desktop-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.desktop-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 11px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  background: #0d1117;
+  color: #cbd5e1;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
+}
+
+.desktop-nav-btn:hover,
+.desktop-nav-btn:focus-visible {
+  border-color: rgba(244, 197, 66, 0.65);
+  color: #f4c542;
+}
+
+.desktop-nav-btn.is-attiva {
+  border-color: rgba(244, 197, 66, 0.7);
+  background: rgba(244, 197, 66, 0.14);
+  color: #f4d77a;
+  cursor: default;
+}
+
+.direct-testa,
+.eventi-testa {
+  flex-wrap: wrap;
+}
+
+.direct-testa .desktop-nav,
+.eventi-testa .desktop-nav {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.admin-hub-head .desktop-nav {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+  margin: 0;
+}
+
+@media (min-width: 769px) and (hover: hover) and (pointer: fine) {
+  .solo-touch {
+    display: none !important;
+  }
+
+  .direct-avviso {
+    display: none;
+  }
+}
+
 /*
  * Direct: la pagina delle chat, come i messaggi di Instagram. Si apre
  * con uno swipe verso sinistra dal feed. Tema scuro, il Fiume in cima.
@@ -12663,6 +12771,28 @@ details summary {
   transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
 
+.mappa-pin.is-community .mappa-pin-punto {
+  border-color: #fde68a;
+  background: linear-gradient(
+    135deg,
+    #38bdf8 0%,
+    #6366f1 55%,
+    #a855f7 100%
+  );
+  box-shadow:
+    0 8px 18px rgba(4, 6, 20, 0.55),
+    0 0 0 4px rgba(56, 189, 248, 0.24),
+    0 0 20px rgba(99, 102, 241, 0.5);
+}
+
+.mappa-pin.is-community:hover .mappa-pin-punto,
+.mappa-pin.is-community:focus-visible .mappa-pin-punto {
+  box-shadow:
+    0 10px 24px rgba(4, 6, 20, 0.6),
+    0 0 0 6px rgba(56, 189, 248, 0.32),
+    0 0 28px rgba(99, 102, 241, 0.7);
+}
+
 .mappa-pin-punto.is-doppia {
   width: 36px;
   height: 36px;
@@ -12808,6 +12938,18 @@ details summary {
   letter-spacing: 0.3px;
   text-align: center;
   text-transform: uppercase;
+}
+
+.mappa-popup-categoria.is-community {
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+
+.eventi-mappa-wrap.is-chiaro .mappa-popup-categoria.is-community {
+  border-color: #bae6fd;
+  background: #e0f2fe;
+  color: #075985;
 }
 
 .mappa-popup p {
@@ -14094,47 +14236,6 @@ details summary {
 }
 
 /* Avviso informativo al centro della pagina per 4 secondi. */
-.eventi-avviso-informativo {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 10050;
-  width: min(420px, calc(100vw - 32px));
-  padding: 18px 20px;
-  border-radius: 18px;
-  background: #1b4332;
-  color: #ffffff;
-  text-align: center;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
-  pointer-events: none;
-  animation: eventiAvvisoEntra 0.25s ease-out;
-}
-
-.eventi-avviso-informativo strong {
-  display: block;
-  font-size: 16px;
-  margin-bottom: 6px;
-}
-
-.eventi-avviso-informativo p {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: rgba(255, 255, 255, 0.92);
-}
-
-@keyframes eventiAvvisoEntra {
-  from {
-    opacity: 0;
-    transform: translate(-50%, -46%) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1);
-  }
-}
-
 .eventi-modale-segnalazione {
   max-width: 460px;
 }
@@ -14706,6 +14807,143 @@ details summary {
   flex: 1 0 100%;
   justify-content: center;
 }
+/* Riquadro compatto della community: pulsanti e popup */
+.community-tools {
+  padding: 9px 10px;
+  border-color: rgba(244, 197, 66, 0.25);
+  background: #131313;
+}
+
+.community-tools-riga {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.community-tools-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  background: #0d1117;
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
+}
+
+.community-tools-chip:hover,
+.community-tools-chip:focus-visible {
+  border-color: rgba(244, 197, 66, 0.65);
+  background: rgba(244, 197, 66, 0.1);
+  color: #f4c542;
+}
+
+.community-tools-chip.is-moderatori {
+  border-color: rgba(103, 232, 249, 0.32);
+  color: #a5f3fc;
+}
+
+.community-tools-chip.is-moderatori:hover,
+.community-tools-chip.is-moderatori:focus-visible {
+  border-color: rgba(103, 232, 249, 0.7);
+  background: rgba(34, 211, 238, 0.1);
+  color: #cffafe;
+}
+
+/*
+ * Popup del riquadro community: niente transform o backdrop-filter sul
+ * contenitore, cosi' il popup interno della domanda resta sopra.
+ */
+.community-tools-sfondo {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(2, 6, 23, 0.78);
+  animation: communityToolsFade 0.18s ease both;
+}
+
+@keyframes communityToolsFade {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.community-tools-popup {
+  width: 100%;
+  max-width: 480px;
+  max-height: 88vh;
+  overflow-y: auto;
+  padding: 14px 14px 12px;
+  border: 1px solid rgba(244, 197, 66, 0.3);
+  border-radius: 20px;
+  background: #0d1117;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+}
+
+.community-tools-testa {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.community-tools-titolo {
+  margin: 0;
+  color: #f4c542;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+.community-tools-chiudi {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  background: #131313;
+  color: #e2e8f0;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.community-tools-chiudi:hover {
+  border-color: rgba(244, 197, 66, 0.6);
+  color: #f4c542;
+}
+
+.community-tools-popup .section-card {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
 /* Card Segnalazioni / Collab / Oggetti smarriti */
 .segnalazioni-box {
   border-color: rgba(244, 197, 66, 0.3);

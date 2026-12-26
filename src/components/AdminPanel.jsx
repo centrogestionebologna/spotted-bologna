@@ -76,6 +76,8 @@ function AdminPanel({
                   ? TITOLI_TIPI[post.tipo]
                   : post.photo
                   ? "📷 Spotted con foto"
+                  : post.video
+                  ? "🎥 Spotted con video"
                   : "📝 Spotted Normale"}
               </h3>
 
@@ -110,9 +112,22 @@ function AdminPanel({
               />
             )}
 
+            {post.video && (
+              <video
+                className="admin-pending-photo admin-pending-video"
+                src={post.video}
+                controls
+                playsInline
+                preload="metadata"
+                aria-label="Video allegato allo spotted"
+              />
+            )}
+
             <p className="admin-pending-text">
               {post.text ||
-                (post.photo
+                (post.video
+                  ? "Spotted con video, senza testo."
+                  : post.photo
                   ? "Spotted con foto, senza testo."
                   : "Testo non disponibile.")}
             </p>

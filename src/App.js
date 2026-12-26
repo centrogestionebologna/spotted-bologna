@@ -14,13 +14,14 @@ import { registraEvento } from "./utils/registro";
 import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
 import NotificationSettings from "./components/NotificationSettings";
-import QuestionBox from "./components/QuestionBox";
-import SegnalazioniCard from "./components/SegnalazioniCard";
+import CommunityToolsBox from "./components/CommunityToolsBox";
 import RiverChat from "./components/RiverChat";
 import DirectChats from "./components/DirectChats";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
 import CentroEventi from "./components/CentroEventi";
+import DesktopNav from "./components/DesktopNav";
 import { creaImmagineSpotted } from "./utils/immagineSpotted";
+import { caricaVideo, eVideo } from "./utils/video";
 import { esportaJpeg } from "./utils/esportaJpeg";
 import { creaCaptionInstagram } from "./utils/captionInstagram";
 import { accodaSpottedSuBuffer } from "./services/instagramPublisher";
@@ -252,6 +253,68 @@ const richiediConteggioIscrittiAggiornato = async (
 
     return null;
   }
+};
+
+const DESKTOP_MEDIA_QUERY =
+  "(min-width: 769px) and (hover: hover) and (pointer: fine)";
+
+const WORKER_URL_EVENTI =
+  "https://spotted-bologna-push.centrogestionebologna.workers.dev";
+
+/*
+ * Posizione facoltativa delle proposte gruppo: serve un punto preciso
+ * per l'attivita', non il nome della citta' o una zona generica.
+ */
+const POSIZIONI_PROPOSTA_GENERICHE = new Set([
+  "bologna",
+  "bologna bo",
+  "bologna italia",
+  "bologna emilia romagna",
+  "bologna e provincia",
+  "comune di bologna",
+  "provincia di bologna",
+  "citta metropolitana di bologna",
+  "centro",
+  "centro storico",
+  "centro storico bologna",
+  "bologna centro",
+  "bologna centro storico",
+  "emilia romagna",
+  "regione emilia romagna"
+]);
+
+const posizionePropostaNonSpecifica = (valore) => {
+  const testo = String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return (
+    !testo ||
+    POSIZIONI_PROPOSTA_GENERICHE.has(testo) ||
+    /^bologna(\s+(bo|italia|emilia romagna))?$/.test(testo)
+  );
+};
+
+const geocodificaPosizioneProposta = async (luogo) => {
+  const risposta = await fetch(
+    `${WORKER_URL_EVENTI}/geocodifica?q=${encodeURIComponent(luogo)}`
+  );
+  const dati = await risposta.json().catch(() => null);
+
+  if (!risposta.ok || !dati?.ok) return null;
+
+  const lat = Number(dati.lat);
+  const lon = Number(dati.lon);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return null;
+  }
+
+  return { lat, lon };
 };
 
 function App() {
@@ -621,6 +684,48 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const swipePagina = useRef(null);
 
   /*
+   * Computer con mouse: gli swipe laterali sono sostituiti dai
+   * pulsanti in alto. Su telefono e tablet resta il gesto col dito.
+   */
+  const [isDesktop, setIsDesktop] = useState(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return false;
+    }
+
+    return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return undefined;
+    }
+
+    const query = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const aggiorna = () => setIsDesktop(query.matches);
+
+    aggiorna();
+
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", aggiorna);
+      return () =>
+        query.removeEventListener("change", aggiorna);
+    }
+
+    if (typeof query.addListener === "function") {
+      query.addListener(aggiorna);
+      return () => query.removeListener(aggiorna);
+    }
+
+    return undefined;
+  }, []);
+
+  /*
    * Dopo uno swipe il browser puo' mandare un click sull'elemento
    * sotto il dito: per esempio la card della chat temporanea aprendo
    * il suo pop up sopra il Centro eventi. Per un attimo il click si
@@ -642,6 +747,44 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const apriAdminHub = (sezione = "community") => {
     setAdminHubSezione(isAdmin ? sezione : "pending");
     setAdminHubAperto(true);
+  };
+
+  /* Pulsanti in alto per computer: stessa destinazione degli swipe. */
+  const vaiAlFeed = () => {
+    setPaginaEventiAperta(false);
+    setSchermataDirect(false);
+    setAdminHubAperto(false);
+  };
+
+  const vaiAlDirect = () => {
+    if (!user || !savedNickname || onboardingInCorso) return;
+
+    setAdminHubAperto(false);
+    setPaginaEventiAperta(false);
+    setSchermataDirect(true);
+  };
+
+  const vaiAgliEventi = () => {
+    if (
+      !puoAccedereEventi ||
+      !user ||
+      !savedNickname ||
+      onboardingInCorso
+    ) {
+      return;
+    }
+
+    setAdminHubAperto(false);
+    setSchermataDirect(true);
+    setPaginaEventiAperta(true);
+  };
+
+  const vaiAllAdmin = () => {
+    if (!puoModerare) return;
+
+    setPaginaEventiAperta(false);
+    setSchermataDirect(false);
+    apriAdminHub(isAdmin ? "community" : "pending");
   };
 
   /*
@@ -693,6 +836,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
    * Direct, a destra lo chiude (o apre la pagina admin, per gli admin).
    */
   const avviaSwipePagina = (evento) => {
+    if (isDesktop) {
+      swipePagina.current = null;
+      return;
+    }
+
     const punto = puntoDelGesto(evento);
 
     if (!punto || mouseBloccato(evento)) {
@@ -748,6 +896,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   };
 
   const chiudiSwipePagina = (evento) => {
+    if (isDesktop) {
+      swipePagina.current = null;
+      return;
+    }
+
     const partenza = swipePagina.current;
 
     swipePagina.current = null;
@@ -877,6 +1030,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   };
 
   const avviaSwipeAdminHub = (evento) => {
+    if (isDesktop) {
+      swipeAdminHub.current = null;
+      return;
+    }
+
     const punto = puntoDelGesto(evento);
 
     if (!punto || mouseBloccato(evento)) {
@@ -913,6 +1071,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   };
 
   const chiudiSwipeAdminHub = (evento) => {
+    if (isDesktop) {
+      swipeAdminHub.current = null;
+      return;
+    }
+
     const partenza = swipeAdminHub.current;
 
     swipeAdminHub.current = null;
@@ -1000,6 +1163,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   useState("");
   const [spottedText, setSpottedText] = useState("");
   const [spottedFoto, setSpottedFoto] = useState("");
+  const [spottedVideo, setSpottedVideo] = useState("");
   const [
   caricamentoFotoSpotted,
   setCaricamentoFotoSpotted
@@ -1074,6 +1238,11 @@ const [
 const [
   propostaNomeGruppo,
   setPropostaNomeGruppo
+] = useState("");
+
+const [
+  propostaLuogo,
+  setPropostaLuogo
 ] = useState("");
 
 const [
@@ -2915,7 +3084,8 @@ const pubblicaRispostaDomanda = async (
 ) => {
   /*
    * Il formato lo decide chi ha creato la domanda. Con «Testo e/o
-   * immagine» vanno bene il solo testo, la sola immagine o entrambi.
+   * immagine» vanno bene il solo testo, la sola foto o video oppure
+   * entrambi. Il video segue le stesse regole della foto.
    */
   const tipo =
     domanda?.answerType === "immagine" ||
@@ -2930,6 +3100,10 @@ const pubblicaRispostaDomanda = async (
   const immagine = soloTesto
     ? ""
     : String(contenuto?.immagine || "").trim();
+  const video = soloTesto
+    ? ""
+    : String(contenuto?.video || "").trim();
+  const haMedia = Boolean(immagine || video);
 
   if (!domanda?.id) {
     throw new Error("Scegli una domanda.");
@@ -2941,15 +3115,15 @@ const pubblicaRispostaDomanda = async (
     );
   }
 
-  if (tipo === "testo-immagine" && !testo && !immagine) {
+  if (tipo === "testo-immagine" && !testo && !haMedia) {
     throw new Error(
-      "Scrivi una risposta o aggiungi un'immagine."
+      "Scrivi una risposta o aggiungi una foto o un video."
     );
   }
 
-  if (soloImmagine && !immagine) {
+  if (soloImmagine && !haMedia) {
     throw new Error(
-      "Aggiungi un'immagine alla risposta."
+      "Aggiungi una foto o un video alla risposta."
     );
   }
 
@@ -2958,7 +3132,13 @@ const pubblicaRispostaDomanda = async (
     !immagine.startsWith("data:image/")
   ) {
     throw new Error(
-      "Aggiungi un'immagine alla risposta."
+      "Aggiungi una foto valida alla risposta."
+    );
+  }
+
+  if (video && !/^https:\/\//i.test(video)) {
+    throw new Error(
+      "Aggiungi un video valido alla risposta."
     );
   }
 
@@ -3002,6 +3182,7 @@ const pubblicaRispostaDomanda = async (
     ...(immagine
       ? { photo: immagine, hasPhoto: true }
       : {}),
+    ...(video ? { video, hasVideo: true } : {}),
     answerType: tipo,
     questionId: domanda.id,
     questionText: String(domanda.text || "").slice(
@@ -3072,12 +3253,13 @@ const pubblicaRispostaDomanda = async (
 /*
  * Segnalazioni, collab e oggetti smarriti: le prime due vanno sempre
  * in approvazione, gli oggetti smarriti seguono le regole degli
- * spotted (parole vietate, pubblicità, foto, controllo IA).
+ * spotted (parole vietate, pubblicità, foto o video, controllo IA).
  */
 const pubblicaSegnalazione = async ({
   tipo,
   testo: testoGrezzo,
-  foto: fotoGrezza
+  foto: fotoGrezza,
+  video: videoGrezzo
 }) => {
   const tipi = {
     segnalazione: {
@@ -3104,12 +3286,16 @@ const pubblicaSegnalazione = async ({
 
   const pulito = String(testoGrezzo || "").trim();
   const fotoPulita = String(fotoGrezza || "").trim();
+  const videoPulito = String(videoGrezzo || "").trim();
+  const haMedia = Boolean(fotoPulita || videoPulito);
 
-  if (!pulito && !fotoPulita) {
-    throw new Error("Scrivi un messaggio o aggiungi una foto.");
+  if (!pulito && !haMedia) {
+    throw new Error(
+      "Scrivi un messaggio o aggiungi una foto o un video."
+    );
   }
 
-  if (!fotoPulita && pulito.length < 10) {
+  if (!haMedia && pulito.length < 10) {
     throw new Error(
       "Il messaggio deve contenere almeno 10 caratteri."
     );
@@ -3126,6 +3312,10 @@ const pubblicaSegnalazione = async ({
     throw new Error("Aggiungi una foto valida.");
   }
 
+  if (videoPulito && !/^https:\/\//i.test(videoPulito)) {
+    throw new Error("Aggiungi un video valido.");
+  }
+
   const base = {
     text: pulito,
     authorId: user?.uid || "anonimo",
@@ -3136,6 +3326,7 @@ const pubblicaSegnalazione = async ({
     ...(fotoPulita
       ? { photo: fotoPulita, hasPhoto: true }
       : {}),
+    ...(videoPulito ? { video: videoPulito, hasVideo: true } : {}),
     type: "communityCard",
     tipo,
     tipoLabel: voce.etichetta
@@ -3188,8 +3379,8 @@ const pubblicaSegnalazione = async ({
 
   /*
    * Oggetti smarriti: stessa logica degli altri spotted. Parole
-   * vietate, pubblicità, approvazione o foto vanno in pending; un
-   * testo pulito passa dal controllo automatico IA.
+   * vietate, pubblicità, approvazione o foto/video vanno in pending;
+   * un testo pulito passa dal controllo automatico IA.
    */
   const testoMinuscolo = pulito.toLowerCase();
   const contieneParolaVietata = paroleVietate.some(
@@ -3215,13 +3406,14 @@ const pubblicaSegnalazione = async ({
     motiviModerazione.push("Parola vietata");
   }
 
-  const fotoDaApprovare =
-    Boolean(fotoPulita) && approvalEnabledPhotos;
+  const mediaDaApprovare =
+    (Boolean(fotoPulita) || Boolean(videoPulito)) &&
+    approvalEnabledPhotos;
   const decisioneLocale =
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
     approvalEnabledPosts ||
-    fotoDaApprovare;
+    mediaDaApprovare;
   const daControllareConIA =
     !decisioneLocale && Boolean(pulito);
   const nuovoPost = {
@@ -3276,7 +3468,7 @@ const pubblicaSegnalazione = async ({
     return { pubblicato: false, inControllo: true };
   }
 
-  /* Solo foto, senza approvazione richiesta: pubblica subito. */
+  /* Solo foto o video, senza approvazione richiesta: pubblica subito. */
   if (!decisioneLocale) {
     const postRef = await addDoc(
       collection(db, "posts"),
@@ -3294,7 +3486,10 @@ const pubblicaSegnalazione = async ({
         type: "new-post",
         title: "📝 Nuovo spotted pubblicato",
         body: (
-          pulito || "📷 Spotted con foto pubblicato."
+          pulito ||
+          (videoPulito
+            ? "🎥 Spotted con video pubblicato."
+            : "📷 Spotted con foto pubblicato.")
         ).slice(0, 240),
         postId: postRef.id,
         inviaPush: true
@@ -3354,13 +3549,15 @@ const inviaSpotted = async () => {
 
   const testoPulito = spottedText.trim();
   const fotoPulita = spottedFoto;
+  const videoPulito = spottedVideo;
+  const haMedia = Boolean(fotoPulita || videoPulito);
 
-  if (!testoPulito && !fotoPulita) {
-    alert("Scrivi un messaggio o aggiungi una foto");
+  if (!testoPulito && !haMedia) {
+    alert("Scrivi un messaggio o aggiungi una foto o un video");
     return;
   }
 
-  if (!fotoPulita && testoPulito.length < 10) {
+  if (!haMedia && testoPulito.length < 10) {
     alert(
       "Lo spotted deve contenere almeno 10 caratteri."
     );
@@ -3404,18 +3601,18 @@ const inviaSpotted = async () => {
   }
 
   /*
-   * Le foto vanno sempre in moderazione: le parole vietate non
-   * controllano un'immagine.
+   * Foto e video vanno sempre in moderazione: le parole vietate non
+   * controllano un'immagine o un video.
    */
-  const fotoDaApprovare =
-    Boolean(fotoPulita) && approvalEnabledPhotos;
+  const mediaDaApprovare =
+    haMedia && approvalEnabledPhotos;
 
   /* Questi casi non hanno bisogno dell'IA: pending subito. */
   const decisioneLocale =
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
     approvalEnabledPosts ||
-    fotoDaApprovare;
+    mediaDaApprovare;
 
   /* Testo senza regole locali: lo controlla Gemini dopo. */
   const daControllareConIA =
@@ -3431,6 +3628,7 @@ const inviaSpotted = async () => {
     ...(fotoPulita
       ? { photo: fotoPulita, hasPhoto: true }
       : {}),
+    ...(videoPulito ? { video: videoPulito, hasVideo: true } : {}),
     approvalRequired: decisioneLocale,
     flagReason:
       motiviModerazione.length > 0
@@ -3448,6 +3646,7 @@ const inviaSpotted = async () => {
   setUltimoInvio(Date.now());
   setSpottedText("");
   setSpottedFoto("");
+  setSpottedVideo("");
   setSpottedInInvio(true);
 
   try {
@@ -3502,7 +3701,7 @@ const inviaSpotted = async () => {
       return;
     }
 
-    /* Solo foto, senza approvazione richiesta: pubblica subito. */
+    /* Solo foto o video, senza approvazione richiesta: pubblica subito. */
     if (!decisioneLocale) {
       const postRef = await addDoc(
         collection(db, "posts"),
@@ -3521,7 +3720,9 @@ const inviaSpotted = async () => {
           title: "📝 Nuovo spotted pubblicato",
           body: (
             nuovoPost.text ||
-            "📷 Spotted con foto pubblicato."
+            (videoPulito
+              ? "🎥 Spotted con video pubblicato."
+              : "📷 Spotted con foto pubblicato.")
           ).slice(0, 240),
           postId: postRef.id,
           inviaPush: true
@@ -3591,6 +3792,7 @@ const inviaSpotted = async () => {
     setUltimoInvio(0);
     setSpottedText(testoPulito);
     setSpottedFoto(fotoPulita);
+    setSpottedVideo(videoPulito);
 
     alert(
       "Non è stato possibile inviare lo spotted. Riprova."
@@ -4217,6 +4419,9 @@ const inviaPropostaGruppo = async () => {
   const nomePulito =
     propostaNomeGruppo.trim();
 
+  const luogoPulito =
+    propostaLuogo.trim();
+
   if (!descrizionePulita) {
     alert("Inserisci una descrizione.");
     return;
@@ -4266,6 +4471,35 @@ const inviaPropostaGruppo = async () => {
     contieneParolaVietata ||
     approvalEnabledGroups;
 
+  let posizioneProposta = null;
+
+  if (luogoPulito) {
+    if (posizionePropostaNonSpecifica(luogoPulito)) {
+      alert(
+        "Scrivi un punto più specifico per la posizione (per esempio il nome di un locale, una piazza o una via), oppure lascia il campo vuoto. «Bologna» o una zona generica non vanno bene: il segnaposto sulla mappa deve indicare dove si svolge l'attività."
+      );
+      return;
+    }
+
+    try {
+      posizioneProposta =
+        await geocodificaPosizioneProposta(luogoPulito);
+    } catch (errorePosizione) {
+      console.warn(
+        "Posizione proposta gruppo non cercata:",
+        errorePosizione
+      );
+      posizioneProposta = null;
+    }
+
+    if (!posizioneProposta) {
+      alert(
+        "Posizione non trovata vicino a Bologna. Scrivi un indirizzo o il nome di un posto più preciso, oppure lascia il campo vuoto."
+      );
+      return;
+    }
+  }
+
   const nuovaProposta = {
     type: "groupProposal",
     groupKind: vuoleChatInterna
@@ -4278,6 +4512,13 @@ const inviaPropostaGruppo = async () => {
     groupLink: vuoleChatInterna
       ? ""
       : linkPulito,
+    ...(posizioneProposta
+      ? {
+          luogo: luogoPulito,
+          luogoLat: posizioneProposta.lat,
+          luogoLon: posizioneProposta.lon
+        }
+      : {}),
     /* Un gruppo nasce con almeno 3 utenti. */
     requiredLikes: Math.max(
       3,
@@ -4356,6 +4597,7 @@ const inviaPropostaGruppo = async () => {
     setPropostaLink("");
     setPropostaTipo("link");
     setPropostaNomeGruppo("");
+    setPropostaLuogo("");
     setPropostaTargetLike(10);
     setMostraPropostaGruppo(false);
   } catch (errore) {
@@ -5624,19 +5866,46 @@ const selezionaFoto = async (
 };
 
 /*
- * Foto dello spotted: piu' leggera di quella dei gruppi, perche' resta
- * dentro il documento Firestore e viaggia a ogni lettura del feed.
+ * Foto o video dello spotted: la foto resta leggera dentro il documento
+ * del post; il video va su Supabase Storage tramite il Worker. Stesse
+ * regole della foto: funziona anche senza account.
  */
-const selezionaFotoSpotted = async (evento) => {
+const selezionaMediaSpotted = async (evento) => {
+  const file = evento.target.files?.[0];
+
+  if (!file) return;
+
   setCaricamentoFotoSpotted(true);
 
   try {
-    await selezionaFoto(
-      evento,
-      setSpottedFoto,
-      600000,
-      900,
-      0.7
+    if (eVideo(file)) {
+      const url = await caricaVideo(file);
+      setSpottedVideo(url);
+      setSpottedFoto("");
+      return;
+    }
+
+    if (!String(file.type || "").startsWith("image/")) {
+      alert("Scegli una foto o un video");
+      return;
+    }
+
+    const base64 = await comprimiImmagine(file, 900, 0.7);
+
+    if (base64.length > 600000) {
+      alert("Immagine troppo pesante, scegline un'altra");
+      return;
+    }
+
+    setSpottedFoto(base64);
+    setSpottedVideo("");
+  } catch (erroreMedia) {
+    console.error(
+      "Errore caricamento media spotted:",
+      erroreMedia
+    );
+    alert(
+      erroreMedia?.message || "Impossibile caricare il file"
     );
   } finally {
     setCaricamentoFotoSpotted(false);
@@ -6623,7 +6892,13 @@ useEffect(() => {
  * finché l'utente non tocca “Non mostrare più”.
  */
 useEffect(() => {
-  if (onboardingInCorso || schermataDirect || paginaEventiAperta) {
+  if (
+    isDesktop ||
+    !user ||
+    onboardingInCorso ||
+    schermataDirect ||
+    paginaEventiAperta
+  ) {
     return undefined;
   }
 
@@ -6647,6 +6922,7 @@ useEffect(() => {
 
   return () => clearTimeout(timer);
 }, [
+  isDesktop,
   user,
   savedNickname,
   onboardingInCorso,
@@ -6776,6 +7052,40 @@ if (
   );
 }
 
+const vociNavDesktop = [
+  { id: "feed", label: "🏠 Feed", onClick: vaiAlFeed },
+  ...(user && savedNickname && !onboardingInCorso
+    ? [
+        {
+          id: "direct",
+          label: "💬 Direct",
+          onClick: vaiAlDirect
+        }
+      ]
+    : []),
+  ...(puoAccedereEventi &&
+  user &&
+  savedNickname &&
+  !onboardingInCorso
+    ? [
+        {
+          id: "eventi",
+          label: "📅 Eventi",
+          onClick: vaiAgliEventi
+        }
+      ]
+    : []),
+  ...(puoModerare
+    ? [
+        {
+          id: "admin",
+          label: "🛡️ Admin",
+          onClick: vaiAllAdmin
+        }
+      ]
+    : [])
+];
+
 return (
   <div
     className={`app-container${
@@ -6807,6 +7117,14 @@ return (
   }
     />
     )}
+
+{isDesktop &&
+  user &&
+  !schermataDirect &&
+  !adminHubAperto &&
+  !onboardingInCorso && (
+    <DesktopNav pagina="feed" voci={vociNavDesktop} />
+  )}
 
 {user && savedNickname && pannelloProfilo && (
   <div
@@ -7420,7 +7738,7 @@ return (
 
   <p className="composer-intro">
     Scrivi liberamente: il tuo nome non viene mostrato.
-    Puoi anche allegare una foto con il tasto 📷.
+    Puoi anche allegare una foto o un video con il tasto 📷.
     Se lo spotted contiene link, contatti o promozioni,
     passerà prima dalla moderazione.
   </p>
@@ -7442,28 +7760,41 @@ return (
     </span>
   </div>
 
-  {spottedFoto && (
+  {(spottedFoto || spottedVideo) && (
     <div className="composer-photo-preview">
-      <img
-        src={spottedFoto}
-        alt="Foto scelta per lo spotted"
-      />
+      {spottedVideo ? (
+        <video
+          src={spottedVideo}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label="Video scelto per lo spotted"
+        />
+      ) : (
+        <img
+          src={spottedFoto}
+          alt="Foto scelta per lo spotted"
+        />
+      )}
 
       <button
         type="button"
         className="composer-photo-remove"
-        aria-label="Rimuovi la foto"
-        onClick={() => setSpottedFoto("")}
+        aria-label="Rimuovi il file"
+        onClick={() => {
+          setSpottedFoto("");
+          setSpottedVideo("");
+        }}
       >
         ✕
       </button>
     </div>
   )}
 
-  {spottedFoto && approvalEnabledPhotos && (
+  {(spottedFoto || spottedVideo) && approvalEnabledPhotos && (
     <p className="composer-photo-note" role="status">
-      📷 Con una foto lo spotted passa sempre dalla moderazione,
-      anche con la pubblicazione automatica attiva.
+      📷 Con una foto o un video lo spotted passa sempre dalla
+      moderazione, anche con la pubblicazione automatica attiva.
     </p>
   )}
 
@@ -7487,14 +7818,15 @@ return (
 
       <label
         className="composer-photo-btn"
-        title="Aggiungi una foto"
+        title="Aggiungi una foto o un video"
       >
         <input
           type="file"
-          accept="image/*"
-          aria-label="Aggiungi una foto allo spotted"
+          accept="image/*,video/*"
+          aria-label="Aggiungi una foto o un video allo spotted"
           className="composer-photo-input"
-          onChange={selezionaFotoSpotted}
+          disabled={caricamentoFotoSpotted}
+          onChange={selezionaMediaSpotted}
         />
 
         {caricamentoFotoSpotted ? (
@@ -7582,19 +7914,17 @@ return (
 </div>
 
 <div data-usage-sezione="domande">
-  <QuestionBox
+  <CommunityToolsBox
     user={user}
     isAdmin={isAdmin}
     nickname={savedNickname}
     pubblicaRisposta={pubblicaRispostaDomanda}
+    pubblicaSegnalazione={pubblicaSegnalazione}
     comprimiImmagine={comprimiImmagine}
-  />
-</div>
-
-<div data-usage-sezione="segnalazioni">
-  <SegnalazioniCard
-    pubblica={pubblicaSegnalazione}
-    comprimiImmagine={comprimiImmagine}
+    puoModerare={puoModerare}
+    onApriModerazione={() =>
+      apriAdminHub(isAdmin ? "community" : "pending")
+    }
   />
 </div>
 
@@ -7718,6 +8048,46 @@ return (
       che si apre dopo il numero di like scelto.
     </p>
   )}
+
+<label
+  style={{
+    display: "block",
+    marginTop: "15px",
+    marginBottom: "8px",
+    color: "#fff",
+    fontWeight: "bold"
+  }}
+>
+  📍 Posizione sulla mappa (facoltativa)
+</label>
+
+<input
+  type="text"
+  maxLength={140}
+  value={propostaLuogo}
+  onChange={(e) =>
+    setPropostaLuogo(
+      e.target.value
+    )
+  }
+  placeholder="Es. Parco della Montagnola oppure Via del Pratello 12 (facoltativo)"
+/>
+
+<p
+  style={{
+    color: "#999",
+    fontSize: "14px",
+    marginTop: "6px"
+  }}
+>
+  Facoltativa. Serve solo se il gruppo si trova in un punto
+  preciso: scrivi il nome di un locale, una piazza o una via
+  (per esempio «Parco della Montagnola» o «Via del Pratello
+  12»). Non scrivere «Bologna» o zone generiche: la posizione
+  compare sulla mappa insieme agli eventi, con l'etichetta
+  «Dalla community Spotted». Lascia vuoto se il gruppo non è
+  legato a un luogo specifico.
+</p>
 
 <label
   style={{
@@ -8133,10 +8503,14 @@ return (
           Centro di controllo
         </h2>
 
-        <p className="admin-hub-suggerimento">
+        <p className="admin-hub-suggerimento solo-touch">
           Swipe a sinistra per tornare al feed
         </p>
       </div>
+
+      {isDesktop && (
+        <DesktopNav pagina="admin" voci={vociNavDesktop} />
+      )}
     </div>
 
     <div
@@ -8822,9 +9196,15 @@ setRicercaSpotted(e.target.value)
         <h1>Direct</h1>
         <p>
           Chat dei gruppi e chat temporanea
-          {" · swipe a sinistra per il centro eventi"}
+          <span className="solo-touch">
+            {" "}· swipe a sinistra per il centro eventi
+          </span>
         </p>
       </div>
+
+      {isDesktop && (
+        <DesktopNav pagina="direct" voci={vociNavDesktop} />
+      )}
 
     </div>
 
@@ -9132,6 +9512,11 @@ setRicercaSpotted(e.target.value)
     }}
     onRichiediAccesso={apriAccesso}
     onPropostaCreata={caricaPost}
+    navDesktop={
+      isDesktop ? (
+        <DesktopNav pagina="eventi" voci={vociNavDesktop} />
+      ) : null
+    }
   />
 )}
 

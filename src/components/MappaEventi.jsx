@@ -597,7 +597,10 @@ function MappaEventi({
           })
         )
       ].filter(Boolean);
-      const emoji = emojiEvento.join("") || "📍";
+      const community = evento.community === true;
+      const emoji = community
+        ? "👥"
+        : emojiEvento.join("") || "📍";
       const numeroEmoji = Array.from(emoji).length;
       const doppia = numeroEmoji > 1;
       const tripla = numeroEmoji > 2;
@@ -611,13 +614,19 @@ function MappaEventi({
       const punto = document.createElement("span");
       const testoEmoji = document.createElement("span");
 
-      element.className = "mappa-pin";
-      element.title = evento.titolo || "Evento";
+      element.className = `mappa-pin${
+        community ? " is-community" : ""
+      }`;
+      element.title = community
+        ? `${evento.titolo || "Proposta gruppo"} · dalla community Spotted`
+        : evento.titolo || "Evento";
       element.setAttribute("role", "button");
       element.setAttribute("tabindex", "0");
       element.setAttribute(
         "aria-label",
-        `${evento.titolo || "Evento"} sulla mappa`
+        community
+          ? `${evento.titolo || "Proposta gruppo"} dalla community Spotted sulla mappa`
+          : `${evento.titolo || "Evento"} sulla mappa`
       );
       punto.className = classiPunto;
       testoEmoji.className = classiEmoji;
@@ -646,12 +655,15 @@ function MappaEventi({
         .map((id) => nomeCategoria(id))
         .filter(Boolean)
         .join(", ");
+      const etichettaPopup = community
+        ? "👥 Dalla community Spotted"
+        : categorieTesto;
       const contenutoPopup =
         '<div class="mappa-popup">' +
-        (categorieTesto
-          ? `<span class="mappa-popup-categoria">${escapeHtml(
-              categorieTesto
-            )}</span>`
+        (etichettaPopup
+          ? `<span class="mappa-popup-categoria${
+              community ? " is-community" : ""
+            }">${escapeHtml(etichettaPopup)}</span>`
           : "") +
         `<strong class="mappa-popup-titolo">${escapeHtml(
           evento.titolo
