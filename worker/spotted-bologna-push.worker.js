@@ -3975,10 +3975,16 @@ function idNotificaAdmin({
   type,
   postId,
   attore,
-  adminUid
+  adminUid,
+  dedupKey = ""
 }) {
   if (postId) {
     return `${type}_${postId}_${adminUid}`;
+  }
+
+  /* Proposte senza documento (Collab, moderatori): chiave unica. */
+  if (dedupKey) {
+    return `${type}_${dedupKey}_${adminUid}`;
   }
 
   /*
@@ -4009,7 +4015,8 @@ async function notificaAmministratoriServer({
   title,
   testo,
   postId = null,
-  inviaPush = true
+  inviaPush = true,
+  dedupKey = ""
 }) {
   const campo = PREFERENZA_ADMIN[type];
 
@@ -4052,7 +4059,8 @@ async function notificaAmministratoriServer({
       type,
       postId,
       attore,
-      adminUid: admin.uid
+      adminUid: admin.uid,
+      dedupKey
     });
 
     try {
@@ -20887,17 +20895,28 @@ if (
     const tipoPending = valoreFirestore(
       pendingFields.type
     );
+    const sottotipoPending = valoreFirestore(
+      pendingFields.tipo
+    );
+    const segnalazioneAdminPending =
+      sottotipoPending === "segnalazione-admin";
     const titoloPending =
       tipoPending === "moderatorRequest"
         ? "🛡️ Proposta moderatore"
+        : segnalazioneAdminPending
+        ? "🔒 Segnalazione per gli amministratori"
         : "📩 Nuovo spotted pending";
     const corpoPending =
       tipoPending === "moderatorRequest"
         ? "Un utente si propone come moderatore"
+        : segnalazioneAdminPending
+        ? "Segnalazione privata da leggere"
         : "Richiede approvazione";
     const corpoPushPending =
       tipoPending === "moderatorRequest"
         ? "Un utente si propone come moderatore."
+        : segnalazioneAdminPending
+        ? "Una segnalazione privata è in attesa."
         : "Un nuovo spotted richiede approvazione.";
 
     const authorId =
@@ -21968,6 +21987,9 @@ if (
         const haVideo = Boolean(
           valoreFirestore(campi.video)
         );
+        const segnalazioneAdminAnonima =
+          valoreFirestore(campi.tipo) ===
+          "segnalazione-admin";
 
         await notificaAmministratoriServer({
           env,
@@ -21980,6 +22002,8 @@ if (
             ? isQuestionAnswer
               ? "💬 Nuova risposta a una domanda"
               : "📝 Nuovo spotted pubblicato"
+            : segnalazioneAdminAnonima
+            ? "🔒 Segnalazione per gli amministratori"
             : "📩 Nuovo spotted pending",
           testo: postId
             ? (
@@ -21992,6 +22016,11 @@ if (
                       ? "📷 Spotted con foto."
                       : "È stato pubblicato un nuovo spotted.")
               ).slice(0, 240)
+            : segnalazioneAdminAnonima
+            ? (testo || "Segnalazione privata da leggere").slice(
+                0,
+                240
+              )
             : "Richiede approvazione",
           postId: identificativo,
           inviaPush: true
@@ -22085,6 +22114,11 @@ if (
             ? corpo.postId.trim()
             : null;
 
+        const dedupKey =
+          typeof corpo.dedupKey === "string"
+            ? corpo.dedupKey.trim().slice(0, 160)
+            : "";
+
         if (!PREFERENZA_ADMIN[type] || !title || !testo) {
           return rispostaJson(
             {
@@ -22116,7 +22150,8 @@ if (
             title,
             testo,
             postId,
-            inviaPush: corpo.inviaPush !== false
+            inviaPush: corpo.inviaPush !== false,
+            dedupKey
           });
 
         return rispostaJson(

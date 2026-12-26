@@ -275,7 +275,8 @@ export const notificaAmministratoriServer = async ({
   title,
   body,
   postId = null,
-  inviaPush = true
+  inviaPush = true,
+  dedupKey = ""
 }) => {
   return eseguiRichiestaWorker(
     "/notify-admins",
@@ -284,7 +285,8 @@ export const notificaAmministratoriServer = async ({
       title,
       body,
       postId: postId || "",
-      inviaPush
+      inviaPush,
+      dedupKey: dedupKey || ""
     }
   );
 };

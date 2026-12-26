@@ -332,7 +332,8 @@ function App() {
     title,
     body,
     postId = null,
-    inviaPush = true
+    inviaPush = true,
+    dedupKey = ""
   }) => {
     try {
       await notificaAmministratoriServer({
@@ -340,7 +341,8 @@ function App() {
         title,
         body,
         postId,
-        inviaPush
+        inviaPush,
+        dedupKey
       });
     } catch (errore) {
       console.error(
@@ -2284,6 +2286,15 @@ const caricaPost = async () => {
       /* Gli spotted in controllo compaiono solo quando è deciso. */
       if (dati.moderationState === "verifica") return;
 
+      /* Le segnalazioni private restano visibili solo agli admin. */
+      if (
+        !isAdmin &&
+        (dati.tipo === "segnalazione-admin" ||
+          dati.type === "moderatorRequest")
+      ) {
+        return;
+      }
+
       lista.push({
         id: docu.id,
         ...dati
@@ -2307,11 +2318,23 @@ const caricaPost = async () => {
         if (snapshot.metadata.fromCache) return;
         setPendingPosts(
           snapshot.docs
-            .filter(
-              (postDoc) =>
-                postDoc.data().moderationState !==
-                "verifica"
-            )
+            .filter((postDoc) => {
+              const dati = postDoc.data();
+
+              if (dati.moderationState === "verifica") {
+                return false;
+              }
+
+              if (
+                !isAdmin &&
+                (dati.tipo === "segnalazione-admin" ||
+                  dati.type === "moderatorRequest")
+              ) {
+                return false;
+              }
+
+              return true;
+            })
             .map((postDoc) => ({
               id: postDoc.id,
               ...postDoc.data()
@@ -2327,7 +2350,7 @@ const caricaPost = async () => {
     );
 
     return () => unsubscribe();
-  }, [puoModerare, user]);
+  }, [puoModerare, user, isAdmin]);
 
   /*
    * Memoria dei pending rifiutati: resta agli admin come promemoria di
@@ -3251,37 +3274,44 @@ const pubblicaRispostaDomanda = async (
 };
 
 /*
- * Segnalazioni, collab e oggetti smarriti: le prime due vanno sempre
- * in approvazione, gli oggetti smarriti seguono le regole degli
+ * Segnalazioni, collab e oggetti smarriti. La segnalazione di
+ * pubblica utilità e gli oggetti smarriti seguono le regole degli
  * spotted (parole vietate, pubblicità, foto o video, controllo IA).
+ * La segnalazione privata finisce in pending ed è visibile solo agli
+ * admin; le proposte Collab arrivano solo come notifiche agli admin.
  */
 const pubblicaSegnalazione = async ({
   tipo,
+  sottoTipo = "",
   testo: testoGrezzo,
   foto: fotoGrezza,
   video: videoGrezzo
 }) => {
   const tipi = {
     segnalazione: {
-      etichetta: "Segnalazione",
-      semprePending: true,
-      motivo: "Segnalazione: approvazione sempre richiesta"
+      etichetta: "Segnalazione di pubblica utilità"
     },
     collab: {
-      etichetta: "Collab",
-      semprePending: true,
-      motivo: "Collab: approvazione sempre richiesta"
+      etichetta: "Collab"
     },
     "oggetti-smarriti": {
-      etichetta: "Oggetto smarrito",
-      semprePending: false,
-      motivo: ""
+      etichetta: "Oggetto smarrito"
     }
   };
   const voce = tipi[tipo];
 
   if (!voce) {
     throw new Error("Scegli il tipo di messaggio.");
+  }
+
+  const soloAdmin =
+    tipo === "segnalazione" &&
+    String(sottoTipo || "").trim() === "solo-admin";
+
+  if (tipo === "collab" && !user) {
+    throw new Error(
+      "Accedi o registrati per inviare una proposta Collab."
+    );
   }
 
   const pulito = String(testoGrezzo || "").trim();
@@ -3316,6 +3346,42 @@ const pubblicaSegnalazione = async ({
     throw new Error("Aggiungi un video valido.");
   }
 
+  /*
+   * Collab: nessun documento nel feed o nei pending. Arriva solo come
+   * notifica interna (e push) agli amministratori.
+   */
+  if (tipo === "collab") {
+    const dedupKey =
+      `collab_${user.uid}_${Date.now()}_` +
+      Math.random().toString(36).slice(2, 8);
+    const allegato = fotoPulita
+      ? " · con foto"
+      : videoPulito
+      ? " · con video"
+      : "";
+
+    await notificaAmministratoriServer({
+      type: "pending",
+      title: "🤝 Proposta Collab",
+      body: `${savedNickname || "Utente"}: ${
+        pulito || "(senza testo)"
+      }${allegato}`.slice(0, 280),
+      postId: null,
+      dedupKey,
+      inviaPush: true
+    });
+
+    registraEvento({
+      azione: "Proposta Collab inviata agli admin",
+      dettaglio: pulito.slice(0, 200),
+      autore: savedNickname || "Utente",
+      autoreId: user.uid,
+      categoria: "community"
+    });
+
+    return { notificatoAdmin: true };
+  }
+
   const base = {
     text: pulito,
     authorId: user?.uid || "anonimo",
@@ -3328,8 +3394,10 @@ const pubblicaSegnalazione = async ({
       : {}),
     ...(videoPulito ? { video: videoPulito, hasVideo: true } : {}),
     type: "communityCard",
-    tipo,
-    tipoLabel: voce.etichetta
+    tipo: soloAdmin ? "segnalazione-admin" : tipo,
+    tipoLabel: soloAdmin
+      ? "Segnalazione per gli amministratori"
+      : voce.etichetta
   };
 
   const avvisaPending = async (pendingId) => {
@@ -3347,12 +3415,13 @@ const pubblicaSegnalazione = async ({
     });
   };
 
-  /* Segnalazioni e collab: sempre in pending, senza controllo IA. */
-  if (voce.semprePending) {
+  /* Segnalazione privata: solo pending per gli amministratori. */
+  if (soloAdmin) {
     const nuovoPost = {
       ...base,
       approvalRequired: true,
-      flagReason: voce.motivo,
+      flagReason:
+        "Segnalazione privata per gli amministratori",
       moderationState: "pending"
     };
     const pendingRef = await addDoc(
@@ -3361,7 +3430,8 @@ const pubblicaSegnalazione = async ({
     );
 
     registraEvento({
-      azione: `${voce.etichetta} inviato in pending`,
+      azione:
+        "Segnalazione privata inviata agli admin",
       dettaglio: pulito.slice(0, 200),
       autore: savedNickname || "Ospite",
       autoreId: user?.uid || "anonimo",
@@ -3374,13 +3444,18 @@ const pubblicaSegnalazione = async ({
       caricaPendingPosts();
     }
 
-    return { pubblicato: false, inControllo: false };
+    return {
+      pubblicato: false,
+      inControllo: false,
+      soloAdmin: true
+    };
   }
 
   /*
-   * Oggetti smarriti: stessa logica degli altri spotted. Parole
-   * vietate, pubblicità, approvazione o foto/video vanno in pending;
-   * un testo pulito passa dal controllo automatico IA.
+   * Segnalazione di pubblica utilità e oggetti smarriti: stessa logica
+   * degli altri spotted. Parole vietate, pubblicità, approvazione o
+   * foto/video vanno in pending; un testo pulito passa dal controllo
+   * automatico IA.
    */
   const testoMinuscolo = pulito.toLowerCase();
   const contieneParolaVietata = paroleVietate.some(
@@ -4638,28 +4713,23 @@ const inviaRichiestaModeratore = async ({ testo } = {}) => {
   }
 
   try {
-    const richiestaRef = await addDoc(
-      collection(db, "pendingPosts"),
-      {
-        type: "moderatorRequest",
-        text: pulito,
-        authorId: user.uid,
-        nickname: savedNickname || "",
-        createdAt: new Date().toISOString(),
-        status: "pending",
-        reports: 0,
-        reportedBy: []
-      }
-    );
+    const dedupKey =
+      `moderatore_${user.uid}_${Date.now()}_` +
+      Math.random().toString(36).slice(2, 8);
+    const contatto = user.email
+      ? ` (${user.email})`
+      : "";
 
-    notificaNuovoPending(richiestaRef.id).catch(
-      (erroreNotifica) => {
-        console.warn(
-          "Proposta moderatore, notifica admin non inviata:",
-          erroreNotifica
-        );
-      }
-    );
+    await notificaAmministratoriServer({
+      type: "pending",
+      title: "🛡️ Proposta moderatore",
+      body: `${
+        savedNickname || "Utente"
+      }${contatto}: ${pulito}`.slice(0, 280),
+      postId: null,
+      dedupKey,
+      inviaPush: true
+    });
 
     registraEvento({
       azione: "Proposta moderatore inviata",
@@ -4668,10 +4738,6 @@ const inviaRichiestaModeratore = async ({ testo } = {}) => {
       autoreId: user.uid,
       categoria: "community"
     });
-
-    if (isAdmin) {
-      caricaPendingPosts();
-    }
 
     return { ok: true };
   } catch (errore) {
@@ -4688,6 +4754,13 @@ const inviaRichiestaModeratore = async ({ testo } = {}) => {
 };
 
 const approvaPost = async (post) => {
+  if (post?.tipo === "segnalazione-admin") {
+    alert(
+      "Questa segnalazione è solo per gli amministratori e non viene pubblicata."
+    );
+    return;
+  }
+
   if (post?.type === "moderatorRequest") {
     if (!isAdmin) {
       alert("Solo un admin può nominare moderatori.");
@@ -4907,6 +4980,8 @@ const rifiutaPost = async (id) => {
   await salvaLog(
     postDaRifiutare?.type === "moderatorRequest"
       ? "Rifiuta proposta moderatore"
+      : postDaRifiutare?.tipo === "segnalazione-admin"
+      ? "Archivia segnalazione amministratori"
       : "Rifiuta spotted",
     id
   );
@@ -9677,35 +9752,21 @@ setRicercaSpotted(e.target.value)
 {/* La chat temporanea completa, a tutto schermo sopra il Direct. */}
 {chatTemporaneaAperta && schermataDirect && (
   <div
-    className="pannello-sfondo chat-temporanea-sfondo"
+    className="chat-temporanea-sfondo"
     role="presentation"
-    onClick={() => setChatTemporaneaAperta(false)}
   >
     <div
       className="chat-temporanea-popup"
       role="dialog"
       aria-modal="true"
       aria-label="Chat temporanea"
-      onClick={(evento) => evento.stopPropagation()}
     >
-      <div className="chat-temporanea-popup-testa">
-        <span>🛰️ Chat temporanea</span>
-
-        <button
-          type="button"
-          className="pannello-chiudi"
-          aria-label="Chiudi la chat temporanea"
-          onClick={() => setChatTemporaneaAperta(false)}
-        >
-          ×
-        </button>
-      </div>
-
       <div className="chat-temporanea-popup-corpo">
         <RiverChat
           user={user}
           isAdmin={isAdmin}
           espansa
+          onChiudi={() => setChatTemporaneaAperta(false)}
         />
       </div>
     </div>

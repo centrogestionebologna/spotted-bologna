@@ -91,7 +91,7 @@ function Post({
       ? {
           segnalazione: {
             emoji: "🚩",
-            etichetta: "Segnalazione"
+            etichetta: "Segnalazione di pubblica utilità"
           },
           collab: {
             emoji: "🤝",

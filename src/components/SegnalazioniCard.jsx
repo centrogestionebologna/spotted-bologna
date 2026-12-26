@@ -3,9 +3,36 @@ import { caricaVideo, eVideo } from "../utils/video";
 
 /*
  * Card sotto Domanda e risposta: segnalazioni, collab e oggetti
- * smarriti. Segnalazioni e collab vanno sempre in approvazione;
- * oggetti smarriti seguono le regole degli altri spotted.
+ * smarriti. Le segnalazioni di pubblica utilità e gli oggetti
+ * smarriti seguono le regole degli spotted; le segnalazioni private
+ * vanno in pending solo per gli admin. Le proposte Collab arrivano
+ * solo come notifiche agli amministratori.
  */
+
+export const SOTTO_TIPI_SEGNALAZIONE = [
+  {
+    id: "pubblica-utilita",
+    label: "Pubblica utilità",
+    emoji: "🚧",
+    descrizione:
+      "Buche, strade, rifiuti: compare nel feed come uno spotted.",
+    nota:
+      "La segnalazione di pubblica utilità segue le regole degli altri spotted e compare nel feed.",
+    esempio:
+      "Es. C'è una buca pericolosa in Via Indipendenza..."
+  },
+  {
+    id: "solo-admin",
+    label: "Solo amministratori",
+    emoji: "🔒",
+    descrizione:
+      "La vedono solo gli admin e non viene pubblicata.",
+    nota:
+      "La segnalazione privata arriva solo agli amministratori, finisce nei pending e non viene pubblicata.",
+    esempio:
+      "Es. Segnalo un problema da mostrare solo agli amministratori..."
+  }
+];
 
 export const TIPI_SEGNALAZIONE = [
   {
@@ -15,7 +42,7 @@ export const TIPI_SEGNALAZIONE = [
     esempio:
       "Es. Segnalo una buca pericolosa in Via Indipendenza...",
     nota:
-      "Le segnalazioni vanno sempre in approvazione prima di comparire nel feed."
+      "Scegli se pubblicarla nel feed o inviarla solo agli amministratori."
   },
   {
     id: "collab",
@@ -24,7 +51,7 @@ export const TIPI_SEGNALAZIONE = [
     esempio:
       "Es. Cerco un fotografo per un progetto insieme...",
     nota:
-      "Le proposte collab vanno sempre in approvazione prima di comparire nel feed."
+      "Le proposte Collab arrivano solo agli amministratori: non compaiono nel feed né tra i pending."
   },
   {
     id: "oggetti-smarriti",
@@ -51,6 +78,9 @@ function SegnalazioniCard({
       ? tipoIniziale
       : TIPI_SEGNALAZIONE[0].id
   );
+  const [sottoTipo, setSottoTipo] = useState(
+    SOTTO_TIPI_SEGNALAZIONE[0].id
+  );
   const [testo, setTesto] = useState("");
   const [foto, setFoto] = useState("");
   const [video, setVideo] = useState("");
@@ -63,6 +93,24 @@ function SegnalazioniCard({
   const tipoScelto =
     TIPI_SEGNALAZIONE.find((voce) => voce.id === tipo) ||
     TIPI_SEGNALAZIONE[0];
+  const sottoTipoScelto =
+    SOTTO_TIPI_SEGNALAZIONE.find(
+      (voce) => voce.id === sottoTipo
+    ) || SOTTO_TIPI_SEGNALAZIONE[0];
+  const notaMostrata =
+    tipo === "segnalazione"
+      ? sottoTipoScelto.nota
+      : tipoScelto.nota;
+  const esempioMostrato =
+    tipo === "segnalazione"
+      ? sottoTipoScelto.esempio
+      : tipoScelto.esempio;
+
+  const scegliSottoTipo = (nuovoSottoTipo) => {
+    setSottoTipo(nuovoSottoTipo);
+    setMessaggio("");
+    setErrore("");
+  };
 
   const scegliTipo = (nuovoTipo) => {
     setTipo(nuovoTipo);
@@ -189,6 +237,8 @@ function SegnalazioniCard({
     try {
       const esito = await pubblica({
         tipo,
+        sottoTipo:
+          tipo === "segnalazione" ? sottoTipo : "",
         testo: pulito,
         foto,
         video
@@ -198,7 +248,11 @@ function SegnalazioniCard({
       setFoto("");
       setVideo("");
       setMessaggio(
-        esito?.pubblicato
+        esito?.notificatoAdmin
+          ? "Proposta inviata agli amministratori."
+          : esito?.soloAdmin
+          ? "Segnalazione inviata solo agli amministratori: non verrà pubblicata."
+          : esito?.pubblicato
           ? "Pubblicato nel feed."
           : esito?.inControllo
           ? "Inviato: lo controlliamo e poi lo trovi nel feed."
@@ -271,7 +325,44 @@ function SegnalazioniCard({
         })}
       </div>
 
-      <p className="segnalazioni-nota">{tipoScelto.nota}</p>
+      {tipo === "segnalazione" && (
+        <div
+          className="segnalazioni-sotto-tipi"
+          role="radiogroup"
+          aria-label="Tipo di segnalazione"
+        >
+          {SOTTO_TIPI_SEGNALAZIONE.map((voce) => {
+            const attivo = sottoTipo === voce.id;
+
+            return (
+              <button
+                key={voce.id}
+                type="button"
+                role="radio"
+                aria-checked={attivo}
+                className={`segnalazioni-sotto-tipo${
+                  attivo ? " is-attivo" : ""
+                }`}
+                onClick={() => scegliSottoTipo(voce.id)}
+              >
+                <span
+                  className="segnalazioni-sotto-emoji"
+                  aria-hidden="true"
+                >
+                  {voce.emoji}
+                </span>
+
+                <span className="segnalazioni-sotto-testi">
+                  <strong>{voce.label}</strong>
+                  <small>{voce.descrizione}</small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <p className="segnalazioni-nota">{notaMostrata}</p>
 
       <form className="segnalazioni-form" onSubmit={invia}>
         <div className="composer-editor">
@@ -283,7 +374,7 @@ function SegnalazioniCard({
             onChange={(evento) =>
               setTesto(evento.target.value)
             }
-            placeholder={tipoScelto.esempio}
+            placeholder={esempioMostrato}
             aria-label={`Messaggio per ${tipoScelto.label}`}
           />
 

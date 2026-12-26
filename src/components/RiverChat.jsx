@@ -202,7 +202,8 @@ function RiverChat({
   user,
   isAdmin = false,
   /* Nel pop up la chat e' gia' aperta: niente compressa. */
-  espansa = false
+  espansa = false,
+  onChiudi = null
 }) {
   const [messaggi, setMessaggi] = useState([]);
   const [adesso, setAdesso] = useState(() => Date.now());
@@ -233,6 +234,7 @@ function RiverChat({
   /* Le foglie già archiviate in questa sessione, per non riscriverle. */
   const archiviateRef = useRef(new Set());
   const inputRef = useRef(null);
+  const chatCorpoRef = useRef(null);
   const audioRef = useRef(null);
   const appuntamentoRef = useRef(null);
 
@@ -358,6 +360,27 @@ function RiverChat({
         .sort((prima, seconda) => seconda.eta - prima.eta),
     [messaggi, adesso]
   );
+
+  /* In chat i messaggi si leggono dal piu' vecchio al piu' recente. */
+  const messaggiChat = useMemo(
+    () => [...visibili].reverse(),
+    [visibili]
+  );
+
+  const ultimoMessaggioChatId = visibili[0]?.id || "";
+
+  /* La chat resta in fondo, come su WhatsApp. */
+  useEffect(() => {
+    if (!espansa || !chatCorpoRef.current) return;
+
+    chatCorpoRef.current.scrollTop =
+      chatCorpoRef.current.scrollHeight;
+  }, [
+    espansa,
+    ultimoMessaggioChatId,
+    visibili.length,
+    appuntamentoAperto
+  ]);
 
   /*
    * Una barchetta resta in acqua fino all'ora scelta: poi salpa,
@@ -1036,6 +1059,424 @@ function RiverChat({
       setSvuotamentoMemoria(false);
     }
   };
+
+  if (espansa) {
+    return (
+      <section className="chat-wa" aria-label="Chat temporanea">
+        <header className="chat-wa-testa">
+          <div className="chat-wa-avatar" aria-hidden="true">
+            🛰️
+          </div>
+
+          <div className="chat-wa-titolo">
+            <strong>Chat temporanea</strong>
+            <span>
+              {visibili.length === 0
+                ? "Nessun messaggio attivo"
+                : `${visibili.length} ${
+                    visibili.length === 1
+                      ? "messaggio attivo"
+                      : "messaggi attivi"
+                  }`}{" "}
+              · durano 10 secondi
+            </span>
+          </div>
+
+          {isAdmin && (
+            <button
+              type="button"
+              className={`chat-wa-icona${
+                memoriaAperta ? " is-attivo" : ""
+              }`}
+              aria-label="Apri l'archivio della chat temporanea"
+              aria-expanded={memoriaAperta}
+              onClick={() =>
+                setMemoriaAperta((aperta) => !aperta)
+              }
+            >
+              🗄️
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="chat-wa-chiudi"
+            aria-label="Chiudi la chat temporanea"
+            onClick={() => {
+              if (typeof onChiudi === "function") {
+                onChiudi();
+              }
+            }}
+          >
+            ×
+          </button>
+        </header>
+
+        <div
+          ref={chatCorpoRef}
+          className="chat-wa-corpo"
+          role="log"
+          aria-live="polite"
+          aria-label="Messaggi temporanei"
+        >
+          {barchetteInAcqua.length > 0 && (
+            <div
+              className="chat-wa-sistema-lista"
+              aria-label="Timer in attesa"
+            >
+              {barchetteInAcqua
+                .slice(0, BARCHETTE_IN_RADA)
+                .map((barchetta) => {
+                  const quando = Number(
+                    barchetta.appuntamentoMs
+                  );
+                  const partita = adesso >= quando;
+
+                  return (
+                    <div
+                      key={barchetta.id}
+                      className={`chat-wa-sistema${
+                        partita ? " is-partenza" : ""
+                      }`}
+                    >
+                      ⏱️ {etichettaAppuntamento(quando)}
+                    </div>
+                  );
+                })}
+
+              {barchetteInAcqua.length > BARCHETTE_IN_RADA && (
+                <div className="chat-wa-sistema">
+                  +{barchetteInAcqua.length - BARCHETTE_IN_RADA}{" "}
+                  in coda
+                </div>
+              )}
+            </div>
+          )}
+
+          {messaggiChat.map((messaggio) => {
+            const mio =
+              (messaggio.clientId &&
+                messaggio.clientId === clientIdRef.current) ||
+              Boolean(
+                user?.uid && messaggio.authorId === user.uid
+              );
+            const restanoSecondi = Math.max(
+              0,
+              (DURATA - messaggio.eta) / 1000
+            );
+            const restano = Math.max(
+              0,
+              Math.ceil(restanoSecondi)
+            );
+            const frazione = Math.max(
+              0,
+              Math.min(1, restanoSecondi / (DURATA / 1000))
+            );
+            const istante = Number(messaggio.createdAtMs);
+            const ora = new Date(
+              Number.isFinite(istante)
+                ? istante
+                : messaggio.createdAt || Date.now()
+            ).toLocaleTimeString("it-IT", {
+              hour: "2-digit",
+              minute: "2-digit"
+            });
+
+            return (
+              <div
+                key={messaggio.id}
+                className={`chat-wa-riga${
+                  mio ? " is-mia" : ""
+                }`}
+              >
+                <div className="chat-wa-bolla">
+                  <span className="chat-wa-testo">
+                    {messaggio.text}
+                  </span>
+
+                  <span className="chat-wa-meta">
+                    <span>{ora}</span>
+                    <span className="chat-wa-countdown">
+                      {restano}s
+                    </span>
+                    {mio && (
+                      <span
+                        className="chat-wa-spunte"
+                        aria-hidden="true"
+                      >
+                        ✓✓
+                      </span>
+                    )}
+                  </span>
+
+                  <span
+                    className="chat-wa-progress"
+                    aria-hidden="true"
+                  >
+                    <span
+                      style={{
+                        width: `${frazione * 100}%`
+                      }}
+                    />
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+
+          {messaggiChat.length === 0 &&
+            sassi.length === 0 && (
+              <p className="chat-wa-vuoto">
+                Nessun messaggio in transito.
+                <br />
+                Scrivi il primo messaggio ⚡
+              </p>
+            )}
+
+          {sassi.map((sasso) => (
+            <div key={sasso.id} className="chat-wa-riga">
+              <div className="chat-wa-bolla chat-wa-bolla-scartata">
+                ⚠️ {sasso.text}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {appuntamentoAperto && (
+          <form
+            className="river-appuntamento chat-wa-appuntamento"
+            onSubmit={inviaAppuntamento}
+          >
+            <div>
+              <span className="river-appuntamento-titolo">
+                ⏱️ Un timer
+              </span>
+              <p className="river-appuntamento-nota">
+                Scegli giorno e ora: il timer resta in coda finché
+                non arriva quel momento.
+              </p>
+            </div>
+
+            <label className="river-appuntamento-campo">
+              <span>Giorno e ora</span>
+              <input
+                ref={appuntamentoRef}
+                type="datetime-local"
+                value={appuntamentoQuando}
+                onChange={(evento) =>
+                  setAppuntamentoQuando(evento.target.value)
+                }
+                required
+              />
+            </label>
+
+            {etichettaAppuntamento(
+              new Date(appuntamentoQuando).getTime()
+            ) && (
+              <p className="river-appuntamento-anteprima">
+                In coda: ⏱️{" "}
+                {etichettaAppuntamento(
+                  new Date(appuntamentoQuando).getTime()
+                )}
+              </p>
+            )}
+
+            <div className="river-appuntamento-azioni">
+              <button
+                type="submit"
+                className="river-appuntamento-invia"
+                disabled={invio}
+              >
+                Programma ⏱️
+              </button>
+
+              <button
+                type="button"
+                className="river-appuntamento-annulla"
+                onClick={() => setAppuntamentoAperto(false)}
+              >
+                Annulla
+              </button>
+            </div>
+          </form>
+        )}
+
+        {avviso && (
+          <p className="chat-wa-avviso" role="status">
+            {avviso}
+          </p>
+        )}
+
+        {errore && (
+          <p className="chat-wa-errore" role="alert">
+            {errore}
+          </p>
+        )}
+
+        <form
+          className="chat-wa-composer"
+          onSubmit={inviaMessaggio}
+        >
+          <button
+            type="button"
+            className={`chat-wa-calendario${
+              appuntamentoAperto ? " is-on" : ""
+            }`}
+            aria-expanded={appuntamentoAperto}
+            aria-label="Programma un avviso nella chat temporanea"
+            title="Dai un'ora: ci si trova"
+            onClick={() =>
+              setAppuntamentoAperto((aperto) => !aperto)
+            }
+          >
+            📅
+          </button>
+
+          <input
+            ref={inputRef}
+            type="text"
+            className="chat-wa-input"
+            value={testo}
+            maxLength={CARATTERI_MASSIMI}
+            placeholder="Scrivi un messaggio…"
+            aria-label="Messaggio per la chat temporanea"
+            onChange={(evento) =>
+              setTesto(evento.target.value)
+            }
+          />
+
+          <button
+            type="submit"
+            className="chat-wa-invia"
+            aria-label="Invia il messaggio temporaneo"
+            disabled={invio || !testo.trim()}
+            onPointerDown={(evento) =>
+              evento.preventDefault()
+            }
+          >
+            {invio ? (
+              "…"
+            ) : (
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                fill="currentColor"
+              >
+                <path d="M3.4 20.4 21.2 12 3.4 3.6l2.5 6.8 9.1.9-9.1.9-2.5 8.2Z" />
+              </svg>
+            )}
+          </button>
+        </form>
+
+        {isAdmin && memoriaAperta && (
+          <div
+            className="chat-wa-archivio"
+            role="dialog"
+            aria-label="Archivio chat temporanea"
+          >
+            <div className="chat-wa-archivio-testa">
+              <strong>
+                🗄️ Archivio ({memoria.length})
+              </strong>
+
+              <div className="chat-wa-archivio-azioni">
+                {memoria.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={svuotaMemoria}
+                    disabled={svuotamentoMemoria}
+                  >
+                    {svuotamentoMemoria
+                      ? "Svuoto…"
+                      : "🗑 Svuota"}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setMemoriaAperta(false)}
+                  aria-label="Chiudi l'archivio"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <div className="chat-wa-archivio-corpo">
+              <p className="river-memoria-nota">
+                Solo gli admin vedono l'archivio: qui resta tutto
+                quello che viene scritto, anche dopo che il
+                messaggio è sparito. Da qui si manda quello che
+                merita come spotted, sempre in approvazione e mai
+                online da solo.
+              </p>
+
+              {memoria.length === 0 ? (
+                <p className="river-memoria-vuoto">
+                  L'archivio è vuoto.
+                </p>
+              ) : (
+                <ul className="river-memoria-lista">
+                  {memoria.map((voce) => {
+                    const stato = inviate[voce.id] || "";
+
+                    return (
+                      <li
+                        key={voce.id}
+                        className="river-memoria-voce"
+                      >
+                        <p className="river-memoria-testo">
+                          {voce.text}
+                        </p>
+
+                        <span className="river-memoria-autore">
+                          {voce.authorId &&
+                          voce.authorId !== "anonimo"
+                            ? "👤 Utente registrato"
+                            : "🕶️ Ospite"}
+                          {voce.tipo === "appuntamento"
+                            ? " · ⏱️ timer"
+                            : ""}
+                        </span>
+
+                        <button
+                          type="button"
+                          className={`river-memoria-azione${
+                            stato === "fatto"
+                              ? " is-fatto"
+                              : ""
+                          }${
+                            stato === "errore"
+                              ? " is-errore"
+                              : ""
+                          }`}
+                          disabled={
+                            stato === "invio" ||
+                            stato === "fatto"
+                          }
+                          onClick={() =>
+                            mandaInPending(voce)
+                          }
+                        >
+                          {stato === "fatto"
+                            ? "In approvazione ✓"
+                            : stato === "invio"
+                            ? "Invio…"
+                            : stato === "errore"
+                            ? "Riprova"
+                            : "📩 Spotted"}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <section

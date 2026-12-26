@@ -14,7 +14,9 @@ const dettaglioPubblicita = (post) =>
 const chiaveUtente = (utente) => utente?.id || utente?.uid || "";
 
 const TITOLI_TIPI = {
-  segnalazione: "🚩 Segnalazione",
+  segnalazione: "🚩 Segnalazione di pubblica utilità",
+  "segnalazione-admin":
+    "🔒 Segnalazione per gli amministratori",
   collab: "🤝 Collab",
   "oggetti-smarriti": "🎒 Oggetto smarrito"
 };
@@ -53,7 +55,12 @@ function AdminPanel({
 }) {
   return (
     <>
-      {pendingPosts.map((post) => {
+      {pendingPosts
+        .filter(
+          (post) =>
+            isAdmin || post.tipo !== "segnalazione-admin"
+        )
+        .map((post) => {
         const isPubblicita = pubblicitaRilevata(post);
         const dettaglio = dettaglioPubblicita(post);
         const segnalatori = nomiSegnalatori(
@@ -144,6 +151,13 @@ function AdminPanel({
               </p>
             )}
 
+            {post.tipo === "segnalazione-admin" && (
+              <p className="admin-pending-meta">
+                <strong>🔒 Solo amministratori:</strong>{" "}
+                non viene pubblicata nel feed.
+              </p>
+            )}
+
             {post.type === "groupProposal" && (
               <>
                 {post.groupKind === "interno" ? (
@@ -200,7 +214,13 @@ function AdminPanel({
               </p>
             )}
 
-            {post.type === "moderatorRequest" ? (
+            {post.tipo === "segnalazione-admin" ? (
+              <div className="admin-pending-actions">
+                <button onClick={() => rifiutaPost(post.id)}>
+                  ✅ Ho letto, archivia
+                </button>
+              </div>
+            ) : post.type === "moderatorRequest" ? (
               isAdmin ? (
                 <div className="admin-pending-actions">
                   <button onClick={() => approvaPost(post)}>
