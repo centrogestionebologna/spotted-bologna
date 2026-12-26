@@ -22874,8 +22874,9 @@ if (
         const campiPost =
           documentoPost.fields || {};
 
+        /* Un gruppo nasce con almeno 3 utenti. */
         const requiredLikes = Math.max(
-          1,
+          3,
           Number(
             valoreFirestore(
               campiPost.requiredLikes
