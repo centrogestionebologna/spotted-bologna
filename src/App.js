@@ -9720,42 +9720,34 @@ setRicercaSpotted(e.target.value)
       user ? "Swipe per aprire le chat" : "Swipe per aprire gli eventi"
     }
   >
-    <button
-      type="button"
-      className="direct-avviso-chiudi"
-      aria-label="Chiudi l'avviso"
-      onClick={() => chiudiAvvisoDirect(false)}
-    >
-      ×
-    </button>
+    <img
+      className="direct-avviso-immagine"
+      src={`${process.env.PUBLIC_URL || ""}/swipe-sinistra.svg`}
+      alt="Due mani che scorrono verso sinistra"
+    />
 
-    <span
-      className="direct-avviso-freccia"
-      aria-hidden="true"
-    >
-      ⟵
-    </span>
+    <div className="direct-avviso-contenuto">
+      <div className="direct-avviso-testi">
+        <strong>
+          {user
+            ? "Swipe a sinistra per le chat"
+            : "Swipe a sinistra per gli eventi"}
+        </strong>
+        <p>
+          {user
+            ? "Il Direct raccoglie le chat dei gruppi e la chat temporanea."
+            : "Il Centro eventi raccoglie gli eventi di Bologna."}
+        </p>
+      </div>
 
-    <div className="direct-avviso-testi">
-      <strong>
-        {user
-          ? "Swipe a sinistra per le chat"
-          : "Swipe a sinistra per gli eventi"}
-      </strong>
-      <p>
-        {user
-          ? "Il Direct raccoglie le chat dei gruppi e la chat temporanea."
-          : "Il Centro eventi raccoglie gli eventi di Bologna."}
-      </p>
+      <button
+        type="button"
+        className="direct-avviso-non-piu"
+        onClick={() => chiudiAvvisoDirect(true)}
+      >
+        Non mostrare più
+      </button>
     </div>
-
-    <button
-      type="button"
-      className="direct-avviso-non-piu"
-      onClick={() => chiudiAvvisoDirect(true)}
-    >
-      Non mostrare più
-    </button>
   </div>
 )}
 

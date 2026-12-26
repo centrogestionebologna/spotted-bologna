@@ -73,6 +73,148 @@ const posizioneEvento = (evento) => {
   return { lat, lon };
 };
 
+const categorieDiEvento = (evento) =>
+  Array.isArray(evento.categorie) && evento.categorie.length > 0
+    ? evento.categorie
+    : evento.categoria
+    ? [evento.categoria]
+    : [];
+
+const testoDateEvento = (evento) =>
+  (evento.prossime || [])
+    .slice(0, 3)
+    .map(
+      (iso) =>
+        formattaDataIso(iso, true) +
+        (evento.ora
+          ? ` · ${evento.ora}${
+              evento.oraFine ? `–${evento.oraFine}` : ""
+            }`
+          : "")
+    )
+    .join("<br>");
+
+/*
+ * Stesso posto (stesse coordinate) significa un solo segnaposto: gli
+ * eventi restano separati nella lista, ma sulla mappa condividono
+ * pin e popup. La chiave arrotonda a 5 decimali (circa un metro).
+ */
+const raggruppaEventiPerPosto = (eventiConPosizione) => {
+  const gruppi = new Map();
+
+  eventiConPosizione.forEach(({ evento, posizione }) => {
+    const chiave = `${posizione.lat.toFixed(
+      5
+    )},${posizione.lon.toFixed(5)}`;
+    const esistente = gruppi.get(chiave);
+
+    if (esistente) {
+      esistente.eventi.push(evento);
+      return;
+    }
+
+    gruppi.set(chiave, {
+      chiave,
+      posizione,
+      eventi: [evento]
+    });
+  });
+
+  return Array.from(gruppi.values());
+};
+
+const contenutoPopupEventi = ({
+  eventi,
+  posizione,
+  community,
+  categorieTesto
+}) => {
+  const linkMappe =
+    "https://www.google.com/maps/search/?api=1&query=" +
+    `${posizione.lat},${posizione.lon}`;
+  const etichettaPopup = community
+    ? "👥 Dalla community Spotted"
+    : categorieTesto;
+  const categoriaHtml = etichettaPopup
+    ? `<span class="mappa-popup-categoria${
+        community ? " is-community" : ""
+      }">${escapeHtml(etichettaPopup)}</span>`
+    : "";
+  const linkHtml = `<a class="mappa-popup-link" href="${linkMappe}" target="_blank" rel="noreferrer">Apri in Google Maps <span aria-hidden="true">→</span></a>`;
+
+  if (eventi.length === 1) {
+    const evento = eventi[0];
+    const dateTesto = testoDateEvento(evento);
+
+    return (
+      '<div class="mappa-popup">' +
+      categoriaHtml +
+      `<strong class="mappa-popup-titolo">${escapeHtml(
+        evento.titolo
+      )}</strong>` +
+      (evento.descrizione
+        ? `<p class="mappa-popup-descrizione">${escapeHtml(
+            evento.descrizione
+          )}</p>`
+        : "") +
+      '<div class="mappa-popup-dettagli">' +
+      (evento.luogo
+        ? `<p class="mappa-popup-luogo"><span aria-hidden="true">📍</span> ${escapeHtml(
+            evento.luogo
+          )}</p>`
+        : "") +
+      (dateTesto
+        ? `<p class="mappa-popup-date"><span aria-hidden="true">🗓</span> ${dateTesto}</p>`
+        : "") +
+      "</div>" +
+      linkHtml +
+      "</div>"
+    );
+  }
+
+  const luogo = eventi
+    .map((evento) => evento.luogo)
+    .find((valore) => Boolean(valore));
+  const eventiHtml = eventi
+    .map((evento, indice) => {
+      const dateTesto = testoDateEvento(evento);
+
+      return (
+        (indice > 0
+          ? '<hr class="mappa-popup-separatore">'
+          : "") +
+        '<div class="mappa-popup-evento">' +
+        `<strong class="mappa-popup-titolo">${escapeHtml(
+          evento.titolo
+        )}</strong>` +
+        (evento.descrizione
+          ? `<p class="mappa-popup-descrizione">${escapeHtml(
+              evento.descrizione
+            )}</p>`
+          : "") +
+        (dateTesto
+          ? `<p class="mappa-popup-date"><span aria-hidden="true">🗓</span> ${dateTesto}</p>`
+          : "") +
+        "</div>"
+      );
+    })
+    .join("");
+
+  return (
+    '<div class="mappa-popup mappa-popup-gruppo">' +
+    categoriaHtml +
+    `<span class="mappa-popup-conteggio">📍 ${eventi.length} eventi in questo posto</span>` +
+    (luogo
+      ? `<p class="mappa-popup-gruppo-luogo"><span aria-hidden="true">📍</span> ${escapeHtml(
+          luogo
+        )}</p>`
+      : "") +
+    eventiHtml +
+    linkHtml +
+    "</div>"
+  );
+};
+
 /*
  * Tavolozza della mappa: cambia i colori dello stile OpenFreeMap e
  * aggiunge gli edifici in 3D con un gradiente.
@@ -527,7 +669,13 @@ function MappaEventi({
         marcatoreUtenteRef.current = null;
       }
 
-      marcatori.forEach((voce) => voce.marcatore.remove());
+      const marcatoriUnici = new Set();
+      marcatori.forEach((voce) =>
+        marcatoriUnici.add(voce.marcatore)
+      );
+      marcatoriUnici.forEach((marcatore) =>
+        marcatore.remove()
+      );
       marcatori.clear();
       mappa.remove();
       mappaRef.current = null;
@@ -564,6 +712,11 @@ function MappaEventi({
     [eventiFuturi]
   );
 
+  const gruppiEventi = useMemo(
+    () => raggruppaEventiPerPosto(eventiConPosizione),
+    [eventiConPosizione]
+  );
+
   useEffect(() => {
     const mappa = mappaRef.current;
 
@@ -574,30 +727,37 @@ function MappaEventi({
       popupApertoRef.current = null;
     }
 
+    const marcatoriUnici = new Set();
     marcatoriRef.current.forEach((voce) =>
-      voce.marcatore.remove()
+      marcatoriUnici.add(voce.marcatore)
+    );
+    marcatoriUnici.forEach((marcatore) =>
+      marcatore.remove()
     );
     marcatoriRef.current.clear();
 
-    if (eventiConPosizione.length === 0) return;
+    if (gruppiEventi.length === 0) return;
 
-    eventiConPosizione.forEach(({ evento, posizione }) => {
-      const categorieEvento =
-        Array.isArray(evento.categorie) &&
-        evento.categorie.length > 0
-          ? evento.categorie
-          : evento.categoria
-          ? [evento.categoria]
-          : [];
+    gruppiEventi.forEach(({ posizione, eventi: eventiGruppo }) => {
+      const eventoPrincipale = eventiGruppo[0];
+      const community = eventiGruppo.every(
+        (evento) => evento.community === true
+      );
+      const categorieGruppo = [
+        ...new Set(
+          eventiGruppo.flatMap((evento) =>
+            categorieDiEvento(evento)
+          )
+        )
+      ];
       const emojiEvento = [
         ...new Set(
-          categorieEvento.slice(0, 2).map((id) => {
+          categorieGruppo.slice(0, 2).map((id) => {
             const valore = emojiCategoria(id);
             return String(valore || "").trim();
           })
         )
       ].filter(Boolean);
-      const community = evento.community === true;
       const emoji = community
         ? "👥"
         : emojiEvento.join("") || "📍";
@@ -613,20 +773,41 @@ function MappaEventi({
       const element = document.createElement("div");
       const punto = document.createElement("span");
       const testoEmoji = document.createElement("span");
+      const luogoGruppo =
+        eventiGruppo
+          .map((evento) => evento.luogo)
+          .find((valore) => Boolean(valore)) || "";
+      const plurale = eventiGruppo.length > 1;
 
       element.className = `mappa-pin${
         community ? " is-community" : ""
       }`;
-      element.title = community
-        ? `${evento.titolo || "Proposta gruppo"} · dalla community Spotted`
-        : evento.titolo || "Evento";
+      element.title = plurale
+        ? `${eventiGruppo.length} ${
+            community ? "proposte" : "eventi"
+          } in questo posto${
+            luogoGruppo ? ` · ${luogoGruppo}` : ""
+          }`
+        : community
+        ? `${
+            eventoPrincipale.titolo || "Proposta gruppo"
+          } · dalla community Spotted`
+        : eventoPrincipale.titolo || "Evento";
       element.setAttribute("role", "button");
       element.setAttribute("tabindex", "0");
       element.setAttribute(
         "aria-label",
-        community
-          ? `${evento.titolo || "Proposta gruppo"} dalla community Spotted sulla mappa`
-          : `${evento.titolo || "Evento"} sulla mappa`
+        plurale
+          ? `${eventiGruppo.length} ${
+              community ? "proposte" : "eventi"
+            } in questo posto${
+              luogoGruppo ? `, ${luogoGruppo}` : ""
+            }, sulla mappa`
+          : community
+          ? `${
+              eventoPrincipale.titolo || "Proposta gruppo"
+            } dalla community Spotted sulla mappa`
+          : `${eventoPrincipale.titolo || "Evento"} sulla mappa`
       );
       punto.className = classiPunto;
       testoEmoji.className = classiEmoji;
@@ -634,57 +815,24 @@ function MappaEventi({
       punto.appendChild(testoEmoji);
       element.appendChild(punto);
 
-      const dateTesto = (evento.prossime || [])
-        .slice(0, 3)
-        .map(
-          (iso) =>
-            formattaDataIso(iso, true) +
-            (evento.ora
-              ? ` · ${evento.ora}${
-                  evento.oraFine
-                    ? `–${evento.oraFine}`
-                    : ""
-                }`
-              : "")
-        )
-        .join("<br>");
-      const linkMappe =
-        "https://www.google.com/maps/search/?api=1&query=" +
-        `${posizione.lat},${posizione.lon}`;
-      const categorieTesto = categorieEvento
+      if (plurale) {
+        const conteggio = document.createElement("span");
+        conteggio.className = "mappa-pin-conteggio";
+        conteggio.setAttribute("aria-hidden", "true");
+        conteggio.textContent = String(eventiGruppo.length);
+        element.appendChild(conteggio);
+      }
+
+      const categorieTesto = categorieGruppo
         .map((id) => nomeCategoria(id))
         .filter(Boolean)
         .join(", ");
-      const etichettaPopup = community
-        ? "👥 Dalla community Spotted"
-        : categorieTesto;
-      const contenutoPopup =
-        '<div class="mappa-popup">' +
-        (etichettaPopup
-          ? `<span class="mappa-popup-categoria${
-              community ? " is-community" : ""
-            }">${escapeHtml(etichettaPopup)}</span>`
-          : "") +
-        `<strong class="mappa-popup-titolo">${escapeHtml(
-          evento.titolo
-        )}</strong>` +
-        (evento.descrizione
-          ? `<p class="mappa-popup-descrizione">${escapeHtml(
-              evento.descrizione
-            )}</p>`
-          : "") +
-        '<div class="mappa-popup-dettagli">' +
-        (evento.luogo
-          ? `<p class="mappa-popup-luogo"><span aria-hidden="true">📍</span> ${escapeHtml(
-              evento.luogo
-            )}</p>`
-          : "") +
-        (dateTesto
-          ? `<p class="mappa-popup-date"><span aria-hidden="true">🗓</span> ${dateTesto}</p>`
-          : "") +
-        "</div>" +
-        `<a class="mappa-popup-link" href="${linkMappe}" target="_blank" rel="noreferrer">Apri in Google Maps <span aria-hidden="true">→</span></a>` +
-        "</div>";
+      const contenutoPopup = contenutoPopupEventi({
+        eventi: eventiGruppo,
+        posizione,
+        community,
+        categorieTesto
+      });
       const popup = new Popup({
         closeButton: true,
         closeOnClick: true,
@@ -720,7 +868,7 @@ function MappaEventi({
         eventoClick.stopPropagation();
         apri();
         if (typeof onEventoSelezionatoRef.current === "function") {
-          onEventoSelezionatoRef.current(evento);
+          onEventoSelezionatoRef.current(eventoPrincipale);
         }
       });
       element.addEventListener("keydown", (eventoTasto) => {
@@ -731,7 +879,7 @@ function MappaEventi({
           eventoTasto.preventDefault();
           apri();
           if (typeof onEventoSelezionatoRef.current === "function") {
-            onEventoSelezionatoRef.current(evento);
+            onEventoSelezionatoRef.current(eventoPrincipale);
           }
         }
       });
@@ -741,15 +889,19 @@ function MappaEventi({
         }
       });
 
-      marcatoriRef.current.set(evento.id, {
+      const voce = {
         marcatore,
         popup,
         apri,
         lat: posizione.lat,
         lon: posizione.lon
+      };
+
+      eventiGruppo.forEach((evento) => {
+        marcatoriRef.current.set(evento.id, voce);
       });
     });
-  }, [eventiConPosizione, nomeCategoria, emojiCategoria]);
+  }, [gruppiEventi, nomeCategoria, emojiCategoria]);
 
   /*
    * Cambio di categoria o di giorno: la mappa torna a inquadrare
