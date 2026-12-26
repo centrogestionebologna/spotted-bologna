@@ -20884,6 +20884,22 @@ if (
       );
     }
 
+    const tipoPending = valoreFirestore(
+      pendingFields.type
+    );
+    const titoloPending =
+      tipoPending === "moderatorRequest"
+        ? "🛡️ Proposta moderatore"
+        : "📩 Nuovo spotted pending";
+    const corpoPending =
+      tipoPending === "moderatorRequest"
+        ? "Un utente si propone come moderatore"
+        : "Richiede approvazione";
+    const corpoPushPending =
+      tipoPending === "moderatorRequest"
+        ? "Un utente si propone come moderatore."
+        : "Un nuovo spotted richiede approvazione.";
+
     const authorId =
       valoreFirestore(
         pendingFields.authorId
@@ -20970,10 +20986,8 @@ if (
           accessToken,
           userId: admin.uid,
           type: "pending",
-          title:
-            "📩 Nuovo spotted pending",
-          body:
-            "Richiede approvazione",
+          title: titoloPending,
+          body: corpoPending,
           postId: pendingPostId,
           notificationId:
             `pending_${pendingPostId}_${admin.uid}`
@@ -20992,10 +21006,8 @@ if (
           env,
           recipientUserId:
             admin.uid,
-          title:
-            "📩 Nuovo spotted pending",
-          body:
-            "Un nuovo spotted richiede approvazione.",
+          title: titoloPending,
+          body: corpoPushPending,
           url: "/",
           notificationId:
             `pending_${pendingPostId}`,

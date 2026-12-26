@@ -14944,6 +14944,91 @@ details summary {
   box-shadow: none;
 }
 
+/* Proposta moderatore nel riquadro community */
+.moderatori-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.moderatori-intro {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.moderatori-intro strong {
+  color: #f4c542;
+}
+
+.moderatori-nota {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(103, 232, 249, 0.3);
+  border-radius: 12px;
+  background: rgba(34, 211, 238, 0.08);
+  color: #a5f3fc;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.moderatori-admin-btn {
+  align-self: flex-start;
+  padding: 8px 12px;
+  border: 1px solid rgba(103, 232, 249, 0.4);
+  border-radius: 999px;
+  background: rgba(34, 211, 238, 0.1);
+  color: #a5f3fc;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.moderatori-admin-btn:hover,
+.moderatori-admin-btn:focus-visible {
+  border-color: rgba(103, 232, 249, 0.75);
+  background: rgba(34, 211, 238, 0.18);
+  color: #cffafe;
+}
+
+.moderatori-accesso {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.moderatori-accesso p {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.moderatori-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.moderatori-label {
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.moderatori-textarea {
+  width: 100%;
+  min-height: 112px;
+  resize: vertical;
+}
+
+.moderatori-invia {
+  align-self: flex-start;
+}
+
 /* Card Segnalazioni / Collab / Oggetti smarriti */
 .segnalazioni-box {
   border-color: rgba(244, 197, 66, 0.3);

@@ -48,7 +48,8 @@ function AdminPanel({
   pendingPosts,
   approvaPost,
   rifiutaPost,
-  utenti = []
+  utenti = [],
+  isAdmin = false
 }) {
   return (
     <>
@@ -69,7 +70,9 @@ function AdminPanel({
           >
             <div className="admin-pending-head">
               <h3>
-                {post.type === "groupProposal"
+                {post.type === "moderatorRequest"
+                  ? "🛡️ Proposta moderatore"
+                  : post.type === "groupProposal"
                   ? "📚 Proposta Gruppo"
                   : post.type === "communityCard" &&
                     TITOLI_TIPI[post.tipo]
@@ -132,6 +135,15 @@ function AdminPanel({
                   : "Testo non disponibile.")}
             </p>
 
+            {post.type === "moderatorRequest" && (
+              <p className="admin-pending-meta">
+                <strong>🛡️ Candidatura:</strong> moderatore
+                {post.nickname
+                  ? ` · ${post.nickname}`
+                  : ""}
+              </p>
+            )}
+
             {post.type === "groupProposal" && (
               <>
                 {post.groupKind === "interno" ? (
@@ -188,15 +200,33 @@ function AdminPanel({
               </p>
             )}
 
-            <div className="admin-pending-actions">
-              <button onClick={() => approvaPost(post)}>
-                ✅ Approva
-              </button>
+            {post.type === "moderatorRequest" ? (
+              isAdmin ? (
+                <div className="admin-pending-actions">
+                  <button onClick={() => approvaPost(post)}>
+                    ✅ Nomina moderatore
+                  </button>
 
-              <button onClick={() => rifiutaPost(post.id)}>
-                ❌ Rifiuta
-              </button>
-            </div>
+                  <button onClick={() => rifiutaPost(post.id)}>
+                    ❌ Rifiuta
+                  </button>
+                </div>
+              ) : (
+                <p className="admin-pending-meta">
+                  Solo un admin può nominare moderatori.
+                </p>
+              )
+            ) : (
+              <div className="admin-pending-actions">
+                <button onClick={() => approvaPost(post)}>
+                  ✅ Approva
+                </button>
+
+                <button onClick={() => rifiutaPost(post.id)}>
+                  ❌ Rifiuta
+                </button>
+              </div>
+            )}
           </article>
         );
       })}

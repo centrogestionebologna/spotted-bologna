@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import ModeratoriCard from "./ModeratoriCard";
 import QuestionBox from "./QuestionBox";
 import SegnalazioniCard from "./SegnalazioniCard";
 
@@ -6,7 +7,8 @@ const TITOLI = {
   segnalazione: "🚩 Segnalazioni",
   collab: "🤝 Collab",
   "oggetti-smarriti": "🎒 Oggetti smarriti",
-  domanda: "💬 Domanda e risposta"
+  domanda: "💬 Domanda e risposta",
+  moderatori: "🛡️ Moderatori"
 };
 
 /*
@@ -20,6 +22,8 @@ function CommunityToolsBox({
   nickname,
   pubblicaRisposta,
   pubblicaSegnalazione,
+  inviaRichiestaModeratore = null,
+  onRichiediAccesso = null,
   comprimiImmagine,
   puoModerare = false,
   onApriModerazione
@@ -87,16 +91,13 @@ function CommunityToolsBox({
             <span aria-hidden="true">💬</span> Domanda e risposta
           </button>
 
-          {puoModerare &&
-            typeof onApriModerazione === "function" && (
-              <button
-                type="button"
-                className="community-tools-chip is-moderatori"
-                onClick={onApriModerazione}
-              >
-                <span aria-hidden="true">🛡️</span> Moderatori
-              </button>
-            )}
+          <button
+            type="button"
+            className="community-tools-chip is-moderatori"
+            onClick={() => apri("moderatori")}
+          >
+            <span aria-hidden="true">🛡️</span> Moderatori
+          </button>
         </div>
       </section>
 
@@ -138,6 +139,29 @@ function CommunityToolsBox({
                 nickname={nickname}
                 pubblicaRisposta={pubblicaRisposta}
                 comprimiImmagine={comprimiImmagine}
+                inPopup
+              />
+            ) : popup.tipo === "moderatori" ? (
+              <ModeratoriCard
+                user={user}
+                puoModerare={puoModerare}
+                inviaRichiestaModeratore={
+                  inviaRichiestaModeratore
+                }
+                onRichiediAccesso={() => {
+                  chiudi();
+
+                  if (typeof onRichiediAccesso === "function") {
+                    onRichiediAccesso();
+                  }
+                }}
+                onApriModerazione={() => {
+                  chiudi();
+
+                  if (typeof onApriModerazione === "function") {
+                    onApriModerazione();
+                  }
+                }}
                 inPopup
               />
             ) : (

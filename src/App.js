@@ -4612,7 +4612,125 @@ const inviaPropostaGruppo = async () => {
   }
 };
 
+const inviaRichiestaModeratore = async ({ testo } = {}) => {
+  if (!user) {
+    return {
+      error: "Devi accedere o registrarti per proporti come moderatore."
+    };
+  }
+
+  if (puoModerare) {
+    return {
+      error: "Fai già parte dello staff di moderazione."
+    };
+  }
+
+  const pulito = String(testo || "").trim();
+
+  if (pulito.length < 10) {
+    return {
+      error: "Scrivi almeno 10 caratteri sulla tua proposta."
+    };
+  }
+
+  if (pulito.length > 600) {
+    return { error: "Massimo 600 caratteri." };
+  }
+
+  try {
+    const richiestaRef = await addDoc(
+      collection(db, "pendingPosts"),
+      {
+        type: "moderatorRequest",
+        text: pulito,
+        authorId: user.uid,
+        nickname: savedNickname || "",
+        createdAt: new Date().toISOString(),
+        status: "pending",
+        reports: 0,
+        reportedBy: []
+      }
+    );
+
+    notificaNuovoPending(richiestaRef.id).catch(
+      (erroreNotifica) => {
+        console.warn(
+          "Proposta moderatore, notifica admin non inviata:",
+          erroreNotifica
+        );
+      }
+    );
+
+    registraEvento({
+      azione: "Proposta moderatore inviata",
+      dettaglio: pulito.slice(0, 200),
+      autore: savedNickname || "Utente",
+      autoreId: user.uid,
+      categoria: "community"
+    });
+
+    if (isAdmin) {
+      caricaPendingPosts();
+    }
+
+    return { ok: true };
+  } catch (errore) {
+    console.error(
+      "Proposta moderatore non inviata:",
+      errore
+    );
+
+    return {
+      error:
+        "Non è stato possibile inviare la proposta. Riprova."
+    };
+  }
+};
+
 const approvaPost = async (post) => {
+  if (post?.type === "moderatorRequest") {
+    if (!isAdmin) {
+      alert("Solo un admin può nominare moderatori.");
+      return;
+    }
+
+    const utenteRichiesto = utenti.find(
+      (voce) => (voce.id || voce.uid) === post.authorId
+    );
+
+    if (
+      ["admin", "moderatore"].includes(
+        utenteRichiesto?.role
+      )
+    ) {
+      alert("Questo utente è già admin o moderatore.");
+      await deleteDoc(
+        doc(db, "pendingPosts", post.id)
+      );
+      caricaPendingPosts();
+      return;
+    }
+
+    const nominato = await cambiaRuolo(
+      post.authorId,
+      "moderatore"
+    );
+
+    if (!nominato) return;
+
+    await deleteDoc(
+      doc(db, "pendingPosts", post.id)
+    );
+
+    await salvaLog(
+      "Nomina moderatore",
+      `${post.authorId} · ${post.nickname || ""}`.trim()
+    );
+
+    caricaPendingPosts();
+    alert("Utente nominato moderatore.");
+    return;
+  }
 
   // tolgo i campi tecnici che non devono finire in "posts"
   const { id, originalId, ...postData } = post;
@@ -4758,7 +4876,10 @@ const rifiutaPost = async (id) => {
 
   }
 
-  if (postDaRifiutare) {
+  if (
+    postDaRifiutare &&
+    postDaRifiutare.type !== "moderatorRequest"
+  ) {
 
     try {
       await addDoc(
@@ -4784,7 +4905,9 @@ const rifiutaPost = async (id) => {
   );
 
   await salvaLog(
-    "Rifiuta spotted",
+    postDaRifiutare?.type === "moderatorRequest"
+      ? "Rifiuta proposta moderatore"
+      : "Rifiuta spotted",
     id
   );
 
@@ -7920,6 +8043,8 @@ return (
     nickname={savedNickname}
     pubblicaRisposta={pubblicaRispostaDomanda}
     pubblicaSegnalazione={pubblicaSegnalazione}
+    inviaRichiestaModeratore={inviaRichiestaModeratore}
+    onRichiediAccesso={apriAccesso}
     comprimiImmagine={comprimiImmagine}
     puoModerare={puoModerare}
     onApriModerazione={() =>
@@ -8705,6 +8830,7 @@ return (
               approvaPost={approvaPost}
               rifiutaPost={rifiutaPost}
               utenti={utenti}
+              isAdmin={isAdmin}
             />
           </section>
         </>
