@@ -3087,6 +3087,8 @@ function CentroEventi({
                         ? " is-attiva is-like"
                         : ""
                     }`}
+                    title="Like"
+                    aria-label={`Like ${evento.titolo}`}
                     aria-pressed={Boolean(evento.mioLike)}
                     disabled={reazioneInCorso === evento.id}
                     onClick={() =>
@@ -3104,6 +3106,8 @@ function CentroEventi({
                         ? " is-attiva is-dislike"
                         : ""
                     }`}
+                    title="Dislike"
+                    aria-label={`Dislike ${evento.titolo}`}
                     aria-pressed={Boolean(
                       evento.mioDislike
                     )}
@@ -3123,6 +3127,12 @@ function CentroEventi({
                         ? " is-attiva"
                         : ""
                     }`}
+                    title={
+                      evento.miaSegnalazione
+                        ? "Segnalato: modifica la segnalazione"
+                        : "Segnala"
+                    }
+                    aria-label={`Segnala ${evento.titolo}`}
                     aria-pressed={Boolean(
                       evento.miaSegnalazione
                     )}
@@ -3149,8 +3159,9 @@ function CentroEventi({
                       title={
                         ospite
                           ? "Solo per utenti registrati"
-                          : undefined
+                          : "Proponi gruppo"
                       }
+                      aria-label={`Proponi gruppo per ${evento.titolo}`}
                       onClick={() => apriPropostaGruppo(evento)}
                     >
                       {ospite ? "🔒" : "👥"}{" "}
