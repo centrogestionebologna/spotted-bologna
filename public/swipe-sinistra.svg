@@ -1,37 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 164" role="img" aria-label="Due mani che scorrono verso sinistra">
-  <rect width="280" height="164" rx="18" fill="#ffffff"/>
-  <g fill="none" stroke="#16181f" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M118 34 C94 16 58 12 30 22"/>
-    <path d="M30 22 L44 22 M30 22 L40 10"/>
-    <path d="M248 34 C224 16 188 12 160 22"/>
-    <path d="M160 22 L174 22 M160 22 L170 10"/>
-  </g>
-  <g transform="translate(24 40) scale(0.82)">
-    <path
-      d="M44 134 C26 132 16 116 14 100 L12 88 C10 80 22 76 27 84 L34 96 L34 34 C34 22 50 22 50 34 L50 74 L54 74 L54 46 C54 35 68 35 68 46 L68 76 L72 76 L72 56 C72 46 85 46 85 56 L85 80 L89 80 L89 68 C89 59 101 59 101 68 L101 102 C101 120 88 134 68 134 Z"
-      fill="#ffffff"
-      stroke="#16181f"
-      stroke-width="6.5"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    />
-    <path
-      d="M34 94 L43 106"
-      fill="none"
-      stroke="#16181f"
-      stroke-width="5"
-      stroke-linecap="round"
-      opacity="0.55"
-    />
-  </g>
-  <g transform="translate(150 40) scale(0.82)">
-    <path
-      d="M44 134 C26 132 16 116 14 100 L12 88 C10 80 22 76 27 84 L34 96 L34 34 C34 22 50 22 50 34 L50 74 L54 74 L54 46 C54 35 68 35 68 46 L68 76 L72 76 L72 56 C72 46 85 46 85 56 L85 80 L89 80 L89 68 C89 59 101 59 101 68 L101 102 C101 120 88 134 68 134 Z"
-      fill="#16181f"
-      stroke="#16181f"
-      stroke-width="6.5"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="Mano che scorre verso sinistra">
+  <rect width="240" height="240" fill="#ffffff"/>
+  <g fill="none" stroke="#1c1c1c" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M160 66 C142 53 112 49 88 53 C80 54 72 57 66 62"/>
+    <path d="M66 62 L79 49 M66 62 L81 62"/>
+    <path d="M94 146 L94 86 A10 10 0 0 1 114 86 L114 135"/>
+    <path d="M116 127 L116 102 A8 8 0 0 1 132 102 L132 127"/>
+    <path d="M134 128 L134 111 A8 8 0 0 1 150 111 L150 130"/>
+    <path d="M152 130 L152 119 A7 7 0 0 1 166 119 L166 174 C166 194 148 206 128 206 C108 206 92 196 84 178 C78 164 70 154 63 140 Q57 130 63 124 Q70 118 82 130 L94 146"/>
   </g>
 </svg>

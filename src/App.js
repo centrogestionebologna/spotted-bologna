@@ -10126,7 +10126,7 @@ setRicercaSpotted(e.target.value)
     <img
       className="direct-avviso-immagine"
       src={`${process.env.PUBLIC_URL || ""}/swipe-sinistra.svg`}
-      alt="Due mani che scorrono verso sinistra"
+      alt="Mano che scorre verso sinistra"
     />
 
     <div className="direct-avviso-contenuto">
