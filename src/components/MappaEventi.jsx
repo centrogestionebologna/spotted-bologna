@@ -8,7 +8,8 @@ import "maplibre-gl/dist/maplibre-gl.css";
 
 import {
   emojiCategoria as emojiCategoriaPredefinita,
-  formattaDataIso
+  formattaDataIso,
+  raggruppaEventiPerPosto
 } from "../utils/eventi";
 
 /*
@@ -94,35 +95,6 @@ const testoDateEvento = (evento) =>
     )
     .join("<br>");
 
-/*
- * Stesso posto (stesse coordinate) significa un solo segnaposto: gli
- * eventi restano separati nella lista, ma sulla mappa condividono
- * pin e popup. La chiave arrotonda a 5 decimali (circa un metro).
- */
-const raggruppaEventiPerPosto = (eventiConPosizione) => {
-  const gruppi = new Map();
-
-  eventiConPosizione.forEach(({ evento, posizione }) => {
-    const chiave = `${posizione.lat.toFixed(
-      5
-    )},${posizione.lon.toFixed(5)}`;
-    const esistente = gruppi.get(chiave);
-
-    if (esistente) {
-      esistente.eventi.push(evento);
-      return;
-    }
-
-    gruppi.set(chiave, {
-      chiave,
-      posizione,
-      eventi: [evento]
-    });
-  });
-
-  return Array.from(gruppi.values());
-};
-
 const contenutoPopupEventi = ({
   eventi,
   posizione,
@@ -180,10 +152,11 @@ const contenutoPopupEventi = ({
       const dateTesto = testoDateEvento(evento);
 
       return (
-        (indice > 0
-          ? '<hr class="mappa-popup-separatore">'
-          : "") +
-        '<div class="mappa-popup-evento">' +
+        '<article class="mappa-popup-evento">' +
+        `<span class="mappa-popup-numero" aria-hidden="true">${
+          indice + 1
+        }</span>` +
+        '<div class="mappa-popup-evento-testi">' +
         `<strong class="mappa-popup-titolo">${escapeHtml(
           evento.titolo
         )}</strong>` +
@@ -195,13 +168,16 @@ const contenutoPopupEventi = ({
         (dateTesto
           ? `<p class="mappa-popup-date"><span aria-hidden="true">🗓</span> ${dateTesto}</p>`
           : "") +
-        "</div>"
+        "</div>" +
+        "</article>"
       );
     })
     .join("");
+  const linkGruppo = `<a class="mappa-popup-link" href="${linkMappe}" target="_blank" rel="noreferrer">Apri in Google Maps <span aria-hidden="true">→</span></a>`;
 
   return (
     '<div class="mappa-popup mappa-popup-gruppo">' +
+    '<div class="mappa-popup-gruppo-testa">' +
     categoriaHtml +
     `<span class="mappa-popup-conteggio">📍 ${eventi.length} eventi in questo posto</span>` +
     (luogo
@@ -209,8 +185,18 @@ const contenutoPopupEventi = ({
           luogo
         )}</p>`
       : "") +
+    "</div>" +
+    `<div class="mappa-popup-elenco" tabindex="0" role="group" aria-label="Elenco di ${eventi.length} eventi in questo posto">` +
     eventiHtml +
-    linkHtml +
+    "</div>" +
+    '<div class="mappa-popup-piede">' +
+    '<div class="mappa-popup-scorri">' +
+    '<button type="button" class="mappa-popup-freccia" data-scorri-elenco="-1" aria-label="Eventi precedenti" title="Eventi precedenti">▲</button>' +
+    "<span>Scorri l'elenco</span>" +
+    '<button type="button" class="mappa-popup-freccia" data-scorri-elenco="1" aria-label="Altri eventi" title="Altri eventi">▼</button>' +
+    "</div>" +
+    linkGruppo +
+    "</div>" +
     "</div>"
   );
 };
@@ -480,6 +466,54 @@ const limitiMappaVisibile = (mappa) => {
   };
 };
 
+/*
+ * Popup con piu' eventi: i pulsanti su/giu' scorrono l'elenco e
+ * rotellina e dito restano dentro il popup, senza muovere la mappa.
+ */
+const collegaPopupEventi = (popup) => {
+  const nodo = popup?.getElement?.();
+
+  if (!nodo || nodo.dataset.scorriCollegato === "1") return;
+
+  nodo.dataset.scorriCollegato = "1";
+
+  nodo.addEventListener("click", (eventoClick) => {
+    const bottone =
+      eventoClick.target instanceof Element
+        ? eventoClick.target.closest("[data-scorri-elenco]")
+        : null;
+
+    if (!bottone) return;
+
+    eventoClick.preventDefault();
+    eventoClick.stopPropagation();
+
+    const elenco = nodo.querySelector(".mappa-popup-elenco");
+
+    if (!elenco) return;
+
+    const direzione =
+      Number(bottone.getAttribute("data-scorri-elenco")) || 1;
+
+    elenco.scrollBy({
+      top:
+        direzione *
+        Math.max(120, Math.round(elenco.clientHeight * 0.8)),
+      behavior: "smooth"
+    });
+  });
+
+  ["wheel", "touchstart", "touchmove", "pointerdown"].forEach(
+    (tipo) => {
+      nodo.addEventListener(
+        tipo,
+        (eventoScroll) => eventoScroll.stopPropagation(),
+        { passive: true }
+      );
+    }
+  );
+};
+
 const centraPopupNellaMappa = (mappa) => {
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
@@ -568,6 +602,12 @@ function MappaEventi({
   const contenitoreRef = useRef(null);
   const onEventoSelezionatoRef = useRef(null);
   onEventoSelezionatoRef.current = onEventoSelezionato;
+  const nomeCategoriaRef = useRef(nomeCategoria);
+  nomeCategoriaRef.current = nomeCategoria;
+  const emojiCategoriaRef = useRef(emojiCategoria);
+  emojiCategoriaRef.current = emojiCategoria;
+  const firmaGruppiRef = useRef("");
+  const gruppoApertoRef = useRef("");
   const mappaRef = useRef(null);
   const popupApertoRef = useRef(null);
   const stileCorrenteRef = useRef("");
@@ -717,10 +757,47 @@ function MappaEventi({
     [eventiConPosizione]
   );
 
+  /*
+   * Firma dei gruppi: se i dati non cambiano, i segnaposto e il
+   * popup aperto restano fermi. Evita che la descrizione si chiuda
+   * da sola quando il componente si aggiorna.
+   */
+  const firmaGruppi = useMemo(
+    () =>
+      gruppiEventi
+        .map(
+          (gruppo) =>
+            `${gruppo.chiave}|` +
+            gruppo.eventi
+              .map((evento) =>
+                [
+                  evento.id,
+                  evento.titolo,
+                  evento.descrizione,
+                  evento.luogo,
+                  evento.ora,
+                  evento.oraFine,
+                  (evento.prossime || []).join(","),
+                  (evento.categorie || []).join(","),
+                  evento.categoria,
+                  evento.community ? "1" : "0"
+                ].join("~")
+              )
+              .join("^")
+        )
+        .join("||"),
+    [gruppiEventi]
+  );
+
   useEffect(() => {
     const mappa = mappaRef.current;
 
     if (!mappa) return;
+
+    if (firmaGruppiRef.current === firmaGruppi) return;
+    firmaGruppiRef.current = firmaGruppi;
+
+    const gruppoEraAperto = gruppoApertoRef.current;
 
     if (popupApertoRef.current) {
       popupApertoRef.current.remove();
@@ -738,7 +815,9 @@ function MappaEventi({
 
     if (gruppiEventi.length === 0) return;
 
-    gruppiEventi.forEach(({ posizione, eventi: eventiGruppo }) => {
+    let riapertura = null;
+
+    gruppiEventi.forEach(({ chiave, posizione, eventi: eventiGruppo }) => {
       const eventoPrincipale = eventiGruppo[0];
       const community = eventiGruppo.every(
         (evento) => evento.community === true
@@ -753,7 +832,8 @@ function MappaEventi({
       const emojiEvento = [
         ...new Set(
           categorieGruppo.slice(0, 2).map((id) => {
-            const valore = emojiCategoria(id);
+            const valore =
+              emojiCategoriaRef.current(id);
             return String(valore || "").trim();
           })
         )
@@ -824,7 +904,7 @@ function MappaEventi({
       }
 
       const categorieTesto = categorieGruppo
-        .map((id) => nomeCategoria(id))
+        .map((id) => nomeCategoriaRef.current(id))
         .filter(Boolean)
         .join(", ");
       const contenutoPopup = contenutoPopupEventi({
@@ -847,7 +927,7 @@ function MappaEventi({
         .setLngLat([posizione.lon, posizione.lat])
         .addTo(mappa);
 
-      const apri = () => {
+      const apri = (opzioni = {}) => {
         if (!mappaRef.current) return;
 
         if (
@@ -861,7 +941,12 @@ function MappaEventi({
           .setLngLat([posizione.lon, posizione.lat])
           .addTo(mappa);
         popupApertoRef.current = popup;
-        centraPopupNellaMappa(mappa);
+        gruppoApertoRef.current = chiave;
+        collegaPopupEventi(popup);
+
+        if (!opzioni.senzaCentrare) {
+          centraPopupNellaMappa(mappa);
+        }
       };
 
       element.addEventListener("click", (eventoClick) => {
@@ -886,6 +971,7 @@ function MappaEventi({
       popup.on("close", () => {
         if (popupApertoRef.current === popup) {
           popupApertoRef.current = null;
+          gruppoApertoRef.current = "";
         }
       });
 
@@ -900,8 +986,16 @@ function MappaEventi({
       eventiGruppo.forEach((evento) => {
         marcatoriRef.current.set(evento.id, voce);
       });
+
+      if (chiave === gruppoEraAperto) {
+        riapertura = apri;
+      }
     });
-  }, [gruppiEventi, nomeCategoria, emojiCategoria]);
+
+    if (riapertura) {
+      riapertura({ senzaCentrare: true });
+    }
+  }, [gruppiEventi, firmaGruppi]);
 
   /*
    * Cambio di categoria o di giorno: la mappa torna a inquadrare

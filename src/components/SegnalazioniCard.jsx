@@ -299,31 +299,33 @@ function SegnalazioniCard({
         </>
       )}
 
-      <div
-        className="segnalazioni-tipi"
-        role="radiogroup"
-        aria-label="Tipo di messaggio"
-      >
-        {TIPI_SEGNALAZIONE.map((voce) => {
-          const attivo = tipo === voce.id;
+      {!inPopup && (
+        <div
+          className="segnalazioni-tipi"
+          role="radiogroup"
+          aria-label="Tipo di messaggio"
+        >
+          {TIPI_SEGNALAZIONE.map((voce) => {
+            const attivo = tipo === voce.id;
 
-          return (
-            <button
-              key={voce.id}
-              type="button"
-              role="radio"
-              aria-checked={attivo}
-              className={`segnalazioni-tipo${
-                attivo ? " is-attivo" : ""
-              }`}
-              onClick={() => scegliTipo(voce.id)}
-            >
-              <span aria-hidden="true">{voce.emoji}</span>{" "}
-              {voce.label}
-            </button>
-          );
-        })}
-      </div>
+            return (
+              <button
+                key={voce.id}
+                type="button"
+                role="radio"
+                aria-checked={attivo}
+                className={`segnalazioni-tipo${
+                  attivo ? " is-attivo" : ""
+                }`}
+                onClick={() => scegliTipo(voce.id)}
+              >
+                <span aria-hidden="true">{voce.emoji}</span>{" "}
+                {voce.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {tipo === "segnalazione" && (
         <div

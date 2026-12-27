@@ -1065,7 +1065,20 @@ function RiverChat({
       <section className="chat-wa" aria-label="Chat temporanea">
         <header className="chat-wa-testa">
           <div className="chat-wa-avatar" aria-hidden="true">
-            🛰️
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="2.1" />
+              <path d="M12 3.6a8.4 8.4 0 0 1 8.4 8.4" />
+              <path d="M12 7.3a4.7 4.7 0 0 1 4.7 4.7" />
+              <path d="M12 12 5.6 18.4" />
+              <circle cx="4.8" cy="19.2" r="1.7" />
+            </svg>
           </div>
 
           <div className="chat-wa-titolo">
@@ -1094,7 +1107,19 @@ function RiverChat({
                 setMemoriaAperta((aperta) => !aperta)
               }
             >
-              🗄️
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3.5" y="4.5" width="17" height="4.5" rx="1.5" />
+                <path d="M5.5 9v8.5a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V9" />
+                <path d="M10 13.5h4" />
+              </svg>
             </button>
           )}
 
@@ -1329,7 +1354,19 @@ function RiverChat({
               setAppuntamentoAperto((aperto) => !aperto)
             }
           >
-            📅
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="3.5" y="5" width="17" height="15" rx="3" />
+              <path d="M8 3.5v3M16 3.5v3M3.5 10h17" />
+              <circle cx="12" cy="14.6" r="1.3" fill="currentColor" stroke="none" />
+            </svg>
           </button>
 
           <input

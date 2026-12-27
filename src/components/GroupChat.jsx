@@ -14,8 +14,12 @@ import {
   updateDoc
 } from "../datiSql";
 
+import ProfiloUtenteChat from "./ProfiloUtenteChat";
 import { db } from "../firebase";
-import { notificaMessaggioGruppo } from "../services/pushSender";
+import {
+  eliminaMessaggioGruppoChat,
+  notificaMessaggioGruppo
+} from "../services/pushSender";
 
 /*
  * Chat dei gruppi creati dentro Spotted Bologna: solo testo ed emoji,
@@ -41,6 +45,29 @@ const oraMessaggio = (valore) => {
   });
 };
 
+const etichettaRetention = (giorni) => {
+  if (giorni === 7) return "1 settimana";
+  if (giorni === 15) return "15 giorni";
+  if (giorni === 30) return "30 giorni";
+  if (giorni === 90) return "3 mesi";
+  return `${giorni} giorni`;
+};
+
+const formattaSospensione = (valore) => {
+  const data = new Date(valore);
+
+  if (Number.isNaN(data.getTime())) {
+    return "";
+  }
+
+  return data.toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+};
+
 function GroupChat({
   group,
   user,
@@ -50,13 +77,18 @@ function GroupChat({
   onMettiLike,
   giorniRimanenti = null,
   dataScadenza = "",
-  isAdmin = false
+  isAdmin = false,
+  puoModerare = false,
+  permanente = false,
+  retentionGiorni = 7
 }) {
   const [messaggi, setMessaggi] = useState([]);
   const [testo, setTesto] = useState("");
   const [invio, setInvio] = useState(false);
   const [errore, setErrore] = useState("");
   const [emojiAperte, setEmojiAperte] = useState(false);
+  const [profiloAperto, setProfiloAperto] = useState(null);
+  const [adesso, setAdesso] = useState(() => Date.now());
 
   /*
    * Le azioni di WhatsApp: si aprono con un clic sul messaggio.
@@ -92,6 +124,29 @@ function GroupChat({
   /* Le notifiche sono attive di base: conta solo lo spegnimento. */
   const campanella =
     Boolean(membro) && membro.notifications !== false;
+
+  /* Admin e moderatori possono moderare i messaggi del gruppo. */
+  const staff = isAdmin || puoModerare;
+
+  /*
+   * Gruppi permanenti: i messaggi più vecchi della durata scelta
+   * dagli admin spariscono. 0 significa mai.
+   */
+  const giorniConservati = permanente
+    ? retentionGiorni === null ||
+      retentionGiorni === undefined ||
+      retentionGiorni === ""
+      ? 7
+      : Math.max(0, Number(retentionGiorni) || 0)
+    : 0;
+
+  const sospesoFinoAl = membro?.sospesoFinoA
+    ? new Date(membro.sospesoFinoA).getTime()
+    : 0;
+  const sospeso =
+    Boolean(membro) &&
+    Number.isFinite(sospesoFinoAl) &&
+    sospesoFinoAl > adesso;
 
   const messaggiRef = collection(
     db,
@@ -133,6 +188,41 @@ function GroupChat({
 
   /* Dentro la chat c'è solo chi ha messo like ed è membro del gruppo. */
   const dentro = Boolean(membro) && membroCaricato && puoEntrare;
+
+  /* Messaggi ancora visibili secondo la durata scelta dagli admin. */
+  const messaggiVisibili =
+    giorniConservati > 0
+      ? messaggi.filter((messaggio) => {
+          const quando = new Date(
+            messaggio.createdAt
+          ).getTime();
+
+          return (
+            !Number.isFinite(quando) ||
+            quando >=
+              Date.now() -
+                giorniConservati * 24 * 60 * 60 * 1000
+          );
+        })
+      : messaggi;
+
+  /* Appena scade la sospensione, il composer torna attivo. */
+  useEffect(() => {
+    const quando = membro?.sospesoFinoA
+      ? new Date(membro.sospesoFinoA).getTime()
+      : 0;
+
+    if (!Number.isFinite(quando) || quando <= Date.now()) {
+      return undefined;
+    }
+
+    const timer = setTimeout(
+      () => setAdesso(Date.now()),
+      Math.min(quando - Date.now() + 1000, 2147483000)
+    );
+
+    return () => clearTimeout(timer);
+  }, [membro?.sospesoFinoA]);
 
   /* I messaggi arrivano in diretta, ma solo dopo «Entra nel gruppo». */
   useEffect(() => {
@@ -181,12 +271,12 @@ function GroupChat({
     if (fondo) {
       fondo.scrollTop = fondo.scrollHeight;
     }
-  }, [messaggi.length]);
+  }, [messaggiVisibili.length]);
 
   /* La chat si chiude anche con Esc. */
   useEffect(() => {
     const gestisciTasto = (evento) => {
-      if (evento.key === "Escape") {
+      if (evento.key === "Escape" && !profiloAperto) {
         onClose();
       }
     };
@@ -195,7 +285,7 @@ function GroupChat({
 
     return () =>
       window.removeEventListener("keydown", gestisciTasto);
-  }, [onClose]);
+  }, [onClose, profiloAperto]);
 
   /*
    * Entrare nel gruppo: si crea il documento del membro e, la prima
@@ -355,9 +445,12 @@ function GroupChat({
   const eMio = (messaggio) =>
     messaggio.userId === user?.uid;
 
-  /* Ognuno elimina i propri messaggi. L'admin elimina anche gli altri. */
+  /*
+   * Ognuno elimina i propri messaggi. Admin e moderatori eliminano
+   * anche quelli degli altri.
+   */
   const possoEliminare = (messaggio) =>
-    eMio(messaggio) || isAdmin;
+    eMio(messaggio) || staff;
 
   const possoModificare = (messaggio) => eMio(messaggio);
 
@@ -446,15 +539,23 @@ function GroupChat({
     setErrore("");
 
     try {
-      await deleteDoc(
-        doc(
-          db,
-          "groupChats",
-          group.id,
-          "messages",
-          messaggio.id
-        )
-      );
+      if (!eMio(messaggio) && !isAdmin) {
+        /* Il moderatore passa dal Worker, che controlla il ruolo. */
+        await eliminaMessaggioGruppoChat({
+          groupId: group.id,
+          messageId: messaggio.id
+        });
+      } else {
+        await deleteDoc(
+          doc(
+            db,
+            "groupChats",
+            group.id,
+            "messages",
+            messaggio.id
+          )
+        );
+      }
 
       setAzioneId(null);
     } catch (erroreElimina) {
@@ -512,6 +613,15 @@ function GroupChat({
     const testoPulito = testo.trim();
 
     if (!testoPulito || invio) {
+      return;
+    }
+
+    if (sospeso) {
+      setErrore(
+        `Sei sospeso dal gruppo fino al ${formattaSospensione(
+          sospesoFinoAl
+        )}.`
+      );
       return;
     }
 
@@ -588,7 +698,17 @@ function GroupChat({
 
           <div className="chat-testa-testi">
             <h2>{group.name}</h2>
-            <small>Gruppo interno · solo testo ed emoji</small>
+            <small>
+              {permanente
+                ? `Gruppo permanente · ${
+                    giorniConservati > 0
+                      ? `messaggi eliminati dopo ${etichettaRetention(
+                          giorniConservati
+                        )}`
+                      : "messaggi sempre visibili"
+                  }`
+                : "Gruppo interno · solo testo ed emoji"}
+            </small>
           </div>
 
           {giorniRimanenti !== null && (
@@ -706,7 +826,7 @@ function GroupChat({
             </div>
           )}
 
-          {dentro && messaggi.length === 0 && !errore && (
+          {dentro && messaggiVisibili.length === 0 && !errore && (
             <p className="chat-vuota">
               Ancora nessun messaggio.
               <br />
@@ -714,7 +834,7 @@ function GroupChat({
             </p>
           )}
 
-          {dentro && messaggi.map((messaggio) => {
+          {dentro && messaggiVisibili.map((messaggio) => {
             if (messaggio.type === "system") {
               return (
                 <div
@@ -774,9 +894,23 @@ function GroupChat({
                   )}
 
                   {!mio && messaggio.nickname && (
-                    <span className="chat-autore">
+                    <button
+                      type="button"
+                      className="chat-autore chat-autore-btn"
+                      title="Vedi profilo"
+                      onClick={(evento) => {
+                        evento.stopPropagation();
+                        setProfiloAperto({
+                          uid: messaggio.userId,
+                          nickname: messaggio.nickname
+                        });
+                      }}
+                      onKeyDown={(evento) =>
+                        evento.stopPropagation()
+                      }
+                    >
                       {messaggio.nickname}
-                    </span>
+                    </button>
                   )}
 
                   <span className="chat-testo">
@@ -919,7 +1053,17 @@ function GroupChat({
           </form>
         )}
 
-        {dentro && !modifica && (
+        {dentro && sospeso && (
+          <p className="chat-sospeso">
+            🚫 Sei sospeso dal gruppo fino al{" "}
+            {formattaSospensione(sospesoFinoAl)}
+            {membro?.sospesoMotivo
+              ? ` · ${membro.sospesoMotivo}`
+              : ""}
+          </p>
+        )}
+
+        {dentro && !modifica && !sospeso && (
         <form
           className="chat-composer"
           onSubmit={inviaMessaggio}
@@ -957,6 +1101,19 @@ function GroupChat({
             {invio ? "…" : "➤"}
           </button>
         </form>
+        )}
+
+        {profiloAperto && (
+          <ProfiloUtenteChat
+            groupId={group.id}
+            gruppoNome={group.name}
+            userId={profiloAperto.uid}
+            nickname={profiloAperto.nickname}
+            user={user}
+            isAdmin={isAdmin}
+            puoModerare={puoModerare}
+            onClose={() => setProfiloAperto(null)}
+          />
         )}
 
       </div>

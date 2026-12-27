@@ -48,6 +48,7 @@ function Post({
   showDownloadImage = false,
   utenti = [],
   nickname = "",
+  puoModerare = false,
 }) {
   const [popupLike, setPopupLike] = useState(false);
   const [popupCommenti, setPopupCommenti] = useState(false);
@@ -727,6 +728,7 @@ const seguePost =
           onClose={() => setChatAperta(false)}
           puoEntrare={haMessoLike}
           isAdmin={isAdmin}
+          puoModerare={puoModerare}
           onMettiLike={() => toggleLike(post.id)}
           giorniRimanenti={giorniUso}
           dataScadenza={

@@ -4163,6 +4163,38 @@ async function recuperaMembriGruppo({
 }
 
 /*
+ * Nome della chat: per i gruppi interni arriva dalla proposta,
+ * per i gruppi permanenti dalla tabella groups.
+ */
+async function nomeChatGruppo({ env, accessToken, postId }) {
+  const documentoPost = await leggiDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso: `posts/${encodeURIComponent(postId)}`
+  }).catch(() => null);
+
+  const daProposta = valoreFirestore(
+    documentoPost?.fields?.groupName
+  );
+
+  if (daProposta) {
+    return String(daProposta).slice(0, 60);
+  }
+
+  const rigaGruppo = await supabaseLeggiPerId(
+    env,
+    "groups",
+    postId
+  ).catch(() => null);
+
+  if (rigaGruppo?.data?.name) {
+    return String(rigaGruppo.data.name).slice(0, 60);
+  }
+
+  return "Gruppo";
+}
+
+/*
  * Ogni messaggio e ogni ingresso nella chat avvisa i membri con la
  * campanella accesa (tranne chi scrive) e gli admin che hanno attiva
  * la preferenza “Tutte le chat dei gruppi”.
@@ -4176,17 +4208,11 @@ async function notificaChatGruppo({
   tipo,
   nome
 }) {
-  const documentoPost =
-    await leggiDocumentoConServiceAccount({
-      env,
-      accessToken,
-      percorso: `posts/${postId}`
-    }).catch(() => null);
-
-  const nomeGruppo = String(
-    valoreFirestore(documentoPost?.fields?.groupName) ||
-      "Gruppo interno"
-  ).slice(0, 60);
+  const nomeGruppo = await nomeChatGruppo({
+    env,
+    accessToken,
+    postId
+  });
 
   let testo = "";
 
@@ -4310,6 +4336,146 @@ async function notificaChatGruppo({
     pushInviate,
     pushFallite
   };
+}
+
+/*
+ * ID di gruppi, utenti e messaggi nelle chat: niente barre o spazi,
+ * così i percorsi Firestore restano sicuri.
+ */
+function idSicuroChat(valore) {
+  const testo = String(valore || "").trim();
+
+  if (
+    !testo ||
+    testo.length > 128 ||
+    testo.includes("/") ||
+    /\s/.test(testo)
+  ) {
+    return "";
+  }
+
+  return testo;
+}
+
+async function leggiMembroGruppoChat({
+  env,
+  accessToken,
+  groupId,
+  userId
+}) {
+  return leggiDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso:
+      `groupChats/${encodeURIComponent(groupId)}` +
+      `/members/${encodeURIComponent(userId)}`
+  }).catch(() => null);
+}
+
+/*
+ * Gruppi permanenti: ogni ora cancella i messaggi più vecchi della
+ * durata scelta dagli admin. Senza durata (0 = mai) non tocca nulla.
+ * Il limite per gruppo evita di superare il tempo massimo del cron.
+ */
+const MASSIMO_ELIMINAZIONI_GRUPPO_ORA = 200;
+
+async function pulisciMessaggiGruppiScaduti(env) {
+  const righe = await supabaseLeggiRighe(
+    env,
+    "groups",
+    "select=id,data"
+  ).catch(() => []);
+
+  const gruppi = (Array.isArray(righe) ? righe : [])
+    .map((riga) => {
+      const valore = riga.data?.retentionGiorni;
+
+      return {
+        id: riga.id,
+        giorni:
+          valore === undefined || valore === null || valore === ""
+            ? 7
+            : Number(valore)
+      };
+    })
+    .filter(
+      (gruppo) =>
+        Number.isFinite(gruppo.giorni) && gruppo.giorni > 0
+    );
+
+  if (gruppi.length === 0) return;
+
+  const serviceAccount = JSON.parse(
+    env.FIREBASE_SERVICE_ACCOUNT
+  );
+  const accessToken = await ottieniAccessToken(serviceAccount);
+  const adesso = Date.now();
+
+  for (const gruppo of gruppi) {
+    const taglio =
+      adesso - gruppo.giorni * 24 * 60 * 60 * 1000;
+
+    let documenti = [];
+
+    try {
+      documenti = await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso:
+          `groupChats/${encodeURIComponent(gruppo.id)}` +
+          `/messages`
+      });
+    } catch (errore) {
+      console.error(
+        "Messaggi del gruppo non leggibili:",
+        gruppo.id,
+        errore
+      );
+      continue;
+    }
+
+    let eliminati = 0;
+
+    for (const documento of documenti) {
+      if (eliminati >= MASSIMO_ELIMINAZIONI_GRUPPO_ORA) break;
+
+      const quando = new Date(
+        valoreFirestore(documento.fields?.createdAt) || ""
+      ).getTime();
+
+      if (!Number.isFinite(quando) || quando >= taglio) {
+        continue;
+      }
+
+      const percorso = String(documento.name || "")
+        .split("/documents/")
+        .pop();
+
+      if (!percorso) continue;
+
+      try {
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso
+        });
+        eliminati += 1;
+      } catch (errore) {
+        console.error(
+          "Messaggio vecchio del gruppo non eliminato:",
+          gruppo.id,
+          percorso,
+          errore
+        );
+      }
+    }
+
+    if (eliminati > 0) {
+      console.log(
+        `Gruppo ${gruppo.id}: eliminati ${eliminati} messaggi oltre ${gruppo.giorni} giorni.`
+      );
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -5432,7 +5598,8 @@ const SEZIONI_UTILIZZO = [
   "direct",
   "gruppi",
   "profilo",
-  "admin"
+  "admin",
+  "mappa"
 ];
 
 /* Giorno della settimana italiano -> indice (0 = lunedi). */
@@ -5722,6 +5889,98 @@ async function registraVisitaLogin({
               }
             }
           ]
+        }
+      ]
+    })
+  });
+
+  if (!risposta.ok) {
+    const dettaglio = await risposta.text().catch(() => "");
+
+    throw new Error(
+      `Firestore ${risposta.status}: ${dettaglio.slice(0, 400)}`
+    );
+  }
+
+  await segnaCacheFirestoreSporca(env, "usageDaily");
+
+  return giorno;
+}
+
+/*
+ * Uso della mappa da parte di chi non ha un account: secondi,
+ * sessioni e visitatori anonimi del giorno in usageDaily.
+ */
+async function registraUsoMappaOspite({
+  env,
+  accessToken,
+  visitatoreId,
+  secondi,
+  nuovaSessione
+}) {
+  const giorno = dataChiaveItalia(new Date());
+  const base =
+    `projects/${env.FIREBASE_PROJECT_ID}/` +
+    "databases/(default)/documents";
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    "documents:commit";
+
+  const trasformazioni = [
+    {
+      fieldPath: "mappaOspitiVisite",
+      increment: { integerValue: "1" }
+    },
+    {
+      fieldPath: "mappaOspitiSessioni",
+      increment: {
+        integerValue: nuovaSessione ? "1" : "0"
+      }
+    },
+    {
+      fieldPath: "mappaOspitiIds",
+      appendMissingElements: {
+        values: [{ stringValue: visitatoreId }]
+      }
+    }
+  ];
+
+  if (secondi > 0) {
+    trasformazioni.push({
+      fieldPath: "mappaOspitiSecondi",
+      increment: { integerValue: String(secondi) }
+    });
+    trasformazioni.push({
+      fieldPath: `mappaOspitiDettaglio.${visitatoreId}.seconds`,
+      increment: { integerValue: String(secondi) }
+    });
+  }
+
+  if (nuovaSessione) {
+    trasformazioni.push({
+      fieldPath: `mappaOspitiDettaglio.${visitatoreId}.sessions`,
+      increment: { integerValue: "1" }
+    });
+  }
+
+  const risposta = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: `${base}/usageDaily/${giorno}`,
+            fields: {
+              day: { stringValue: giorno }
+            }
+          },
+          updateMask: { fieldPaths: ["day"] },
+          updateTransforms: trasformazioni
         }
       ]
     })
@@ -10663,11 +10922,14 @@ function promptEventiGmail({
     "Regole:",
     "- Il testo può essere una newsletter, una pagina web o un foglio Excel/Google con una riga per evento (colonne Data, Locale, Via, Zona, Evento / Artisti, Genere, Categoria, Data e orario, Prezzo, Tessera, Fonte, Link).",
     "- Se il testo è un foglio o un elenco con più righe di eventi, crea un evento per ogni riga con data da oggi in poi. Leggi tutte le righe: non fermarti alle prime e non saltare nessun evento.",
-    "- Non unire righe diverse nello stesso evento e non inventare eventi che non sono scritti.",
+    "- Non inventare eventi che non sono scritti. Unisci più righe o passaggi solo quando descrivono chiaramente lo stesso evento (vedi la regola sugli eventi doppi).",
+    "- Eventi doppi: se lo stesso evento compare più volte nel testo, anche con titolo o descrizione scritti in modo diverso, nello stesso posto e nella stessa data, mettilo una volta sola. È quasi sempre lo stesso evento quando l'ora manca in una delle versioni o è uguale in tutte; con lo stesso luogo e titolo o descrizione simili, uniscili in un solo evento.",
+    "- Tieni separati due eventi nello stesso posto e data solo se hanno orari diversi e indicati in entrambe le versioni, oppure titoli chiaramente diversi.",
+    "- Quando unisci due versioni dello stesso evento non perdere i dettagli utili: tieni la data e l'ora più precise, il luogo con l'indirizzo più completo, il titolo e la descrizione più ricchi e la fonte più affidabile (sito ufficiale o organizzatore) o più recente. Non ripetere due volte le stesse informazioni.",
     "- Per i fogli: titolo = Evento / Artisti; luogo = «Locale, Via, Comune» usando la Via e il comune della Zona (se la Zona è un quartiere di Bologna o è vuota usa Bologna; se è un altro comune usa quel comune, es. Anzola dell'Emilia o Nonantola); se manca la Via usa «Locale, Comune»; categorie = scegli tra quelle ammesse in base alla colonna Categoria (puoi metterne due, es. Musica live + Dj set); ora e oraFine = prendile dalla colonna Data e orario se indicate; descrizione = massimo due frasi con le informazioni utili (genere, prezzo, tessera), senza la fonte; fonte = testata o sito indicato, altrimenti stringa vuota.",
     ...(righeAttese > 0
       ? [
-          `- Questo blocco contiene ${righeAttese} righe di eventi del foglio: crea esattamente ${righeAttese} eventi, uno per ogni riga, senza saltarne e senza unirne. Anche se il titolo è solo «Dj set» o «Capodanno», è un evento e va inserito.`
+          `- Questo blocco contiene ${righeAttese} righe di eventi del foglio: crea un evento per ogni riga, una per una, senza saltarne nessuna. Anche se il titolo è solo «Dj set» o «Capodanno», è un evento e va inserito. Se più righe descrivono chiaramente lo stesso evento (stesso posto e data, ora uguale o mancante, titolo o descrizione simili), uniscile in un solo evento completo invece di ripeterlo.`
         ]
       : []),
     "- Metti un evento solo se il testo annuncia un evento reale con una data o una cadenza chiara (es. ogni giovedì).",
@@ -14112,6 +14374,31 @@ function paroleLuogoEvento(luogo) {
   return paroleEventoDistintive(primo);
 }
 
+/*
+ * Quante parole hanno in comune due insiemi di parole: comuni,
+ * rapporto sul totale (somiglianza) e copertura sul testo piu'
+ * corto. Servono per capire se titoli o descrizioni si somigliano.
+ */
+function somiglianzaParoleEvento(prime, seconde) {
+  if (prime.size === 0 || seconde.size === 0) {
+    return { comuni: 0, rapporto: 0, copertura: 0 };
+  }
+
+  let comuni = 0;
+
+  for (const parola of prime) {
+    if (seconde.has(parola)) comuni += 1;
+  }
+
+  const unione = new Set([...prime, ...seconde]).size;
+
+  return {
+    comuni,
+    rapporto: comuni / unione,
+    copertura: comuni / Math.min(prime.size, seconde.size)
+  };
+}
+
 function trovaEventoEsistente(evento, eventiEsistenti) {
   const titoloCandidato = normalizzaTestoConfronto(
     evento.titolo
@@ -14121,6 +14408,9 @@ function trovaEventoEsistente(evento, eventiEsistenti) {
 
   const titoloCandidatoParole = paroleEventoDistintive(
     evento.titolo
+  );
+  const descrizioneCandidatoParole = paroleEventoDistintive(
+    evento.descrizione
   );
   const luogoCandidatoParole = paroleLuogoEvento(
     evento.luogo
@@ -14149,6 +14439,9 @@ function trovaEventoEsistente(evento, eventiEsistenti) {
     const titoloEsistenteParole = paroleEventoDistintive(
       esistente.titolo
     );
+    const descrizioneEsistenteParole = paroleEventoDistintive(
+      esistente.descrizione
+    );
     const luogoEsistenteParole = paroleLuogoEvento(
       esistente.luogo
     );
@@ -14157,6 +14450,13 @@ function trovaEventoEsistente(evento, eventiEsistenti) {
     ).trim();
     const stessoOrario =
       Boolean(oraCandidato) && oraCandidato === oraEsistente;
+    /*
+     * L'ora non contraddice l'unione se e' uguale oppure manca in
+     * almeno una delle due versioni. Cosi' un evento senza orario e
+     * uno con l'orario nello stesso posto sono la stessa cosa.
+     */
+    const oraCompatibile =
+      !oraCandidato || !oraEsistente || stessoOrario;
     let stessoLuogo = false;
 
     for (const parola of luogoCandidatoParole) {
@@ -14210,30 +14510,281 @@ function trovaEventoEsistente(evento, eventiEsistenti) {
     if (stessoLuogo && stessoOrario) return esistente;
 
     /*
-     * Stesso locale e titoli con almeno due parole in comune e
-     * meta' delle parole uguali.
+     * Stesso posto e stessa data, con ora uguale oppure mancante in
+     * una versione: titolo o descrizione simili indicano lo stesso
+     * evento. Es. «Festa di fine estate» senza ora e «Festa fine
+     * estate» alle 21:00 nello stesso locale sono un solo evento.
      */
-    if (
-      stessoLuogo &&
-      titoloCandidatoParole.size >= 2 &&
-      titoloEsistenteParole.size >= 2
-    ) {
-      let comuni = 0;
+    if (stessoLuogo && oraCompatibile) {
+      const somiglianzaTitolo =
+        somiglianzaParoleEvento(
+          titoloCandidatoParole,
+          titoloEsistenteParole
+        );
+      const somiglianzaDescrizione =
+        somiglianzaParoleEvento(
+          descrizioneCandidatoParole,
+          descrizioneEsistenteParole
+        );
 
-      for (const parola of titoloCandidatoParole) {
-        if (titoloEsistenteParole.has(parola)) comuni += 1;
+      if (
+        (somiglianzaTitolo.comuni >= 2 &&
+          somiglianzaTitolo.rapporto >= 0.5) ||
+        (somiglianzaDescrizione.comuni >= 3 &&
+          somiglianzaDescrizione.copertura >= 0.6)
+      ) {
+        return esistente;
       }
-
-      const unione = new Set([
-        ...titoloCandidatoParole,
-        ...titoloEsistenteParole
-      ]).size;
-
-      if (comuni >= 2 && comuni / unione >= 0.5) return esistente;
     }
   }
 
   return null;
+}
+
+function pulisciTestoEvento(valore) {
+  return String(valore ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/*
+ * Unisce due versioni dello stesso evento senza perdere
+ * informazioni: se un campo manca si usa l'altro; se ci sono
+ * entrambi vince il testo piu' ricco (piu' lungo). A parita' di
+ * lunghezza vince il nuovo, cioe' la versione piu' recente.
+ */
+function scegliTestoEventoUnito(vecchio, nuovo) {
+  const prima = pulisciTestoEvento(vecchio);
+  const dopo = pulisciTestoEvento(nuovo);
+
+  if (!dopo) return prima;
+  if (!prima) return dopo;
+
+  return dopo.length >= prima.length ? dopo : prima;
+}
+
+function calcolaUnioneEvento(esistente, evento) {
+  const aggiorna = {};
+  const titolo = scegliTestoEventoUnito(
+    esistente.titolo,
+    evento.titolo
+  );
+  const ora = scegliTestoEventoUnito(
+    esistente.ora,
+    evento.ora
+  );
+  const oraFine = scegliTestoEventoUnito(
+    esistente.oraFine,
+    evento.oraFine
+  );
+  const luogo = scegliTestoEventoUnito(
+    esistente.luogo,
+    evento.luogo
+  );
+  const descrizione = scegliTestoEventoUnito(
+    esistente.descrizione,
+    evento.descrizione
+  );
+  const fonte = scegliTestoEventoUnito(
+    esistente.fonte,
+    evento.fonte
+  );
+
+  if (
+    titolo &&
+    titolo !== pulisciTestoEvento(esistente.titolo)
+  ) {
+    aggiorna.titolo = titolo;
+  }
+
+  if (ora !== pulisciTestoEvento(esistente.ora)) {
+    aggiorna.ora = ora;
+  }
+
+  if (oraFine !== pulisciTestoEvento(esistente.oraFine)) {
+    aggiorna.oraFine = oraFine;
+  }
+
+  if (luogo && luogo !== pulisciTestoEvento(esistente.luogo)) {
+    aggiorna.luogo = luogo;
+  }
+
+  if (
+    descrizione !==
+    pulisciTestoEvento(esistente.descrizione)
+  ) {
+    aggiorna.descrizione = descrizione;
+  }
+
+  if (fonte && fonte !== pulisciTestoEvento(esistente.fonte)) {
+    aggiorna.fonte = fonte;
+  }
+
+  const ripetizioniNuove = Array.isArray(evento.ripetizioni)
+    ? evento.ripetizioni
+    : [];
+  const ripetizioniVecchie = Array.isArray(
+    esistente.ripetizioni
+  )
+    ? esistente.ripetizioni
+    : [];
+
+  if (
+    ripetizioniVecchie.length === 0 &&
+    ripetizioniNuove.length > 0
+  ) {
+    aggiorna.ripetizioni = ripetizioniNuove;
+  }
+
+  return aggiorna;
+}
+
+function ripetizioniDaFirestore(campo) {
+  const valori = Array.isArray(campo?.arrayValue?.values)
+    ? campo.arrayValue.values
+    : [];
+
+  return valori
+    .map((voce) => {
+      const campi = voce?.mapValue?.fields || {};
+      const tipo = String(
+        valoreFirestore(campi.tipo) || ""
+      ).trim();
+
+      if (
+        !["giornaliera", "settimanale", "mensile"].includes(tipo)
+      ) {
+        return null;
+      }
+
+      const ogni = Math.max(
+        1,
+        Math.trunc(Number(valoreFirestore(campi.ogni)) || 1)
+      );
+      const giorni = (
+        Array.isArray(campi.giorni?.arrayValue?.values)
+          ? campi.giorni.arrayValue.values
+          : []
+      )
+        .map((giorno) => Number(valoreFirestore(giorno)) || 0)
+        .filter(
+          (giorno) =>
+            Number.isInteger(giorno) &&
+            giorno >= 0 &&
+            giorno <= 6
+        );
+      const fine = String(
+        valoreFirestore(campi.fine) || ""
+      ).trim();
+      const volte = Math.max(
+        0,
+        Math.trunc(Number(valoreFirestore(campi.volte)) || 0)
+      );
+
+      return { tipo, ogni, giorni, fine, volte };
+    })
+    .filter(Boolean);
+}
+
+/*
+ * Prepara la scrittura di aggiornamento per un evento unito e
+ * aggiorna subito la copia in memoria usata dai controlli successivi.
+ */
+function aggiornaEventoDaUnione({
+  env,
+  esistente,
+  aggiorna,
+  adesso
+}) {
+  const campi = {};
+
+  if ("titolo" in aggiorna) {
+    campi.titolo = { stringValue: aggiorna.titolo };
+  }
+
+  if ("ora" in aggiorna) {
+    campi.ora = { stringValue: aggiorna.ora };
+  }
+
+  if ("oraFine" in aggiorna) {
+    campi.oraFine = { stringValue: aggiorna.oraFine };
+  }
+
+  if ("luogo" in aggiorna) {
+    campi.luogo = { stringValue: aggiorna.luogo };
+    /* Il locale e' cambiato: la mappa lo cerca di nuovo. */
+    campi.luogoLat = { nullValue: null };
+    campi.luogoLon = { nullValue: null };
+    campi.luogoNonTrovato = { stringValue: "" };
+  }
+
+  if ("descrizione" in aggiorna) {
+    campi.descrizione = {
+      stringValue: aggiorna.descrizione
+    };
+  }
+
+  if ("fonte" in aggiorna) {
+    campi.fonte = { stringValue: aggiorna.fonte };
+  }
+
+  if ("categorie" in aggiorna) {
+    campi.categoria = {
+      stringValue: aggiorna.categoria || ""
+    };
+    campi.categorie = {
+      arrayValue: {
+        values: (aggiorna.categorie || []).map((valore) => ({
+          stringValue: valore
+        }))
+      }
+    };
+  }
+
+  if ("ripetizioni" in aggiorna) {
+    campi.ripetizioni = campiRipetizioniFirestore(
+      aggiorna.ripetizioni
+    );
+  }
+
+  campi.updatedAt = { stringValue: adesso };
+
+  if ("titolo" in aggiorna) {
+    esistente.titolo = aggiorna.titolo;
+  }
+  if ("ora" in aggiorna) esistente.ora = aggiorna.ora;
+  if ("oraFine" in aggiorna) {
+    esistente.oraFine = aggiorna.oraFine;
+  }
+  if ("luogo" in aggiorna) {
+    esistente.luogo = aggiorna.luogo;
+    esistente.luogoLat = null;
+    esistente.luogoLon = null;
+    esistente.luogoNonTrovato = "";
+  }
+  if ("descrizione" in aggiorna) {
+    esistente.descrizione = aggiorna.descrizione;
+  }
+  if ("fonte" in aggiorna) esistente.fonte = aggiorna.fonte;
+  if ("categorie" in aggiorna) {
+    esistente.categoria = aggiorna.categoria || "";
+    esistente.categorie = aggiorna.categorie;
+  }
+  if ("ripetizioni" in aggiorna) {
+    esistente.ripetizioni = aggiorna.ripetizioni;
+  }
+
+  return {
+    update: {
+      name: percorsoDocumentoFirestore(
+        env,
+        "eventi",
+        esistente.id
+      ),
+      fields: campi
+    },
+    updateMask: { fieldPaths: Object.keys(campi) }
+  };
 }
 
 /*
@@ -14703,7 +15254,8 @@ async function creaEventiDaContenuto({
           ? categorieDoc
           : categoriaDoc
           ? [categoriaDoc]
-          : []
+          : [],
+        ripetizioni: ripetizioniDaFirestore(campi.ripetizioni)
       });
     });
   } catch (errore) {
@@ -14770,48 +15322,10 @@ async function creaEventiDaContenuto({
        * informazioni si corregge quello esistente, senza perdere
        * stato, like, dislike, segnalazioni e data di creazione.
        */
-      const aggiorna = {};
-      const titolo = testoPulito(evento.titolo);
-      const ora = testoPulito(evento.ora);
-      const oraFine = testoPulito(evento.oraFine || "");
-      const luogo = testoPulito(evento.luogo);
-      const descrizione = testoPulito(
-        evento.descrizione || ""
+      const aggiorna = calcolaUnioneEvento(
+        esistente,
+        evento
       );
-      const fonte = testoPulito(evento.fonte || "");
-
-      if (
-        titolo &&
-        titolo !== testoPulito(esistente.titolo)
-      ) {
-        aggiorna.titolo = titolo;
-      }
-
-      if (ora !== testoPulito(esistente.ora)) {
-        aggiorna.ora = ora;
-      }
-
-      if (oraFine !== testoPulito(esistente.oraFine || "")) {
-        aggiorna.oraFine = oraFine;
-      }
-
-      if (
-        luogo &&
-        luogo !== testoPulito(esistente.luogo)
-      ) {
-        aggiorna.luogo = luogo;
-      }
-
-      if (
-        descrizione !==
-        testoPulito(esistente.descrizione || "")
-      ) {
-        aggiorna.descrizione = descrizione;
-      }
-
-      if (fonte !== testoPulito(esistente.fonte || "")) {
-        aggiorna.fonte = fonte;
-      }
 
       if (
         Array.isArray(evento.categorie) &&
@@ -14844,80 +15358,15 @@ async function creaEventiDaContenuto({
       }
 
       const adesso = new Date().toISOString();
-      const campi = {};
 
-      if ("titolo" in aggiorna) {
-        campi.titolo = { stringValue: aggiorna.titolo };
-      }
-
-      if ("ora" in aggiorna) {
-        campi.ora = { stringValue: aggiorna.ora };
-      }
-
-      if ("oraFine" in aggiorna) {
-        campi.oraFine = { stringValue: aggiorna.oraFine };
-      }
-
-      if ("luogo" in aggiorna) {
-        campi.luogo = { stringValue: aggiorna.luogo };
-        /* Il locale e' cambiato: la mappa lo cerca di nuovo. */
-        campi.luogoLat = { nullValue: null };
-        campi.luogoLon = { nullValue: null };
-        campi.luogoNonTrovato = { stringValue: "" };
-      }
-
-      if ("descrizione" in aggiorna) {
-        campi.descrizione = {
-          stringValue: aggiorna.descrizione
-        };
-      }
-
-      if ("fonte" in aggiorna) {
-        campi.fonte = { stringValue: aggiorna.fonte };
-      }
-
-      if ("categorie" in aggiorna) {
-        campi.categoria = {
-          stringValue: aggiorna.categoria || ""
-        };
-        campi.categorie = {
-          arrayValue: {
-            values: (aggiorna.categorie || []).map(
-              (valore) => ({ stringValue: valore })
-            )
-          }
-        };
-      }
-
-      campi.updatedAt = { stringValue: adesso };
-
-      scrittureEventi.push({
-        update: {
-          name: percorsoDocumentoFirestore(
-            env,
-            "eventi",
-            esistente.id
-          ),
-          fields: campi
-        },
-        updateMask: { fieldPaths: Object.keys(campi) }
-      });
-
-      if ("titolo" in aggiorna) {
-        esistente.titolo = aggiorna.titolo;
-      }
-      if ("ora" in aggiorna) esistente.ora = aggiorna.ora;
-      if ("oraFine" in aggiorna) {
-        esistente.oraFine = aggiorna.oraFine;
-      }
-      if ("luogo" in aggiorna) esistente.luogo = aggiorna.luogo;
-      if ("descrizione" in aggiorna) {
-        esistente.descrizione = aggiorna.descrizione;
-      }
-      if ("fonte" in aggiorna) esistente.fonte = aggiorna.fonte;
-      if ("categorie" in aggiorna) {
-        esistente.categorie = aggiorna.categorie;
-      }
+      scrittureEventi.push(
+        aggiornaEventoDaUnione({
+          env,
+          esistente,
+          aggiorna,
+          adesso
+        })
+      );
 
       esito.aggiornati += 1;
       return;
@@ -14948,7 +15397,10 @@ async function creaEventiDaContenuto({
       oraFine: evento.oraFine || "",
       descrizione: evento.descrizione || "",
       fonte: evento.fonte || "",
-      categorie: categorieId
+      categorie: categorieId,
+      ripetizioni: Array.isArray(evento.ripetizioni)
+        ? evento.ripetizioni
+        : []
     });
 
     const posizione = campiPosizioneEventoNonAssegnata();
@@ -15394,7 +15846,7 @@ async function importaEventiGmail({
   const { predefinite, personalizzate, eliminate } =
     await leggiCategorieEventiAttive({ env, accessToken });
 
-  const chiaviEsistenti = new Set();
+  const eventiEsistenti = [];
 
   try {
     const documentiEventi =
@@ -15405,18 +15857,45 @@ async function importaEventiGmail({
       });
 
     documentiEventi.forEach((documento) => {
-      const titolo = String(
-        valoreFirestore(documento.fields?.titolo) || ""
-      )
-        .trim()
-        .toLowerCase();
-      const data = String(
-        valoreFirestore(documento.fields?.data) || ""
+      const campi = documento.fields || {};
+      const id =
+        String(documento.name || "").split("/").pop() || "";
+      const categorieDoc =
+        listaFirestore(campi.categorie) || [];
+      const categoriaDoc = String(
+        valoreFirestore(campi.categoria) || ""
       ).trim();
 
-      if (titolo && data) {
-        chiaviEsistenti.add(`${titolo}|${data}`);
-      }
+      eventiEsistenti.push({
+        id,
+        titolo: String(
+          valoreFirestore(campi.titolo) || ""
+        ).trim(),
+        data: String(
+          valoreFirestore(campi.data) || ""
+        ).trim(),
+        luogo: String(
+          valoreFirestore(campi.luogo) || ""
+        ).trim(),
+        ora: String(
+          valoreFirestore(campi.ora) || ""
+        ).trim(),
+        oraFine: String(
+          valoreFirestore(campi.oraFine) || ""
+        ).trim(),
+        descrizione: String(
+          valoreFirestore(campi.descrizione) || ""
+        ).trim(),
+        fonte: String(
+          valoreFirestore(campi.fonte) || ""
+        ).trim(),
+        categorie: categorieDoc.length
+          ? categorieDoc
+          : categoriaDoc
+          ? [categoriaDoc]
+          : [],
+        ripetizioni: ripetizioniDaFirestore(campi.ripetizioni)
+      });
     });
   } catch (errore) {
     console.warn(
@@ -15472,6 +15951,7 @@ async function importaEventiGmail({
     controllati: 0,
     conEventi: 0,
     eventi: 0,
+    aggiornati: 0,
     duplicati: 0,
     saltati: 0,
     creati: []
@@ -15604,15 +16084,64 @@ async function importaEventiGmail({
 
       if (!evento) continue;
 
-      const chiave =
-        `${evento.titolo.toLowerCase()}|${evento.data}`;
+      const esistente = trovaEventoEsistente(
+        evento,
+        eventiEsistenti
+      );
 
-      if (chiaviEsistenti.has(chiave)) {
-        esito.duplicati += 1;
+      if (esistente) {
+        const aggiorna = calcolaUnioneEvento(
+          esistente,
+          evento
+        );
+
+        if (
+          Array.isArray(evento.categorie) &&
+          evento.categorie.length > 0
+        ) {
+          const categorieId = await risolviCategorieEvento({
+            nomi: evento.categorie,
+            predefinite,
+            personalizzate,
+            eliminate,
+            env,
+            accessToken,
+            scrittureCategorie
+          });
+          const prime = [
+            ...new Set((categorieId || []).map(String))
+          ].sort();
+          const seconde = [
+            ...new Set((esistente.categorie || []).map(String))
+          ].sort();
+          const uguali =
+            prime.length === seconde.length &&
+            prime.every(
+              (valore, indice) => valore === seconde[indice]
+            );
+
+          if (!uguali) {
+            aggiorna.categoria = categorieId[0] || "";
+            aggiorna.categorie = categorieId;
+          }
+        }
+
+        if (Object.keys(aggiorna).length === 0) {
+          esito.duplicati += 1;
+          continue;
+        }
+
+        scrittureEventi.push(
+          aggiornaEventoDaUnione({
+            env,
+            esistente,
+            aggiorna,
+            adesso: new Date().toISOString()
+          })
+        );
+        esito.aggiornati += 1;
         continue;
       }
-
-      chiaviEsistenti.add(chiave);
 
       const categorieId = await risolviCategorieEvento({
         nomi: evento.categorie,
@@ -15625,13 +16154,29 @@ async function importaEventiGmail({
       });
       const posizione = campiPosizioneEventoNonAssegnata();
       const adesso = new Date().toISOString();
+      const nuovoId = generaIdFirestore();
+
+      eventiEsistenti.push({
+        id: nuovoId,
+        titolo: evento.titolo,
+        data: evento.data,
+        luogo: evento.luogo,
+        ora: evento.ora,
+        oraFine: evento.oraFine || "",
+        descrizione: evento.descrizione || "",
+        fonte: evento.fonte || "",
+        categorie: categorieId,
+        ripetizioni: Array.isArray(evento.ripetizioni)
+          ? evento.ripetizioni
+          : []
+      });
 
       scrittureEventi.push({
         create: {
           name: percorsoDocumentoFirestore(
             env,
             "eventi",
-            generaIdFirestore()
+            nuovoId
           ),
           fields: {
             titolo: { stringValue: evento.titolo },
@@ -15709,6 +16254,10 @@ async function importaEventiGmail({
 
   if (esito.duplicati > 0) {
     riepilogo += ` Già presenti: ${esito.duplicati}.`;
+  }
+
+  if (esito.aggiornati > 0) {
+    riepilogo += ` Uniti con le nuove informazioni: ${esito.aggiornati}.`;
   }
 
   configGmail.ultimoControllo =
@@ -16456,6 +17005,7 @@ async function statisticheAI({ env, accessToken }) {
   let fornitori = [];
   let funzioni = [];
   let configurati = [];
+  let modelli = {};
 
   try {
     const giorno = dataChiaveItalia(new Date());
@@ -16498,11 +17048,24 @@ async function statisticheAI({ env, accessToken }) {
     if (workersAiPronto(env, configurazione)) {
       configurati.push("Workers AI");
     }
+
+    modelli = {
+      gemini: configurazione.modello || "",
+      groq: configurazione.modelloGroq || "",
+      openrouter: configurazione.modelloOpenrouter || "",
+      huggingface: configurazione.modelloHuggingface || ""
+    };
   } catch (errore) {
     /* Nessun fornitore elencato. */
   }
 
-  return { chiamate, fornitori, funzioni, configurati };
+  return {
+    chiamate,
+    fornitori,
+    funzioni,
+    configurati,
+    modelli
+  };
 }
 
 
@@ -16567,7 +17130,8 @@ async function calcolaConsumiServizi({ env, accessToken }) {
       chiamate: 0,
       fornitori: [],
       funzioni: [],
-      configurati: []
+      configurati: [],
+      modelli: {}
     })),
     leggiUsoFirestore(env)
   ]);
@@ -16795,18 +17359,91 @@ async function calcolaConsumiServizi({ env, accessToken }) {
       })
     ];
 
+    const chiamateFornitore = (nome) => {
+      const trovato = (ai.fornitori || []).find(
+        (voce) =>
+          String(voce.nome || "").toLowerCase() ===
+          nome.toLowerCase()
+      );
+
+      return trovato ? Number(trovato.valore) || 0 : 0;
+    };
+    const modelloCorto = (valore) =>
+      String(valore || "").split("/").filter(Boolean).pop() || "";
+    const notaFornitore = (fornitore, chiaveModello) => {
+      const parti = [];
+      const modello = modelloCorto(ai.modelli?.[chiaveModello]);
+      const attivo = (ai.configurati || []).includes(fornitore);
+
+      parti.push("Chiamate registrate dal Worker");
+      if (modello) parti.push(`Modello: ${modello}`);
+      if (!attivo) parti.push("Non configurato");
+
+      return parti.join(" · ");
+    };
+
     if (cloudflare.ok) {
       consumo.push(
         voceConsumo({
           chiave: "workers_ai_neuroni",
-          nome: "Workers AI",
+          nome: "Cloudflare AI",
           valore: cloudflare.ai.neuroni,
           limite: 10000,
           unita: "neuroni",
-          testo: `${decimaliIt(cloudflare.ai.neuroni)} di 10.000 neuroni oggi`
+          testo: `${decimaliIt(cloudflare.ai.neuroni)} di 10.000 neuroni oggi · ${numeroIt(cloudflare.ai.chiamate)} chiamate`,
+          nota: "Workers AI"
         })
       );
     }
+
+    const chiamateGemini = chiamateFornitore("Gemini");
+    consumo.push(
+      voceConsumo({
+        chiave: "gemini_chiamate",
+        nome: "Gemini",
+        valore: chiamateGemini,
+        unita: "chiamate",
+        testo: `${numeroIt(chiamateGemini)} chiamate oggi`,
+        nota: notaFornitore("Gemini", "gemini")
+      })
+    );
+
+    const chiamateGroq = chiamateFornitore("Groq");
+    consumo.push(
+      voceConsumo({
+        chiave: "groq_chiamate",
+        nome: "Groq",
+        valore: chiamateGroq,
+        unita: "chiamate",
+        testo: `${numeroIt(chiamateGroq)} chiamate oggi`,
+        nota: notaFornitore("Groq", "groq")
+      })
+    );
+
+    /* Altri fornitori con chiamate oggi (OpenRouter, Hugging Face...). */
+    const giaMostrati = new Set([
+      "workers ai",
+      "cloudflare ai",
+      "gemini",
+      "groq"
+    ]);
+
+    (ai.fornitori || []).forEach((voce) => {
+      if (giaMostrati.has(String(voce.nome || "").toLowerCase())) {
+        return;
+      }
+
+      consumo.push(
+        voceConsumo({
+          chiave: `${chiaveContatore(voce.nome)}_chiamate`,
+          nome: voce.nome,
+          valore: voce.valore,
+          unita: "chiamate",
+          testo: `${numeroIt(voce.valore)} chiamate oggi`,
+          nota: "Chiamate registrate dal Worker"
+        })
+      );
+    });
 
     const topAI = [];
 
@@ -16817,14 +17454,23 @@ async function calcolaConsumiServizi({ env, accessToken }) {
         )} chiamate)`
       );
     }
-    if (ai.fornitori?.[0]) {
+
+    const fornitoriConChiamate = (ai.fornitori || []).filter(
+      (voce) => (Number(voce.valore) || 0) > 0
+    );
+
+    if (fornitoriConChiamate.length > 0) {
       topAI.push(
-        `Fornitore: ${ai.fornitori[0].nome} (${numeroIt(
-          ai.fornitori[0].valore
-        )})`
+        `Fornitori: ${fornitoriConChiamate
+          .map(
+            (voce) =>
+              `${voce.nome} ${numeroIt(voce.valore)}`
+          )
+          .join(", ")}`
       );
     }
-    if (topAI.length === 0 && cloudflare.ok && cloudflare.ai.modello) {
+
+    if (fornitoriConChiamate.length === 0 && cloudflare.ok && cloudflare.ai.modello) {
       topAI.push(
         `Workers AI: ${String(cloudflare.ai.modello).split("/").pop()}`
       );
@@ -16838,8 +17484,8 @@ async function calcolaConsumiServizi({ env, accessToken }) {
       ok: true,
       consumo,
       limiti: [
-        "Workers AI: 10.000 neuroni al giorno",
-        "Altri fornitori: limiti del piano gratuito",
+        "Cloudflare AI (Workers AI): 10.000 neuroni al giorno",
+        "Gemini e Groq: chiamate contate dal Worker; valgono i limiti del piano gratuito del fornitore",
         `Attivi: ${
           ai.configurati.length > 0
             ? ai.configurati.join(", ")
@@ -17766,6 +18412,19 @@ export default {
         console.error("Errore avvisi consumi:", errore);
       });
 
+    /*
+     * Gruppi permanenti: elimina i messaggi più vecchi della durata
+     * scelta dagli admin (1 settimana di base, 15 giorni, 30 giorni,
+     * 3 mesi oppure mai).
+     */
+    const puliziaMessaggiGruppi =
+      pulisciMessaggiGruppiScaduti(env).catch((errore) => {
+        console.error(
+          "Errore pulizia messaggi gruppi:",
+          errore
+        );
+      });
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
@@ -17776,6 +18435,7 @@ export default {
       ctx.waitUntil(geocodificaEventi);
       ctx.waitUntil(puliziaEventi);
       ctx.waitUntil(avvisiConsumi);
+      ctx.waitUntil(puliziaMessaggiGruppi);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
@@ -17786,6 +18446,7 @@ export default {
       await geocodificaEventi;
       await puliziaEventi;
       await avvisiConsumi;
+      await puliziaMessaggiGruppi;
     }
   },
 
@@ -23478,8 +24139,499 @@ if (
     }
 
     /*
-     * Chat dei gruppi interni: avvisa i membri con la campanella accesa
-     * e gli admin che seguono tutte le chat dei gruppi.
+     * Chat dei gruppi: scheda di un utente del gruppo. La vede chi
+     * clicca il nome di un autore; email e ruolo completo solo allo
+     * staff di moderazione.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/group-chat/profilo"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita = await verificaFirebaseIdToken(
+          idToken,
+          env
+        );
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+        const userId = idSicuroChat(corpo.userId);
+
+        if (!groupId || !userId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Gruppo o utente non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const chiamante =
+          (await leggiProfiloDaSupabase(env, identita.uid)) || {};
+        const chiamanteAdmin = chiamante.role === "admin";
+        const chiamanteStaff =
+          chiamanteAdmin || chiamante.role === "moderatore";
+        const profiloUtente = await leggiProfiloDaSupabase(
+          env,
+          userId
+        );
+
+        if (!profiloUtente) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Utente non trovato."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documentoMembro = await leggiMembroGruppoChat({
+          env,
+          accessToken,
+          groupId,
+          userId
+        });
+        const campiMembro = documentoMembro?.fields || {};
+        const profilo = {
+          uid: userId,
+          nickname: String(profiloUtente.nickname || ""),
+          name: String(profiloUtente.name || ""),
+          photoURL: String(
+            profiloUtente.photoURL || profiloUtente.photo || ""
+          ),
+          createdAt: String(profiloUtente.createdAt || "")
+        };
+
+        if (chiamanteStaff) {
+          profilo.role = profiloUtente.role || "user";
+        }
+
+        if (chiamanteAdmin) {
+          profilo.email = String(profiloUtente.email || "");
+          profilo.banned = profiloUtente.banned === true;
+        }
+
+        return rispostaJson(
+          {
+            success: true,
+            profilo,
+            membro: {
+              joinedAt:
+                valoreFirestore(campiMembro.joinedAt) || "",
+              sospesoFinoA:
+                valoreFirestore(campiMembro.sospesoFinoA) || "",
+              sospesoMotivo:
+                valoreFirestore(campiMembro.sospesoMotivo) || "",
+              sospesoDa:
+                valoreFirestore(campiMembro.sospesoDa) || "",
+              sospesoDaNome:
+                valoreFirestore(campiMembro.sospesoDaNome) || ""
+            },
+            chiamante: {
+              admin: chiamanteAdmin,
+              staff: chiamanteStaff
+            }
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/profilo:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la lettura del profilo."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi: sospensione di un membro. I moderatori
+     * possono sospendere solo utenti non moderatori, per al massimo
+     * 7 giorni; gli admin hanno tempi liberi.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/group-chat/sospendi"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore"],
+          "Solo amministratori e moderatori possono sospendere gli utenti."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+        const userId = idSicuroChat(corpo.userId);
+
+        if (!groupId || !userId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Gruppo o utente non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const chiamanteAdmin = utenteAmministratore(
+          controllo.profilo
+        );
+
+        if (userId === controllo.uid) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Non puoi sospendere te stesso."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const profiloUtente = await leggiProfiloDaSupabase(
+          env,
+          userId
+        );
+
+        if (!profiloUtente) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Utente non trovato."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const ruoloUtente = profiloUtente.role || "user";
+
+        if (ruoloUtente === "admin") {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Gli account amministratore non possono essere sospesi."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        if (!chiamanteAdmin && ruoloUtente === "moderatore") {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "I moderatori possono sospendere solo utenti non moderatori."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const revoca = corpo.revoca === true;
+        const minuti = Math.floor(Number(corpo.minuti));
+
+        if (!revoca) {
+          if (!Number.isFinite(minuti) || minuti < 1) {
+            return rispostaJson(
+              {
+                success: false,
+                error: "Durata della sospensione non valida."
+              },
+              400,
+              origin,
+              env
+            );
+          }
+
+          const massimo = chiamanteAdmin
+            ? 5256000
+            : 7 * 24 * 60;
+
+          if (minuti > massimo) {
+            return rispostaJson(
+              {
+                success: false,
+                error: chiamanteAdmin
+                  ? "La durata è troppo lunga."
+                  : "I moderatori possono sospendere al massimo per 1 settimana."
+              },
+              400,
+              origin,
+              env
+            );
+          }
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documentoMembro = await leggiMembroGruppoChat({
+          env,
+          accessToken,
+          groupId,
+          userId
+        });
+
+        if (!documentoMembro) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "L'utente non è più nel gruppo."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const adesso = new Date();
+        const motivo = String(corpo.motivo || "")
+          .trim()
+          .slice(0, 200);
+        const sospesoFinoA = revoca
+          ? ""
+          : new Date(
+              adesso.getTime() + minuti * 60 * 1000
+            ).toISOString();
+        const valori = revoca
+          ? {
+              sospesoFinoA: "",
+              sospesoIl: "",
+              sospesoDa: "",
+              sospesoDaNome: "",
+              sospesoMotivo: ""
+            }
+          : {
+              sospesoFinoA,
+              sospesoIl: adesso.toISOString(),
+              sospesoDa: controllo.uid,
+              sospesoDaNome: String(
+                controllo.profilo?.nickname || ""
+              ).slice(0, 60),
+              sospesoMotivo: motivo
+            };
+        const fields = Object.fromEntries(
+          Object.entries(valori).map(([chiave, valore]) => [
+            chiave,
+            { stringValue: valore }
+          ])
+        );
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso:
+            `groupChats/${encodeURIComponent(groupId)}` +
+            `/members/${encodeURIComponent(userId)}`,
+          campiAggiornati: Object.keys(fields),
+          fields
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            sospesoFinoA
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/sospendi:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la sospensione."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi: admin e moderatori eliminano anche i messaggi
+     * degli altri. Serve il Worker perché le regole Firestore non
+     * lasciano a un moderatore cancellare i messaggi altrui.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/group-chat/elimina-messaggio"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore"],
+          "Solo amministratori e moderatori possono eliminare i messaggi degli altri."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+        const messageId = idSicuroChat(corpo.messageId);
+
+        if (!groupId || !messageId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Gruppo o messaggio non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const percorso =
+          `groupChats/${encodeURIComponent(groupId)}` +
+          `/messages/${encodeURIComponent(messageId)}`;
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso
+        }).catch(() => null);
+
+        if (!documento) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Messaggio non trovato."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso
+        });
+
+        return rispostaJson(
+          {
+            success: true
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/elimina-messaggio:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante l'eliminazione del messaggio."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi interni e permanenti: avvisa i membri con la
+     * campanella accesa e gli admin che seguono tutte le chat dei
+     * gruppi.
      */
     if (
       request.method === "POST" &&
@@ -23564,13 +24716,23 @@ if (
             env,
             accessToken,
             percorso: `posts/${postId}`
-          });
+          }).catch(() => null);
+        let gruppoValido = Boolean(
+          gruppo &&
+            valoreFirestore(gruppo.fields?.type) ===
+              "groupProposal"
+        );
 
-        if (
-          !gruppo ||
-          valoreFirestore(gruppo.fields?.type) !==
-            "groupProposal"
-        ) {
+        if (!gruppoValido) {
+          const rigaGruppo = await supabaseLeggiPerId(
+            env,
+            "groups",
+            postId
+          ).catch(() => null);
+          gruppoValido = Boolean(rigaGruppo?.data);
+        }
+
+        if (!gruppoValido) {
           return rispostaJson(
             {
               success: false,
@@ -23847,6 +25009,79 @@ if (
             error:
               errore.message ||
               "Errore durante la registrazione della visita."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Uso della mappa da parte di chi non ha un account: secondi,
+     * sessioni e visitatori anonimi del giorno. Nessun token.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/usage-mappa-ospite"
+    ) {
+      try {
+        const corpo = await request.json().catch(() => ({}));
+        const visitatoreId =
+          typeof corpo.visitorId === "string"
+            ? corpo.visitorId.trim()
+            : "";
+
+        if (!/^[A-Za-z0-9_-]{8,64}$/.test(visitatoreId)) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Identificativo visitatore non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const secondi = numeroLimite(corpo.seconds, 0, 600);
+        const nuovaSessione = corpo.newSession === true;
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+
+        const giorno = await registraUsoMappaOspite({
+          env,
+          accessToken,
+          visitatoreId,
+          secondi,
+          nuovaSessione
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            day: giorno
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /usage-mappa-ospite:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la registrazione dell'uso della mappa."
           },
           500,
           origin,
@@ -24211,7 +25446,21 @@ if (
                 valoreFirestore(fields.loginVisits)
               ) || 0,
             loginIds:
-              listaFirestore(fields.loginIds) || []
+              listaFirestore(fields.loginIds) || [],
+            mappaOspitiSecondi:
+              Number(
+                valoreFirestore(fields.mappaOspitiSecondi)
+              ) || 0,
+            mappaOspitiSessioni:
+              Number(
+                valoreFirestore(fields.mappaOspitiSessioni)
+              ) || 0,
+            mappaOspitiVisite:
+              Number(
+                valoreFirestore(fields.mappaOspitiVisite)
+              ) || 0,
+            mappaOspitiIds:
+              listaFirestore(fields.mappaOspitiIds) || []
           });
         });
 
@@ -24269,6 +25518,27 @@ if (
               );
           }
 
+          let mappaRegistratiSecondi = giorno
+            ? giorno.sezioni.mappa || 0
+            : 0;
+          let mappaRegistratiUtenti = giorno
+            ? (giorno.utentiSezione.mappa || []).length
+            : 0;
+
+          if (escludiAdmin && giorno?.utenti?.length) {
+            const utentiMappa = giorno.utenti.filter(
+              (utente) =>
+                !adminUids.has(utente.uid) &&
+                (utente.sezioni?.mappa || 0) > 0
+            );
+            mappaRegistratiSecondi = utentiMappa.reduce(
+              (totale, utente) =>
+                totale + (utente.sezioni?.mappa || 0),
+              0
+            );
+            mappaRegistratiUtenti = utentiMappa.length;
+          }
+
           elenco.push({
             day: chiave,
             activeUsers: idsFiltrati.length,
@@ -24282,6 +25552,23 @@ if (
             newActive: 0,
             returningUsers: 0,
             newUsers: 0,
+            mappaRegistratiSecondi,
+            mappaRegistratiUtenti,
+            mappaOspitiSecondi: giorno
+              ? giorno.mappaOspitiSecondi
+              : 0,
+            mappaOspitiVisitatori: giorno
+              ? giorno.mappaOspitiIds.length
+              : 0,
+            mappaOspitiSessioni: giorno
+              ? giorno.mappaOspitiSessioni
+              : 0,
+            mappaOspitiVisite: giorno
+              ? giorno.mappaOspitiVisite
+              : 0,
+            mappaOspitiIds: giorno
+              ? giorno.mappaOspitiIds
+              : [],
             _ids: idsFiltrati
           });
         }
@@ -24394,7 +25681,8 @@ if (
               nickname:
                 profiloPerUid.get(utente.uid)?.nickname || "",
               seconds: utente.seconds || 0,
-              sessions: utente.sessions || 0
+              sessions: utente.sessions || 0,
+              mappaSeconds: utente.sezioni?.mappa || 0
             }))
             .sort(
               (primo, secondo) =>

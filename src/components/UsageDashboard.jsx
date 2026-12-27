@@ -13,7 +13,8 @@ const ETICHETTE_SEZIONI = {
   direct: { etichetta: "Direct e chat dei gruppi", icona: "💬" },
   gruppi: { etichetta: "Gruppi", icona: "👥" },
   profilo: { etichetta: "Profilo e notifiche", icona: "🔔" },
-  admin: { etichetta: "Dashboard admin", icona: "🛠" }
+  admin: { etichetta: "Dashboard admin", icona: "🛠" },
+  mappa: { etichetta: "Mappa eventi", icona: "🗺️" }
 };
 
 const GIORNI_SETTIMANA = [
@@ -1333,6 +1334,86 @@ function UsageDashboard({
     [giorni]
   );
 
+  /*
+   * Mappa eventi: chi ci sta e per quanto tempo, separando utenti
+   * registrati e visitatori senza account.
+   */
+  const mappaDati = useMemo(() => {
+    const registrati = new Map();
+    let registratiSecondi = 0;
+    let ospitiSecondi = 0;
+    let ospitiSessioni = 0;
+    let ospitiVisite = 0;
+    const ospitiIds = new Set();
+
+    corrente.forEach((giorno) => {
+      registratiSecondi += giorno.mappaRegistratiSecondi || 0;
+      ospitiSecondi += giorno.mappaOspitiSecondi || 0;
+      ospitiSessioni += giorno.mappaOspitiSessioni || 0;
+      ospitiVisite += giorno.mappaOspitiVisite || 0;
+
+      (giorno.mappaOspitiIds || []).forEach((id) =>
+        ospitiIds.add(id)
+      );
+
+      (giorno.utenti || []).forEach((persona) => {
+        const secondiMappa = Number(persona.mappaSeconds) || 0;
+
+        if (secondiMappa <= 0) return;
+
+        const esistente = registrati.get(persona.uid) || {
+          uid: persona.uid,
+          nickname: persona.nickname || "Utente",
+          secondi: 0
+        };
+
+        esistente.secondi += secondiMappa;
+        registrati.set(persona.uid, esistente);
+      });
+    });
+
+    const elencoRegistrati = [...registrati.values()].sort(
+      (primo, secondo) => secondo.secondi - primo.secondi
+    );
+
+    return {
+      registrati: {
+        secondi: registratiSecondi,
+        utenti: elencoRegistrati.length,
+        elenco: elencoRegistrati
+      },
+      ospiti: {
+        secondi: ospitiSecondi,
+        visitatori: ospitiIds.size,
+        sessioni: ospitiSessioni,
+        visite: ospitiVisite
+      }
+    };
+  }, [corrente]);
+
+  const mappaOggi = useMemo(() => {
+    const giorno = giorni[giorni.length - 1];
+
+    if (!giorno) {
+      return {
+        registrati: { secondi: 0, utenti: 0 },
+        ospiti: { secondi: 0, visitatori: 0, sessioni: 0 }
+      };
+    }
+
+    return {
+      registrati: {
+        secondi: giorno.mappaRegistratiSecondi || 0,
+        utenti: giorno.mappaRegistratiUtenti || 0
+      },
+      ospiti: {
+        secondi: giorno.mappaOspitiSecondi || 0,
+        visitatori: giorno.mappaOspitiVisitatori || 0,
+        sessioni: giorno.mappaOspitiSessioni || 0
+      }
+    };
+  }, [giorni]);
+
   /* Insight automatici, in frasi semplici. */
   const insights = useMemo(() => {
     const frasi = [];
@@ -2265,6 +2346,94 @@ function UsageDashboard({
                         </div>
                       ))}
                     </div>
+                  )}
+                </section>
+
+                <section className="usage-card usage-card-wide">
+                  <div className="usage-card-head">
+                    <div>
+                      <h4>
+                        🗺️ Persone sulla mappa{" "}
+                        <InfoNota testo="Tempo passato sulla mappa del Centro eventi, diviso tra utenti registrati e visitatori senza account. Conta solo la pagina visibile. I dati partono dall'apertura dell'app dopo questo aggiornamento." />
+                      </h4>
+                      <span>
+                        Mappa del Centro eventi ·{" "}
+                        {periodo === "oggi"
+                          ? "oggi"
+                          : `ultimi ${PERIODI[
+                              periodo
+                            ].etichetta.toLowerCase()}`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="usage-card-subkpis">
+                    <div>
+                      <strong>{mappaOggi.registrati.utenti}</strong>
+                      <span>
+                        Registrati oggi ·{" "}
+                        {formattaDurata(mappaOggi.registrati.secondi)}
+                      </span>
+                    </div>
+                    <div>
+                      <strong>{mappaOggi.ospiti.visitatori}</strong>
+                      <span>
+                        Ospiti oggi ·{" "}
+                        {formattaDurata(mappaOggi.ospiti.secondi)}
+                      </span>
+                    </div>
+                    <div>
+                      <strong>{mappaDati.registrati.utenti}</strong>
+                      <span>
+                        Registrati nel periodo ·{" "}
+                        {formattaDurata(mappaDati.registrati.secondi)}
+                      </span>
+                    </div>
+                    <div>
+                      <strong>{mappaDati.ospiti.visitatori}</strong>
+                      <span>
+                        Ospiti nel periodo ·{" "}
+                        {formattaDurata(mappaDati.ospiti.secondi)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="usage-nota">
+                    {mappaDati.registrati.secondi > 0 &&
+                    mappaDati.registrati.utenti > 0
+                      ? `Tempo medio dei registrati sulla mappa: ${formattaDurata(
+                          mappaDati.registrati.secondi /
+                            mappaDati.registrati.utenti
+                        )} a testa. `
+                      : ""}
+                    {mappaDati.ospiti.sessioni > 0
+                      ? `Tempo medio degli ospiti per sessione: ${formattaDurata(
+                          mappaDati.ospiti.secondi /
+                            mappaDati.ospiti.sessioni
+                        )}.`
+                      : "Nessun tempo registrato sulla mappa per gli ospiti."}
+                  </p>
+
+                  {mappaDati.registrati.elenco.length > 0 && (
+                    <>
+                      <h5 className="usage-mappa-titolo">
+                        Chi è passato dalla mappa
+                      </h5>
+                      <ul className="usage-mappa-elenco">
+                        {mappaDati.registrati.elenco
+                          .slice(0, 12)
+                          .map((voce) => (
+                            <li key={voce.uid}>
+                              <span>
+                                {voce.nickname || "Utente"}
+                              </span>
+                              <strong>
+                                {formattaDurata(voce.secondi)}
+                              </strong>
+                            </li>
+                          ))}
+                      </ul>
+                    </>
                   )}
                 </section>
               </div>

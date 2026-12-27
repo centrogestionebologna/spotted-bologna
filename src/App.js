@@ -17,6 +17,7 @@ import NotificationSettings from "./components/NotificationSettings";
 import CommunityToolsBox from "./components/CommunityToolsBox";
 import RiverChat from "./components/RiverChat";
 import DirectChats from "./components/DirectChats";
+import GroupChat from "./components/GroupChat";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
 import CentroEventi from "./components/CentroEventi";
 import DesktopNav from "./components/DesktopNav";
@@ -67,6 +68,7 @@ import {
   notificaSpottedAnonimo,
   notificaComunicazioneServizio,
   notificaNuovoUtente,
+  notificaMessaggioGruppo,
   notificaModuloServizio,
   notificaSbloccoGruppo,
   notificaPropostaGruppo,
@@ -86,10 +88,39 @@ import {
 } from "./services/pushNotifications";
 
 import {
+  avviaTracciamentoMappaOspite,
   avviaTracciamentoUtilizzo,
   impostaSezioneUtilizzo,
   registraVisitaLogin
 } from "./services/usageTracker";
+
+/*
+ * Chiave locale: lo swipe verso sinistra è già stato fatto almeno
+ * una volta con successo su questo dispositivo.
+ */
+const CHIAVE_SWIPE_FATTO = "spotted-swipe-fatto";
+
+/*
+ * Gruppi permanenti: durata di conservazione dei messaggi scelta
+ * dagli admin. Senza valore vale 1 settimana; 0 significa mai.
+ */
+const retentionGruppo = (gruppo) => {
+  const valore = gruppo?.retentionGiorni;
+
+  if (valore === undefined || valore === null || valore === "") {
+    return 7;
+  }
+
+  return Math.max(0, Number(valore) || 0);
+};
+
+const etichettaEliminazioneGruppo = (giorni) => {
+  if (giorni === 7) return "1 settimana";
+  if (giorni === 15) return "15 giorni";
+  if (giorni === 30) return "30 giorni";
+  if (giorni === 90) return "3 mesi";
+  return `${giorni} giorni`;
+};
 
 /*
  * Etichette leggibili per le preferenze salvate sul profilo: nella
@@ -645,6 +676,17 @@ const [fotoGruppoEdit, setFotoGruppoEdit] =
 const [linkGruppoEdit, setLinkGruppoEdit] =
   useState("");
 
+const [eliminazioneGruppo, setEliminazioneGruppo] =
+  useState("7");
+
+const [eliminazioneGruppoEdit, setEliminazioneGruppoEdit] =
+  useState("7");
+
+const [gruppiIscritti, setGruppiIscritti] = useState({});
+
+const [gruppoChatAperto, setGruppoChatAperto] =
+  useState(null);
+
 
   const [isAdmin, setIsAdmin] = useState(false);
   const [ruolo, setRuolo] = useState("user");
@@ -673,6 +715,10 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     useState(false);
   const [mostraAvvisoDirect, setMostraAvvisoDirect] =
     useState(false);
+  const [secondiAvvisoDirect, setSecondiAvvisoDirect] =
+    useState(0);
+  const [swipeRiuscito, setSwipeRiuscito] = useState(false);
+  const avvisoOspiteMostratoRef = useRef(false);
   const [chatTemporaneaAperta, setChatTemporaneaAperta] =
     useState(false);
 
@@ -897,6 +943,31 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     };
   };
 
+  /*
+   * Swipe riuscito: l'avviso sparisce e, per gli utenti connessi,
+   * resta scritto sul dispositivo che il gesto è già stato imparato.
+   */
+  const segnaSwipeRiuscito = () => {
+    setMostraAvvisoDirect(false);
+    setSecondiAvvisoDirect(0);
+
+    if (!user) return;
+
+    setSwipeRiuscito(true);
+
+    try {
+      window.localStorage.setItem(
+        CHIAVE_SWIPE_FATTO,
+        "1"
+      );
+    } catch (errore) {
+      console.warn(
+        "Preferenza dello swipe non salvata:",
+        errore
+      );
+    }
+  };
+
   const chiudiSwipePagina = (evento) => {
     if (isDesktop) {
       swipePagina.current = null;
@@ -941,6 +1012,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       if (schermataDirect) {
         if (puoAccedereEventi) {
           setPaginaEventiAperta(true);
+          segnaSwipeRiuscito();
         }
 
         return;
@@ -948,11 +1020,13 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
       if (user && savedNickname && !onboardingInCorso) {
         setSchermataDirect(true);
+        segnaSwipeRiuscito();
         return;
       }
 
       if (!user) {
         setPaginaEventiAperta(true);
+        segnaSwipeRiuscito();
       }
 
       return;
@@ -976,28 +1050,6 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     if (puoModerare) {
       apriAdminHub(isAdmin ? "community" : "pending");
     }
-  };
-
-  /*
-   * Il suggerimento dello swipe si chiude a mano. “Non mostrare più”
-   * resta scritto sul dispositivo, cosi' non torna al prossimo accesso.
-   */
-  const chiudiAvvisoDirect = (nonMostrare) => {
-    if (nonMostrare) {
-      try {
-        window.localStorage.setItem(
-          "spotted-avviso-direct",
-          "1"
-        );
-      } catch (errore) {
-        console.warn(
-          "Preferenza dell'avviso Direct non salvata:",
-          errore
-        );
-      }
-    }
-
-    setMostraAvvisoDirect(false);
   };
 
   /*
@@ -1427,6 +1479,16 @@ useEffect(() => {
 }, [ospiteConfermato, user]);
 
 /*
+ * Mappa per gli ospiti: anche senza account si conta il tempo passato
+ * sulla mappa del Centro eventi, con un identificativo anonimo.
+ */
+useEffect(() => {
+  if (user || !paginaEventiAperta) return undefined;
+
+  return avviaTracciamentoMappaOspite();
+}, [user, paginaEventiAperta]);
+
+/*
  * Ritorno dal link di recupero password: il link riporta al sito con
  * ?reset=1. Si apre l'accesso con il messaggio di conferma.
  */
@@ -1466,6 +1528,12 @@ useEffect(() => {
 
   if (adminHubAperto && isAdmin) {
     impostaSezioneUtilizzo("admin");
+    return undefined;
+  }
+
+  /* La pagina del Centro eventi è la mappa: conta come tempo sulla mappa. */
+  if (paginaEventiAperta) {
+    impostaSezioneUtilizzo("mappa");
     return undefined;
   }
 
@@ -1537,6 +1605,7 @@ useEffect(() => {
   adminHubAperto,
   isAdmin,
   schermataDirect,
+  paginaEventiAperta,
   pannelloProfilo,
   onboardingInCorso
 ]);
@@ -6124,6 +6193,8 @@ const aggiungiGruppo = async () => {
       links: linkGruppo
         .split(",")
         .map((l) => l.trim()),
+      retentionGiorni:
+        Number(eliminazioneGruppo) || 0,
       createdAt:
         new Date().toISOString()
     }
@@ -6133,6 +6204,7 @@ const aggiungiGruppo = async () => {
   setDescrizioneGruppo("");
   setFotoGruppo("");
   setLinkGruppo("");
+  setEliminazioneGruppo("7");
 
   caricaGruppi();
 
@@ -6151,6 +6223,10 @@ const eliminaGruppo = async (id) => {
     doc(db, "groups", id)
   );
 
+  setGruppoChatAperto((corrente) =>
+    corrente && corrente.id === id ? null : corrente
+  );
+
   caricaGruppi();
 
 };
@@ -6167,7 +6243,9 @@ const salvaModificaGruppo = async () => {
       photo: fotoGruppoEdit,
       links: linkGruppoEdit
         .split(",")
-        .map((l) => l.trim())
+        .map((l) => l.trim()),
+      retentionGiorni:
+        Number(eliminazioneGruppoEdit) || 0
     }
   );
 
@@ -6196,6 +6274,138 @@ const caricaGruppi = async () => {
 
   setGruppi(lista);
 };
+
+/*
+ * Entrare in un gruppo permanente: crea il documento da membro, scrive
+ * il messaggio di ingresso e apre la chat. Da quel momento il gruppo
+ * compare nella lista «Chat dei gruppi» del Direct.
+ */
+const entraNelGruppoPermanente = async (gruppo) => {
+  if (!user) {
+    alert("Accedi per entrare nel gruppo.");
+    return;
+  }
+
+  if (gruppiIscritti[gruppo.id]) {
+    setGruppoChatAperto(gruppo);
+    return;
+  }
+
+  const nome =
+    savedNickname || user.displayName || "Utente";
+
+  try {
+    const membroRef = doc(
+      db,
+      "groupChats",
+      gruppo.id,
+      "members",
+      user.uid
+    );
+
+    await setDoc(membroRef, {
+      groupId: gruppo.id,
+      userId: user.uid,
+      nickname: nome,
+      joinedAt: new Date().toISOString(),
+      notifications: true,
+      gruppoPermanente: true
+    });
+
+    setGruppiIscritti((correnti) => ({
+      ...correnti,
+      [gruppo.id]: true
+    }));
+
+    try {
+      const messaggiRef = collection(
+        db,
+        "groupChats",
+        gruppo.id,
+        "messages"
+      );
+
+      const ingresso = await addDoc(messaggiRef, {
+        postId: gruppo.id,
+        userId: user.uid,
+        nickname: "Spotted Bologna",
+        text: `${nome} si è unito/a al gruppo`,
+        type: "system",
+        createdAt: new Date().toISOString()
+      });
+
+      notificaMessaggioGruppo({
+        postId: gruppo.id,
+        eventId: ingresso.id,
+        tipo: "ingresso",
+        nome
+      }).catch((erroreNotifica) => {
+        console.warn(
+          "Ingresso nel gruppo, notifica non inviata:",
+          erroreNotifica
+        );
+      });
+    } catch (erroreMessaggio) {
+      console.warn(
+        "Ingresso scritto, messaggio di sistema non aggiunto:",
+        erroreMessaggio
+      );
+    }
+
+    setGruppoChatAperto(gruppo);
+  } catch (errore) {
+    console.error(
+      "Ingresso nel gruppo non riuscito:",
+      errore
+    );
+    alert("Non è stato possibile entrare nel gruppo. Riprova.");
+  }
+};
+
+/*
+ * Iscrizioni ai gruppi permanenti: tengono aggiornati il pulsante
+ * «Entra nel gruppo» e la lista delle chat del Direct.
+ */
+useEffect(() => {
+  if (!user || gruppi.length === 0) {
+    setGruppiIscritti({});
+    return undefined;
+  }
+
+  let attivo = true;
+
+  const ascolti = gruppi.map((gruppo) =>
+    onSnapshot(
+      doc(db, "groupChats", gruppo.id, "members", user.uid),
+      (snapshot) => {
+        if (!attivo) return;
+
+        const dentro = snapshot.exists();
+
+        setGruppiIscritti((correnti) => {
+          if (Boolean(correnti[gruppo.id]) === dentro) {
+            return correnti;
+          }
+
+          return { ...correnti, [gruppo.id]: dentro };
+        });
+      },
+      (erroreGruppo) => {
+        console.warn(
+          "Stato del gruppo non leggibile:",
+          gruppo.id,
+          erroreGruppo
+        );
+      }
+    )
+  );
+
+  return () => {
+    attivo = false;
+    ascolti.forEach((annulla) => annulla());
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [gruppi, user?.uid]);
 
 useEffect(() => {
 
@@ -7086,13 +7296,14 @@ useEffect(() => {
 }, [user, passoNotifiche]);
 
 /*
- * Il suggerimento dello swipe verso sinistra: si vede a ogni accesso
- * finché l'utente non tocca “Non mostrare più”.
+ * Il suggerimento dello swipe verso sinistra:
+ * - per gli utenti connessi resta finché non fanno uno swipe riuscito;
+ * - per gli ospiti sulla pagina di login si vede 6 secondi con il
+ *   conto alla rovescia e poi sparisce da solo.
  */
 useEffect(() => {
   if (
     isDesktop ||
-    !user ||
     onboardingInCorso ||
     schermataDirect ||
     paginaEventiAperta
@@ -7100,18 +7311,39 @@ useEffect(() => {
     return undefined;
   }
 
-  let nascosto = false;
+  if (!user) {
+    if (!ospiteConfermato || avvisoOspiteMostratoRef.current) {
+      return undefined;
+    }
 
-  try {
-    nascosto =
-      window.localStorage.getItem(
-        "spotted-avviso-direct"
-      ) === "1";
-  } catch (errore) {
-    nascosto = false;
+    avvisoOspiteMostratoRef.current = true;
+    setSecondiAvvisoDirect(6);
+    setMostraAvvisoDirect(true);
+    return undefined;
   }
 
-  if (nascosto) return undefined;
+  if (!savedNickname || swipeRiuscito) {
+    setMostraAvvisoDirect(false);
+    setSecondiAvvisoDirect(0);
+    return undefined;
+  }
+
+  let fatto = false;
+
+  try {
+    fatto =
+      window.localStorage.getItem(
+        CHIAVE_SWIPE_FATTO
+      ) === "1";
+  } catch (errore) {
+    fatto = false;
+  }
+
+  if (fatto) {
+    setMostraAvvisoDirect(false);
+    setSecondiAvvisoDirect(0);
+    return undefined;
+  }
 
   const timer = setTimeout(
     () => setMostraAvvisoDirect(true),
@@ -7122,11 +7354,38 @@ useEffect(() => {
 }, [
   isDesktop,
   user,
+  ospiteConfermato,
   savedNickname,
   onboardingInCorso,
   schermataDirect,
-  paginaEventiAperta
+  paginaEventiAperta,
+  swipeRiuscito
 ]);
+
+/*
+ * Conto alla rovescia dell'avviso per gli ospiti: 6, 5, 4, 3, 2, 1
+ * e poi il pop up sparisce.
+ */
+useEffect(() => {
+  if (!mostraAvvisoDirect || user || secondiAvvisoDirect <= 0) {
+    return undefined;
+  }
+
+  const timer = setTimeout(() => {
+    setSecondiAvvisoDirect((corrente) =>
+      Math.max(0, corrente - 1)
+    );
+  }, 1000);
+
+  return () => clearTimeout(timer);
+}, [mostraAvvisoDirect, user, secondiAvvisoDirect]);
+
+useEffect(() => {
+  if (!mostraAvvisoDirect || user) return;
+  if (secondiAvvisoDirect === 0) {
+    setMostraAvvisoDirect(false);
+  }
+}, [mostraAvvisoDirect, user, secondiAvvisoDirect]);
 
 /* Chiudendo il Direct si chiude anche il pop up della chat. */
 useEffect(() => {
@@ -9335,6 +9594,7 @@ setRicercaSpotted(e.target.value)
     followRequestInProgress={followRequestInProgress}
     utenti={utenti}
     nickname={savedNickname}
+    puoModerare={puoModerare}
   />
   )
 )}
@@ -9417,8 +9677,11 @@ setRicercaSpotted(e.target.value)
       user={user}
       nickname={savedNickname}
       isAdmin={isAdmin}
+      puoModerare={puoModerare}
       posts={posts}
       likes={likes}
+      gruppi={gruppi}
+      gruppiIscritti={gruppiIscritti}
       onMettiLike={toggleLike}
     />
 
@@ -9513,11 +9776,23 @@ setRicercaSpotted(e.target.value)
       }
     />
 
+    <label className="group-retention-label">
+      🗑 Eliminazione automatica dei messaggi
+    </label>
 
-
-
-
-
+    <select
+      className="group-retention-select"
+      value={eliminazioneGruppo}
+      onChange={(e) =>
+        setEliminazioneGruppo(e.target.value)
+      }
+    >
+      <option value="7">1 settimana (predefinito)</option>
+      <option value="15">15 giorni</option>
+      <option value="30">30 giorni</option>
+      <option value="90">3 mesi</option>
+      <option value="0">Mai</option>
+    </select>
 
     <button
       onClick={aggiungiGruppo}
@@ -9552,6 +9827,15 @@ setRicercaSpotted(e.target.value)
         </p>
       )}
 
+      <p className="group-chat-info">
+        💬 Chat del gruppo ·{" "}
+        {retentionGruppo(gruppo) > 0
+          ? `messaggi eliminati dopo ${etichettaEliminazioneGruppo(
+              retentionGruppo(gruppo)
+            )}`
+          : "messaggi sempre visibili"}
+      </p>
+
       <div className="group-links">
         {gruppo.links
           ?.filter((link) => link)
@@ -9568,6 +9852,22 @@ setRicercaSpotted(e.target.value)
           ))}
       </div>
 
+      {user ? (
+        <button
+          type="button"
+          className="group-chat-open group-chat-entra"
+          onClick={() => entraNelGruppoPermanente(gruppo)}
+        >
+          {gruppiIscritti[gruppo.id]
+            ? "💬 Apri chat del gruppo"
+            : "💬 Entra nel gruppo"}
+        </button>
+      ) : (
+        <p className="group-chat-accesso">
+          🔒 Accedi per entrare nel gruppo
+        </p>
+      )}
+
       {isAdmin && (
         <div className="group-admin-actions">
 
@@ -9581,6 +9881,9 @@ setRicercaSpotted(e.target.value)
               setFotoGruppoEdit(gruppo.photo || "");
               setLinkGruppoEdit(
                 gruppo.links?.join(", ") || ""
+              );
+              setEliminazioneGruppoEdit(
+                String(retentionGruppo(gruppo))
               );
             }}
           >
@@ -9675,6 +9978,24 @@ setRicercaSpotted(e.target.value)
       placeholder="Link separati da virgola"
     />
 
+    <label className="group-retention-label">
+      🗑 Eliminazione automatica dei messaggi
+    </label>
+
+    <select
+      className="group-retention-select"
+      value={eliminazioneGruppoEdit}
+      onChange={(e) =>
+        setEliminazioneGruppoEdit(e.target.value)
+      }
+    >
+      <option value="7">1 settimana (predefinito)</option>
+      <option value="15">15 giorni</option>
+      <option value="30">30 giorni</option>
+      <option value="90">3 mesi</option>
+      <option value="0">Mai</option>
+    </select>
+
     <button
       onClick={salvaModificaGruppo}
     >
@@ -9749,6 +10070,25 @@ setRicercaSpotted(e.target.value)
   </div>
 )}
 
+{/* Chat di un gruppo permanente aperta dai dettagli del gruppo. */}
+{gruppoChatAperto && (
+  <GroupChat
+    group={{
+      id: gruppoChatAperto.id,
+      name: gruppoChatAperto.name || "Gruppo",
+      photo: gruppoChatAperto.photo || ""
+    }}
+    user={user}
+    nickname={savedNickname}
+    onClose={() => setGruppoChatAperto(null)}
+    puoEntrare
+    isAdmin={isAdmin}
+    puoModerare={puoModerare}
+    permanente
+    retentionGiorni={retentionGruppo(gruppoChatAperto)}
+  />
+)}
+
 {/* La chat temporanea completa, a tutto schermo sopra il Direct. */}
 {chatTemporaneaAperta && schermataDirect && (
   <div
@@ -9775,10 +10115,12 @@ setRicercaSpotted(e.target.value)
 
 {mostraAvvisoDirect && !schermataDirect && !paginaEventiAperta && (
   <div
-    className="direct-avviso"
+    className={`direct-avviso${user ? "" : " is-ospite"}`}
     role="dialog"
     aria-label={
-      user ? "Swipe per aprire le chat" : "Swipe per aprire gli eventi"
+      user
+        ? "Suggerimento per lo swipe"
+        : "Swipe per aprire gli eventi"
     }
   >
     <img
@@ -9789,25 +10131,29 @@ setRicercaSpotted(e.target.value)
 
     <div className="direct-avviso-contenuto">
       <div className="direct-avviso-testi">
-        <strong>
-          {user
-            ? "Swipe a sinistra per le chat"
-            : "Swipe a sinistra per gli eventi"}
-        </strong>
+        <div className="direct-avviso-titolo-riga">
+          <strong>
+            {user
+              ? "Fai lo swipe a sinistra"
+              : "Swipe a sinistra per gli eventi"}
+          </strong>
+
+          {!user && (
+            <span
+              className="direct-avviso-countdown"
+              aria-label={`Scompare tra ${secondiAvvisoDirect} secondi`}
+            >
+              {secondiAvvisoDirect}s
+            </span>
+          )}
+        </div>
+
         <p>
           {user
-            ? "Il Direct raccoglie le chat dei gruppi e la chat temporanea."
-            : "Il Centro eventi raccoglie gli eventi di Bologna."}
+            ? "Apri il Direct. Dal Direct, fai un altro swipe a sinistra per il Centro eventi."
+            : "Apri il Centro eventi: tra pochi secondi questo avviso sparisce."}
         </p>
       </div>
-
-      <button
-        type="button"
-        className="direct-avviso-non-piu"
-        onClick={() => chiudiAvvisoDirect(true)}
-      >
-        Non mostrare più
-      </button>
     </div>
   </div>
 )}

@@ -527,3 +527,55 @@ export const notificaPropostaGruppo = async (
     }
   );
 };
+
+/*
+ * Chat dei gruppi: profilo di chi scrive, sospensione di un membro e
+ * cancellazione dei messaggi altrui da parte di admin e moderatori.
+ */
+export const leggiProfiloGruppoChat = async ({
+  groupId,
+  userId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/profilo", {
+    groupId: String(groupId || ""),
+    userId: String(userId || "")
+  });
+};
+
+export const sospendiUtenteGruppoChat = async ({
+  groupId,
+  userId,
+  minuti,
+  motivo = ""
+}) => {
+  return eseguiRichiestaWorker("/group-chat/sospendi", {
+    groupId: String(groupId || ""),
+    userId: String(userId || ""),
+    minuti: Number(minuti),
+    motivo: String(motivo || "")
+  });
+};
+
+export const revocaSospensioneGruppoChat = async ({
+  groupId,
+  userId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/sospendi", {
+    groupId: String(groupId || ""),
+    userId: String(userId || ""),
+    revoca: true
+  });
+};
+
+export const eliminaMessaggioGruppoChat = async ({
+  groupId,
+  messageId
+}) => {
+  return eseguiRichiestaWorker(
+    "/group-chat/elimina-messaggio",
+    {
+      groupId: String(groupId || ""),
+      messageId: String(messageId || "")
+    }
+  );
+};
