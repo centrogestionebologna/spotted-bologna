@@ -1,6 +1,35 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+import {
+  collection,
+  getDocs,
+  limit,
+  orderBy,
+  query
+} from "../datiSql";
+import { db } from "../firebase";
 import GroupChat from "./GroupChat";
+
+/*
+ * Chat già lette: per ogni chat si salva sul dispositivo il momento
+ * dell'ultima apertura. Se arriva un messaggio più recente di un
+ * altro utente, la chat ha novità e sale in cima.
+ */
+const CHIAVE_CHAT_LETTE = "spotted-chat-lette-v1";
+
+const leggiChatLette = () => {
+  try {
+    const valore = JSON.parse(
+      window.localStorage.getItem(CHIAVE_CHAT_LETTE) || "{}"
+    );
+
+    return valore && typeof valore === "object"
+      ? valore
+      : {};
+  } catch (errore) {
+    return {};
+  }
+};
 
 /*
  * Le chat del Direct: un elenco come i messaggi di Instagram, con le
@@ -46,6 +75,9 @@ function DirectChats({
   onMettiLike
 }) {
   const [chatAperta, setChatAperta] = useState(null);
+  const [chatLette, setChatLette] = useState(leggiChatLette);
+  const [ultimiMessaggi, setUltimiMessaggi] = useState({});
+  const [giro, setGiro] = useState(0);
 
   /* Gruppi permanenti a cui l'utente è già entrato. */
   const gruppiPermanenti = useMemo(
@@ -153,6 +185,163 @@ function DirectChats({
       );
   }, [posts, likes, user]);
 
+  const segnaChatLetta = (id) => {
+    const adesso = Date.now();
+    const aggiornate = {
+      ...leggiChatLette(),
+      [String(id)]: adesso
+    };
+
+    try {
+      window.localStorage.setItem(
+        CHIAVE_CHAT_LETTE,
+        JSON.stringify(aggiornate)
+      );
+    } catch (errore) {
+      console.warn("Chat letta non salvata:", errore);
+    }
+
+    setChatLette(aggiornate);
+  };
+
+  /*
+   * Legge l'ultimo messaggio di ogni chat visibile per capire quali
+   * hanno novità. Si aggiorna ogni 20 secondi e quando la scheda
+   * torna in primo piano.
+   */
+  const idsChat = useMemo(() => {
+    const elenco = [];
+
+    gruppiPermanenti.forEach((gruppo) => {
+      elenco.push(String(gruppo.id));
+    });
+
+    chat.forEach((elemento) => {
+      if (elemento.sbloccato && !elemento.scaduto) {
+        elenco.push(String(elemento.post.id));
+      }
+    });
+
+    return elenco;
+  }, [gruppiPermanenti, chat]);
+
+  const chiaveIdsChat = idsChat.join("|");
+
+  useEffect(() => {
+    let attivo = true;
+
+    const carica = async () => {
+      const risultati = {};
+
+      await Promise.all(
+        idsChat.map(async (id) => {
+          try {
+            const snapshot = await getDocs(
+              query(
+                collection(
+                  db,
+                  "groupChats",
+                  id,
+                  "messages"
+                ),
+                orderBy("createdAt", "desc"),
+                limit(1)
+              )
+            );
+            const primo = snapshot.docs[0];
+
+            if (primo) {
+              const dati = primo.data();
+
+              risultati[id] = {
+                createdAt: dati.createdAt || "",
+                userId: dati.userId || "",
+                type: dati.type || ""
+              };
+            }
+          } catch (errore) {
+            /* Chat non leggibile: nessuna novità da mostrare. */
+          }
+        })
+      );
+
+      if (attivo) setUltimiMessaggi(risultati);
+    };
+
+    carica();
+
+    const timer = setInterval(carica, 20000);
+    const alRitorno = () => carica();
+
+    window.addEventListener("focus", alRitorno);
+    document.addEventListener("visibilitychange", alRitorno);
+
+    return () => {
+      attivo = false;
+      clearInterval(timer);
+      window.removeEventListener("focus", alRitorno);
+      document.removeEventListener("visibilitychange", alRitorno);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chiaveIdsChat, giro]);
+
+  const haNovita = (id) => {
+    const ultimo = ultimiMessaggi[String(id)];
+
+    if (!ultimo || !ultimo.createdAt) return false;
+    if (ultimo.type === "system") return false;
+    if (user && ultimo.userId === user.uid) return false;
+
+    const quando = new Date(ultimo.createdAt).getTime();
+
+    if (!Number.isFinite(quando)) return false;
+
+    const letto = Number(chatLette[String(id)] || 0);
+
+    return quando > letto;
+  };
+
+  const tempoUltimo = (id) => {
+    const ultimo = ultimiMessaggi[String(id)];
+    const quando = ultimo?.createdAt
+      ? new Date(ultimo.createdAt).getTime()
+      : 0;
+
+    return Number.isFinite(quando) ? quando : 0;
+  };
+
+  /*
+   * Le chat con nuovi messaggi vanno in cima, dalla più recente.
+   * Le altre restano nell'ordine di sempre.
+   */
+  const righe = useMemo(() => {
+    const elenco = [
+      ...gruppiPermanenti.map((gruppo) => ({
+        tipo: "permanente",
+        gruppo,
+        id: String(gruppo.id),
+        novita: haNovita(gruppo.id),
+        ultimo: tempoUltimo(gruppo.id)
+      })),
+      ...chat.map((elemento) => ({
+        tipo: "interno",
+        elemento,
+        id: String(elemento.post.id),
+        novita: haNovita(elemento.post.id),
+        ultimo: tempoUltimo(elemento.post.id)
+      }))
+    ];
+
+    return elenco.sort((a, b) => {
+      if (a.novita !== b.novita) return a.novita ? -1 : 1;
+      if (a.novita && b.novita && a.ultimo !== b.ultimo) {
+        return b.ultimo - a.ultimo;
+      }
+      return 0;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gruppiPermanenti, chat, ultimiMessaggi, chatLette, user]);
+
   const totaleChat =
     gruppiPermanenti.length + chat.length;
 
@@ -172,47 +361,56 @@ function DirectChats({
         </p>
       )}
 
-      {gruppiPermanenti.map((gruppo) => {
-        const nome = gruppo.name || "Gruppo";
-        const stato =
-          gruppo.retentionGiorni > 0
-            ? `💬 Gruppo permanente · messaggi eliminati dopo ${etichettaRetention(
-                gruppo.retentionGiorni
-              )}`
-            : "💬 Gruppo permanente · messaggi sempre visibili";
+      {righe.map((riga) => {
+        if (riga.tipo === "permanente") {
+          const gruppo = riga.gruppo;
+          const nome = gruppo.name || "Gruppo";
+          const stato =
+            gruppo.retentionGiorni > 0
+              ? `💬 Gruppo permanente · messaggi eliminati dopo ${etichettaRetention(
+                  gruppo.retentionGiorni
+                )}`
+              : "💬 Gruppo permanente · messaggi sempre visibili";
 
-        return (
-          <button
-            key={`permanente-${gruppo.id}`}
-            type="button"
-            className="direct-chat-riga"
-            onClick={() =>
-              setChatAperta({ permanente: true, gruppo })
-            }
-          >
-            <span className="direct-chat-avatar" aria-hidden="true">
-              {gruppo.photo ? (
-                <img src={gruppo.photo} alt="" />
-              ) : (
-                iniziale(nome)
+          return (
+            <button
+              key={`permanente-${gruppo.id}`}
+              type="button"
+              className={`direct-chat-riga${
+                riga.novita ? " is-non-letto" : ""
+              }`}
+              onClick={() => {
+                setChatAperta({ permanente: true, gruppo });
+              }}
+            >
+              <span className="direct-chat-avatar" aria-hidden="true">
+                {gruppo.photo ? (
+                  <img src={gruppo.photo} alt="" />
+                ) : (
+                  iniziale(nome)
+                )}
+              </span>
+
+              <span className="direct-chat-testi">
+                <span className="direct-chat-nome">{nome}</span>
+                <span className="direct-chat-stato">{stato}</span>
+              </span>
+
+              {riga.novita && (
+                <span className="direct-chat-nuovo">
+                  Nuovi messaggi
+                </span>
               )}
-            </span>
 
-            <span className="direct-chat-testi">
-              <span className="direct-chat-nome">{nome}</span>
-              <span className="direct-chat-stato">{stato}</span>
-            </span>
+              <span className="direct-chat-freccia" aria-hidden="true">
+                ›
+              </span>
+            </button>
+          );
+        }
 
-            <span className="direct-chat-freccia" aria-hidden="true">
-              ›
-            </span>
-          </button>
-        );
-      })}
-
-      {chat.map((elemento) => {
-        const nome =
-          elemento.post.groupName || "Gruppo";
+        const elemento = riga.elemento;
+        const nome = elemento.post.groupName || "Gruppo";
 
         const stato = elemento.scaduto
           ? "⌛ Chat chiusa"
@@ -234,7 +432,7 @@ function DirectChats({
             type="button"
             className={`direct-chat-riga${
               elemento.scaduto ? " is-chiusa" : ""
-            }`}
+            }${riga.novita ? " is-non-letto" : ""}`}
             disabled={elemento.scaduto}
             onClick={() => setChatAperta(elemento)}
           >
@@ -247,6 +445,12 @@ function DirectChats({
               <span className="direct-chat-stato">{stato}</span>
             </span>
 
+            {riga.novita && (
+              <span className="direct-chat-nuovo">
+                Nuovi messaggi
+              </span>
+            )}
+
             <span className="direct-chat-freccia" aria-hidden="true">
               ›
             </span>
@@ -257,13 +461,18 @@ function DirectChats({
       {chatAperta && chatAperta.permanente && (
         <GroupChat
           group={{
+            ...chatAperta.gruppo,
             id: chatAperta.gruppo.id,
             name: chatAperta.gruppo.name || "Gruppo",
             photo: chatAperta.gruppo.photo || ""
           }}
           user={user}
           nickname={nickname}
-          onClose={() => setChatAperta(null)}
+          onClose={() => {
+            segnaChatLetta(chatAperta.gruppo.id);
+            setChatAperta(null);
+            setGiro((corrente) => corrente + 1);
+          }}
           puoEntrare
           isAdmin={isAdmin}
           puoModerare={puoModerare}
@@ -276,11 +485,16 @@ function DirectChats({
         <GroupChat
           group={{
             id: chatAperta.post.id,
-            name: chatAperta.post.groupName || "Gruppo"
+            name: chatAperta.post.groupName || "Gruppo",
+            photo: chatAperta.post.groupPhoto || ""
           }}
           user={user}
           nickname={nickname}
-          onClose={() => setChatAperta(null)}
+          onClose={() => {
+            segnaChatLetta(chatAperta.post.id);
+            setChatAperta(null);
+            setGiro((corrente) => corrente + 1);
+          }}
           puoEntrare={chatAperta.haLike}
           isAdmin={isAdmin}
           puoModerare={puoModerare}

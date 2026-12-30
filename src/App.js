@@ -20,6 +20,7 @@ import DirectChats from "./components/DirectChats";
 import GroupChat from "./components/GroupChat";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
 import CentroEventi from "./components/CentroEventi";
+import MuseEventi from "./components/MuseEventi";
 import DesktopNav from "./components/DesktopNav";
 import { creaImmagineSpotted } from "./utils/immagineSpotted";
 import { caricaVideo, eVideo } from "./utils/video";
@@ -69,6 +70,7 @@ import {
   notificaComunicazioneServizio,
   notificaNuovoUtente,
   notificaMessaggioGruppo,
+  entraGruppoChat,
   notificaModuloServizio,
   notificaSbloccoGruppo,
   notificaPropostaGruppo,
@@ -95,10 +97,11 @@ import {
 } from "./services/usageTracker";
 
 /*
- * Chiave locale: lo swipe verso sinistra è già stato fatto almeno
- * una volta con successo su questo dispositivo.
+ * Chiave locale: pagine già raggiunte con lo swipe verso sinistra
+ * su questo dispositivo (Direct e Centro eventi).
  */
-const CHIAVE_SWIPE_FATTO = "spotted-swipe-fatto";
+const CHIAVE_SWIPE_PAGINE = "spotted-swipe-pagine";
+const PAGINE_SWIPE = ["direct", "eventi"];
 
 /*
  * Gruppi permanenti: durata di conservazione dei messaggi scelta
@@ -947,24 +950,45 @@ const [gruppoChatAperto, setGruppoChatAperto] =
    * Swipe riuscito: l'avviso sparisce e, per gli utenti connessi,
    * resta scritto sul dispositivo che il gesto è già stato imparato.
    */
-  const segnaSwipeRiuscito = () => {
-    setMostraAvvisoDirect(false);
-    setSecondiAvvisoDirect(0);
+  const segnaSwipeRiuscito = (pagina) => {
+    if (!user) {
+      setMostraAvvisoDirect(false);
+      setSecondiAvvisoDirect(0);
+      return;
+    }
 
-    if (!user) return;
+    let viste = [];
 
-    setSwipeRiuscito(true);
+    try {
+      viste = JSON.parse(
+        window.localStorage.getItem(CHIAVE_SWIPE_PAGINE) || "[]"
+      );
+    } catch (errore) {
+      viste = [];
+    }
+
+    if (!Array.isArray(viste)) viste = [];
+
+    if (pagina && !viste.includes(pagina)) {
+      viste = [...viste, pagina];
+    }
 
     try {
       window.localStorage.setItem(
-        CHIAVE_SWIPE_FATTO,
-        "1"
+        CHIAVE_SWIPE_PAGINE,
+        JSON.stringify(viste)
       );
     } catch (errore) {
       console.warn(
         "Preferenza dello swipe non salvata:",
         errore
       );
+    }
+
+    if (PAGINE_SWIPE.every((nome) => viste.includes(nome))) {
+      setSwipeRiuscito(true);
+      setMostraAvvisoDirect(false);
+      setSecondiAvvisoDirect(0);
     }
   };
 
@@ -1012,7 +1036,7 @@ const [gruppoChatAperto, setGruppoChatAperto] =
       if (schermataDirect) {
         if (puoAccedereEventi) {
           setPaginaEventiAperta(true);
-          segnaSwipeRiuscito();
+          segnaSwipeRiuscito("eventi");
         }
 
         return;
@@ -1020,7 +1044,7 @@ const [gruppoChatAperto, setGruppoChatAperto] =
 
       if (user && savedNickname && !onboardingInCorso) {
         setSchermataDirect(true);
-        segnaSwipeRiuscito();
+        segnaSwipeRiuscito("direct");
         return;
       }
 
@@ -1182,11 +1206,7 @@ const [gruppoChatAperto, setGruppoChatAperto] =
 
   /* Il moderatore non ha la dashboard Community: resta su Pending. */
   useEffect(() => {
-    if (
-      !isAdmin &&
-      (adminHubSezione === "community" ||
-        adminHubSezione === "pubblicati")
-    ) {
+    if (!isAdmin && adminHubSezione === "community") {
       setAdminHubSezione("pending");
     }
   }, [isAdmin, adminHubSezione]);
@@ -4972,6 +4992,39 @@ const approvaPost = async (post) => {
   return { postId: postIdPubblicato };
 };
 
+/*
+ * Approvazione per l'accesso personalizzato Muse: lo spotted
+ * pubblicato compare nella pagina di Muse. Possono approvare solo
+ * admin e moderatori (anche il Worker controlla il ruolo).
+ */
+const approvaSpottedMuse = async (post) => {
+  if (!puoModerare || !post?.id) return;
+
+  const nuovoStato = !post.museApprovato;
+
+  try {
+    await updateDoc(doc(db, "posts", post.id), {
+      museApprovato: nuovoStato,
+      museApprovatoIl: nuovoStato
+        ? new Date().toISOString()
+        : "",
+      museApprovatoDa: nuovoStato
+        ? savedNickname || user?.displayName || "Staff"
+        : ""
+    });
+
+    caricaPost();
+  } catch (erroreMuse) {
+    console.error(
+      "Approvazione spotted per Muse non riuscita:",
+      erroreMuse
+    );
+    alert(
+      "Non è stato possibile aggiornare lo spotted. Riprova."
+    );
+  }
+};
+
 const rifiutaPost = async (id) => {
 
   const postDaRifiutare = pendingPosts.find(
@@ -5654,7 +5707,8 @@ const cambiaRuolo = async (uid, nuovoRuolo) => {
   const ruoliConsentiti = [
     "user",
     "collaboratore",
-    "moderatore"
+    "moderatore",
+    "muse"
   ];
 
   if (!ruoliConsentiti.includes(nuovoRuolo)) {
@@ -6295,21 +6349,8 @@ const entraNelGruppoPermanente = async (gruppo) => {
     savedNickname || user.displayName || "Utente";
 
   try {
-    const membroRef = doc(
-      db,
-      "groupChats",
-      gruppo.id,
-      "members",
-      user.uid
-    );
-
-    await setDoc(membroRef, {
-      groupId: gruppo.id,
-      userId: user.uid,
-      nickname: nome,
-      joinedAt: new Date().toISOString(),
-      notifications: true,
-      gruppoPermanente: true
+    const ingresso = await entraGruppoChat({
+      groupId: gruppo.id
     });
 
     setGruppiIscritti((correnti) => ({
@@ -6317,26 +6358,10 @@ const entraNelGruppoPermanente = async (gruppo) => {
       [gruppo.id]: true
     }));
 
-    try {
-      const messaggiRef = collection(
-        db,
-        "groupChats",
-        gruppo.id,
-        "messages"
-      );
-
-      const ingresso = await addDoc(messaggiRef, {
-        postId: gruppo.id,
-        userId: user.uid,
-        nickname: "Spotted Bologna",
-        text: `${nome} si è unito/a al gruppo`,
-        type: "system",
-        createdAt: new Date().toISOString()
-      });
-
+    if (ingresso?.nuovo && ingresso.eventId) {
       notificaMessaggioGruppo({
         postId: gruppo.id,
-        eventId: ingresso.id,
+        eventId: ingresso.eventId,
         tipo: "ingresso",
         nome
       }).catch((erroreNotifica) => {
@@ -6345,11 +6370,6 @@ const entraNelGruppoPermanente = async (gruppo) => {
           erroreNotifica
         );
       });
-    } catch (erroreMessaggio) {
-      console.warn(
-        "Ingresso scritto, messaggio di sistema non aggiunto:",
-        erroreMessaggio
-      );
     }
 
     setGruppoChatAperto(gruppo);
@@ -6361,6 +6381,29 @@ const entraNelGruppoPermanente = async (gruppo) => {
     alert("Non è stato possibile entrare nel gruppo. Riprova.");
   }
 };
+
+/*
+ * Quando l'admin salva le impostazioni di un gruppo dalla chat,
+ * rilegge gruppi e post per aggiornare nomi e foto in tutta l'app.
+ */
+useEffect(() => {
+  const aggiornaGruppi = () => {
+    caricaGruppi();
+    caricaPost();
+  };
+
+  window.addEventListener(
+    "spotted-gruppi-aggiornati",
+    aggiornaGruppi
+  );
+
+  return () =>
+    window.removeEventListener(
+      "spotted-gruppi-aggiornati",
+      aggiornaGruppi
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, []);
 
 /*
  * Iscrizioni ai gruppi permanenti: tengono aggiornati il pulsante
@@ -7331,10 +7374,13 @@ useEffect(() => {
   let fatto = false;
 
   try {
+    const viste = JSON.parse(
+      window.localStorage.getItem(CHIAVE_SWIPE_PAGINE) || "[]"
+    );
+
     fatto =
-      window.localStorage.getItem(
-        CHIAVE_SWIPE_FATTO
-      ) === "1";
+      Array.isArray(viste) &&
+      PAGINE_SWIPE.every((nome) => viste.includes(nome));
   } catch (errore) {
     fatto = false;
   }
@@ -7507,6 +7553,20 @@ if (
       }}
     />
   );
+}
+
+/*
+ * Accesso personalizzato per muse@gmail.com: vede solo la lista
+ * degli eventi e gli strumenti per creare le immagini. Vale anche se
+ * il ruolo nel profilo e' "muse".
+ */
+const accessoEventiPersonalizzato =
+  Boolean(user) &&
+  (ruolo === "muse" ||
+    normalizzaEmail(user.email) === "muse@gmail.com");
+
+if (accessoEventiPersonalizzato) {
+  return <MuseEventi user={user} logout={logout} />;
 }
 
 const vociNavDesktop = [
@@ -9009,7 +9069,7 @@ return (
         </span>
       </button>
 
-      {isAdmin && (
+      {puoModerare && (
         <button
           type="button"
           role="tab"
@@ -9170,20 +9230,35 @@ return (
         </>
       )}
 
-      {adminHubSezione === "pubblicati" && isAdmin && (
+      {adminHubSezione === "pubblicati" && puoModerare && (
         <section className="admin-hub-card">
           {posts
             .slice(0, postScreenshotVisibili)
             .map((post) => (
-              <Post
-                key={post.id}
-                post={post}
-                comments={comments}
-                likes={likes}
-                user={null}
-                isAdmin={false}
-                showDownloadImage
-              />
+              <div key={post.id} className="admin-pubblicato-blocco">
+                <div className="admin-pubblicato-approva-riga">
+                  <button
+                    type="button"
+                    className={`admin-approva-muse-btn${
+                      post.museApprovato ? " is-approvato" : ""
+                    }`}
+                    onClick={() => approvaSpottedMuse(post)}
+                  >
+                    {post.museApprovato
+                      ? "✅ Approvato per Muse · tocca per rimuovere"
+                      : "✅ Approva per Muse"}
+                  </button>
+                </div>
+
+                <Post
+                  post={post}
+                  comments={comments}
+                  likes={likes}
+                  user={null}
+                  isAdmin={false}
+                  showDownloadImage
+                />
+              </div>
             ))}
 
           {posts.length > postScreenshotVisibili && (
@@ -10126,7 +10201,7 @@ setRicercaSpotted(e.target.value)
     <img
       className="direct-avviso-immagine"
       src={`${process.env.PUBLIC_URL || ""}/swipe-sinistra.svg`}
-      alt="Due mani che scorrono verso sinistra"
+      alt="Mano che scorre verso sinistra"
     />
 
     <div className="direct-avviso-contenuto">

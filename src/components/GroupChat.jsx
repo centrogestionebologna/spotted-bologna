@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  addDoc,
   arrayUnion,
   collection,
   deleteDoc,
@@ -10,16 +9,45 @@ import {
   onSnapshot,
   orderBy,
   query,
-  setDoc,
   updateDoc
 } from "../datiSql";
 
 import ProfiloUtenteChat from "./ProfiloUtenteChat";
+import { comprimiImmagine } from "../utils/comprimiImmagine";
+import {
+  TEMA_CHAT_DEFAULT,
+  temaChatDaImmagine
+} from "../utils/temaChat";
 import { db } from "../firebase";
 import {
   eliminaMessaggioGruppoChat,
-  notificaMessaggioGruppo
+  entraGruppoChat,
+  inviaMessaggioGruppoChat,
+  notificaMessaggioGruppo,
+  segnaFotoVistaGruppoChat
 } from "../services/pushSender";
+
+/* Le foto in chat si eliminano da sole dopo 7 giorni. */
+const GIORNI_FOTO_CHAT = 7;
+const MS_GIORNO = 24 * 60 * 60 * 1000;
+
+const fotoScaduta = (messaggio) => {
+  if (!messaggio?.photo) return false;
+
+  const scadenza = messaggio.photoExpiresAt
+    ? new Date(messaggio.photoExpiresAt).getTime()
+    : NaN;
+  const creato = new Date(
+    messaggio.createdAt || 0
+  ).getTime();
+  const adesso = Date.now();
+
+  return (
+    (Number.isFinite(scadenza) && scadenza <= adesso) ||
+    (Number.isFinite(creato) &&
+      adesso - creato > GIORNI_FOTO_CHAT * MS_GIORNO)
+  );
+};
 
 /*
  * Chat dei gruppi creati dentro Spotted Bologna: solo testo ed emoji,
@@ -89,6 +117,38 @@ function GroupChat({
   const [emojiAperte, setEmojiAperte] = useState(false);
   const [profiloAperto, setProfiloAperto] = useState(null);
   const [adesso, setAdesso] = useState(() => Date.now());
+  const [tema, setTema] = useState(TEMA_CHAT_DEFAULT);
+  const [fotoDaInviare, setFotoDaInviare] = useState(null);
+  const [fotoInInvio, setFotoInInvio] = useState(false);
+  const [fotoAperta, setFotoAperta] = useState(null);
+  const fotoInputRef = useRef(null);
+
+  /*
+   * Impostazioni del gruppo: le vede e le modifica solo l'admin.
+   * Nome, descrizione, foto, link ed eliminazione automatica valgono
+   * per i gruppi permanenti; per i gruppi interni nome e foto.
+   */
+  const [gruppoCorrente, setGruppoCorrente] = useState({
+    name: group.name || "Gruppo",
+    photo: group.photo || ""
+  });
+  const [impostazioniAperte, setImpostazioniAperte] =
+    useState(false);
+  const [impCaricamento, setImpCaricamento] = useState(false);
+  const [impSalvataggio, setImpSalvataggio] = useState(false);
+  const [impNome, setImpNome] = useState("");
+  const [impDescrizione, setImpDescrizione] = useState("");
+  const [impFoto, setImpFoto] = useState("");
+  const [impLink, setImpLink] = useState("");
+  const [impRetention, setImpRetention] = useState("7");
+  const impFotoInputRef = useRef(null);
+
+  useEffect(() => {
+    setGruppoCorrente({
+      name: group.name || "Gruppo",
+      photo: group.photo || ""
+    });
+  }, [group.name, group.photo]);
 
   /*
    * Le azioni di WhatsApp: si aprono con un clic sul messaggio.
@@ -117,6 +177,186 @@ function GroupChat({
 
   const fondoRef = useRef(null);
   const inputRef = useRef(null);
+
+  /*
+   * I colori della chat vengono dall'immagine del gruppo: testata,
+   * sfondo, bolle e composer usano la stessa tavolozza.
+   */
+  useEffect(() => {
+    let attivo = true;
+
+    if (!group.photo) {
+      setTema(TEMA_CHAT_DEFAULT);
+      return undefined;
+    }
+
+    temaChatDaImmagine(group.photo).then((nuovoTema) => {
+      if (attivo) setTema(nuovoTema);
+    });
+
+    return () => {
+      attivo = false;
+    };
+  }, [group.photo]);
+
+  /* Apre il pannello delle impostazioni: solo per gli admin. */
+  const apriImpostazioni = async () => {
+    if (!isAdmin) return;
+
+    setErrore("");
+    setImpostazioniAperte(true);
+    setImpCaricamento(true);
+
+    try {
+      if (permanente) {
+        const snapshot = await getDoc(
+          doc(db, "groups", group.id)
+        );
+        const dati = snapshot.exists()
+          ? snapshot.data()
+          : {};
+
+        setImpNome(dati.name || group.name || "");
+        setImpDescrizione(dati.description || "");
+        setImpFoto(dati.photo || group.photo || "");
+        setImpLink(
+          Array.isArray(dati.links)
+            ? dati.links.filter(Boolean).join(", ")
+            : ""
+        );
+        setImpRetention(
+          String(dati.retentionGiorni ?? retentionGiorni ?? 7)
+        );
+      } else {
+        const snapshot = await getDoc(
+          doc(db, "posts", group.id)
+        );
+        const dati = snapshot.exists()
+          ? snapshot.data()
+          : {};
+
+        setImpNome(dati.groupName || group.name || "");
+        setImpFoto(dati.groupPhoto || group.photo || "");
+        setImpDescrizione("");
+        setImpLink("");
+        setImpRetention("");
+      }
+    } catch (erroreImpostazioni) {
+      console.error(
+        "Impostazioni gruppo non lette:",
+        erroreImpostazioni
+      );
+      setErrore("Impostazioni del gruppo non caricate.");
+    } finally {
+      setImpCaricamento(false);
+    }
+  };
+
+  const scegliFotoImpostazioni = async (evento) => {
+    const file = evento.target.files?.[0];
+
+    evento.target.value = "";
+
+    if (!file) return;
+
+    if (file.type && !file.type.startsWith("image/")) {
+      setErrore("Scegli una foto valida.");
+      return;
+    }
+
+    try {
+      const base64 = await comprimiImmagine(file, 700, 0.7);
+
+      if (base64.length > 600000) {
+        setErrore("Foto troppo grande. Scegline una più piccola.");
+        return;
+      }
+
+      setImpFoto(base64);
+    } catch (erroreFoto) {
+      setErrore("Foto non valida.");
+    }
+  };
+
+  const salvaImpostazioni = async (evento) => {
+    evento.preventDefault();
+
+    if (!isAdmin || impSalvataggio) return;
+
+    if (!impNome.trim()) {
+      setErrore("Il nome del gruppo è obbligatorio.");
+      return;
+    }
+
+    setImpSalvataggio(true);
+    setErrore("");
+
+    try {
+      if (permanente) {
+        await updateDoc(doc(db, "groups", group.id), {
+          name: impNome.trim(),
+          description: impDescrizione.trim(),
+          photo: impFoto,
+          links: impLink
+            .split(",")
+            .map((link) => link.trim())
+            .filter(Boolean),
+          retentionGiorni: Number(impRetention) || 0
+        });
+      } else {
+        await updateDoc(doc(db, "posts", group.id), {
+          groupName: impNome.trim(),
+          groupPhoto: impFoto
+        });
+      }
+
+      setGruppoCorrente({
+        name: impNome.trim(),
+        photo: impFoto
+      });
+      setImpostazioniAperte(false);
+
+      window.dispatchEvent(
+        new Event("spotted-gruppi-aggiornati")
+      );
+    } catch (erroreSalvataggio) {
+      console.error(
+        "Impostazioni gruppo non salvate:",
+        erroreSalvataggio
+      );
+      setErrore(
+        erroreSalvataggio?.message ||
+          "Impostazioni del gruppo non salvate."
+      );
+    } finally {
+      setImpSalvataggio(false);
+    }
+  };
+
+  /*
+   * Chiude la foto a schermo intero. Se è a visualizzazione singola,
+   * il Worker la cancella per tutti appena finisce la visualizzazione.
+   */
+  const chiudiFotoAperta = () => {
+    const foto = fotoAperta;
+
+    setFotoAperta(null);
+
+    if (foto?.viewOnce && foto.messageId) {
+      segnaFotoVistaGruppoChat({
+        groupId: group.id,
+        messageId: foto.messageId
+      }).catch((erroreFoto) => {
+        console.warn(
+          "Foto a visualizzazione singola non eliminata:",
+          erroreFoto
+        );
+        setErrore(
+          "La foto non è stata eliminata. Riprova."
+        );
+      });
+    }
+  };
 
   const nomeMostrato =
     nickname || user?.displayName || "Utente";
@@ -276,7 +516,19 @@ function GroupChat({
   /* La chat si chiude anche con Esc. */
   useEffect(() => {
     const gestisciTasto = (evento) => {
-      if (evento.key === "Escape" && !profiloAperto) {
+      if (evento.key !== "Escape") return;
+
+      if (fotoAperta) {
+        chiudiFotoAperta();
+        return;
+      }
+
+      if (impostazioniAperte) {
+        if (!impSalvataggio) setImpostazioniAperte(false);
+        return;
+      }
+
+      if (!profiloAperto) {
         onClose();
       }
     };
@@ -285,7 +537,14 @@ function GroupChat({
 
     return () =>
       window.removeEventListener("keydown", gestisciTasto);
-  }, [onClose, profiloAperto]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    onClose,
+    profiloAperto,
+    fotoAperta,
+    impostazioniAperte,
+    impSalvataggio
+  ]);
 
   /*
    * Entrare nel gruppo: si crea il documento del membro e, la prima
@@ -304,50 +563,33 @@ function GroupChat({
       return false;
     }
 
-    const esistente = await getDoc(membroRef);
+    try {
+      const ingresso = await entraGruppoChat({
+        groupId: group.id
+      });
 
-    if (esistente.exists()) {
-      if (esistente.data().notifications === false) {
-        await updateDoc(membroRef, {
-          notifications: true,
-          nickname: nomeMostrato
+      if (ingresso?.nuovo && ingresso.eventId) {
+        notificaMessaggioGruppo({
+          postId: group.id,
+          eventId: ingresso.eventId,
+          tipo: "ingresso",
+          nome: ingresso.nickname || nomeMostrato
+        }).catch((erroreNotifica) => {
+          console.warn(
+            "Ingresso nel gruppo, notifica non inviata:",
+            erroreNotifica
+          );
         });
       }
 
+      return Boolean(ingresso?.nuovo);
+    } catch (erroreIngresso) {
+      setErrore(
+        erroreIngresso?.message ||
+          "Non è stato possibile entrare nel gruppo."
+      );
       return false;
     }
-
-    await setDoc(membroRef, {
-      groupId: group.id,
-      postId: group.id,
-      userId: user.uid,
-      nickname: nomeMostrato,
-      joinedAt: new Date().toISOString(),
-      notifications: true
-    });
-
-    const ingresso = await addDoc(messaggiRef, {
-      postId: group.id,
-      userId: user.uid,
-      nickname: "Spotted Bologna",
-      text: `${nomeMostrato} si è unito/a al gruppo`,
-      type: "system",
-      createdAt: new Date().toISOString()
-    });
-
-    notificaMessaggioGruppo({
-      postId: group.id,
-      eventId: ingresso.id,
-      tipo: "ingresso",
-      nome: nomeMostrato
-    }).catch((erroreNotifica) => {
-      console.warn(
-        "Ingresso nel gruppo, notifica non inviata:",
-        erroreNotifica
-      );
-    });
-
-    return true;
   };
 
   const alternaCampanella = async () => {
@@ -414,13 +656,9 @@ function GroupChat({
       onClose();
 
       try {
-        await addDoc(messaggiRef, {
-          postId: group.id,
-          userId: user.uid,
-          nickname: "Spotted Bologna",
-          text: `${nomeMostrato} è uscito/a dal gruppo`,
-          type: "system",
-          createdAt: new Date().toISOString()
+        await inviaMessaggioGruppoChat({
+          groupId: group.id,
+          tipo: "uscita"
         });
       } catch (erroreMessaggio) {
         console.warn(
@@ -539,8 +777,8 @@ function GroupChat({
     setErrore("");
 
     try {
-      if (!eMio(messaggio) && !isAdmin) {
-        /* Il moderatore passa dal Worker, che controlla il ruolo. */
+      if (!eMio(messaggio)) {
+        /* Il messaggio altrui lo elimina il Worker, che controlla il ruolo. */
         await eliminaMessaggioGruppoChat({
           groupId: group.id,
           messageId: messaggio.id
@@ -634,17 +872,11 @@ function GroupChat({
         await entraNelGruppo();
       }
 
-      const creato = await addDoc(
-        messaggiRef,
-        {
-          postId: group.id,
-          userId: user.uid,
-          nickname: nomeMostrato,
-          text: testoPulito.slice(0, 500),
-          createdAt: new Date().toISOString(),
-          replyTo: rispostaA || null
-        }
-      );
+      const creato = await inviaMessaggioGruppoChat({
+        groupId: group.id,
+        text: testoPulito.slice(0, 500),
+        replyTo: rispostaA || null
+      });
 
       notificaMessaggioGruppo({
         postId: group.id,
@@ -676,6 +908,95 @@ function GroupChat({
     }
   };
 
+  /* Sceglie una foto dal dispositivo e la comprime prima di inviarla. */
+  const scegliFoto = async (evento) => {
+    const file = evento.target.files?.[0];
+
+    evento.target.value = "";
+
+    if (!file) return;
+
+    if (file.type && !file.type.startsWith("image/")) {
+      setErrore("Scegli una foto valida.");
+      return;
+    }
+
+    setErrore("");
+
+    try {
+      const base64 = await comprimiImmagine(file, 900, 0.68);
+
+      if (base64.length > 600000) {
+        setErrore(
+          "Foto troppo grande. Scegline una più piccola."
+        );
+        return;
+      }
+
+      setFotoDaInviare(base64);
+    } catch (erroreFoto) {
+      console.error("Foto non letta:", erroreFoto);
+      setErrore("Foto non valida.");
+    }
+  };
+
+  /* Invia la foto scelta: normale oppure a visualizzazione singola. */
+  const inviaFoto = async (viewOnce) => {
+    if (!fotoDaInviare || fotoInInvio || invio) return;
+
+    if (sospeso) {
+      setErrore(
+        `Sei sospeso dal gruppo fino al ${formattaSospensione(
+          sospesoFinoAl
+        )}.`
+      );
+      return;
+    }
+
+    setFotoInInvio(true);
+    setErrore("");
+
+    try {
+      if (!membro) {
+        await entraNelGruppo();
+      }
+
+      const didascalia = testo.trim().slice(0, 500);
+      const creato = await inviaMessaggioGruppoChat({
+        groupId: group.id,
+        text: didascalia,
+        photo: fotoDaInviare,
+        photoViewOnce: Boolean(viewOnce),
+        replyTo: rispostaA || null
+      });
+
+      notificaMessaggioGruppo({
+        postId: group.id,
+        eventId: creato.id,
+        tipo: "messaggio",
+        nome: nomeMostrato
+      }).catch((erroreNotifica) => {
+        console.warn(
+          "Foto inviata, notifica non partita:",
+          erroreNotifica
+        );
+      });
+
+      setFotoDaInviare(null);
+      setTesto("");
+      setEmojiAperte(false);
+      setRispostaA(null);
+      inputRef.current?.focus();
+    } catch (erroreInvio) {
+      console.error("Foto non inviata:", erroreInvio);
+      setErrore(
+        `Foto non inviata: ${erroreInvio.message}`
+      );
+    } finally {
+      setFotoInInvio(false);
+    }
+  };
+
   return (
     <div
       className="pannello-sfondo chat-sfondo"
@@ -686,18 +1007,23 @@ function GroupChat({
         className="chat-finestra"
         role="dialog"
         aria-modal="true"
-        aria-label={`Chat del gruppo ${group.name}`}
+        aria-label={`Chat del gruppo ${gruppoCorrente.name}`}
+        style={tema}
         onClick={(evento) => evento.stopPropagation()}
       >
 
         <div className="chat-testa">
 
           <span className="chat-avatar" aria-hidden="true">
-            💬
+            {gruppoCorrente.photo ? (
+              <img src={gruppoCorrente.photo} alt="" />
+            ) : (
+              "💬"
+            )}
           </span>
 
           <div className="chat-testa-testi">
-            <h2>{group.name}</h2>
+            <h2>{gruppoCorrente.name}</h2>
             <small>
               {permanente
                 ? `Gruppo permanente · ${
@@ -706,8 +1032,8 @@ function GroupChat({
                           giorniConservati
                         )}`
                       : "messaggi sempre visibili"
-                  }`
-                : "Gruppo interno · solo testo ed emoji"}
+                  } · foto eliminate dopo 7 giorni`
+                : "Gruppo interno · foto eliminate dopo 7 giorni"}
             </small>
           </div>
 
@@ -728,6 +1054,18 @@ function GroupChat({
                     giorniRimanenti === 1 ? "giorno" : "giorni"
                   }`}
             </span>
+          )}
+
+          {isAdmin && (
+            <button
+              type="button"
+              className="chat-impostazioni-btn"
+              title="Impostazioni del gruppo (solo admin)"
+              aria-label="Impostazioni del gruppo"
+              onClick={apriImpostazioni}
+            >
+              ⚙️
+            </button>
           )}
 
           {dentro && (
@@ -855,6 +1193,12 @@ function GroupChat({
               (isAdmin &&
                 Array.isArray(messaggio.reportedBy) &&
                 messaggio.reportedBy.length > 0);
+            const fotoVisibile =
+              Boolean(messaggio.photo) &&
+              !fotoScaduta(messaggio);
+            const fotoSingola = Boolean(
+              messaggio.photoViewOnce
+            );
 
             return (
               <div
@@ -913,9 +1257,84 @@ function GroupChat({
                     </button>
                   )}
 
-                  <span className="chat-testo">
-                    {messaggio.text}
-                  </span>
+                  {fotoVisibile && !fotoSingola && (
+                    <button
+                      type="button"
+                      className="chat-foto"
+                      aria-label="Apri la foto"
+                      onClick={(evento) => {
+                        evento.stopPropagation();
+                        setAzioneId(null);
+                        setFotoAperta({
+                          src: messaggio.photo,
+                          viewOnce: false,
+                          messageId: messaggio.id
+                        });
+                      }}
+                    >
+                      <img
+                        src={messaggio.photo}
+                        alt="Foto inviata in chat"
+                        loading="lazy"
+                      />
+                    </button>
+                  )}
+
+                  {fotoVisibile && fotoSingola && (
+                    <button
+                      type="button"
+                      className="chat-foto-singola"
+                      disabled={mio}
+                      aria-label={
+                        mio
+                          ? "Foto inviata a visualizzazione singola"
+                          : "Apri la foto a visualizzazione singola"
+                      }
+                      onClick={(evento) => {
+                        evento.stopPropagation();
+                        setAzioneId(null);
+                        setFotoAperta({
+                          src: messaggio.photo,
+                          viewOnce: true,
+                          messageId: messaggio.id
+                        });
+                      }}
+                    >
+                      <span
+                        className="chat-foto-singola-icona"
+                        aria-hidden="true"
+                      >
+                        🔥
+                      </span>
+                      <span className="chat-foto-singola-testi">
+                        <strong>Foto</strong>
+                        <small>
+                          {mio
+                            ? "Visualizzazione singola"
+                            : "Visualizzazione singola · tocca per aprire"}
+                        </small>
+                      </span>
+                    </button>
+                  )}
+
+                  {!fotoVisibile &&
+                    (messaggio.photo ||
+                      messaggio.photoViewOnce ||
+                      messaggio.photoVisto ||
+                      messaggio.photoScaduta) && (
+                      <span className="chat-foto-eliminata">
+                        🗑️{" "}
+                        {messaggio.photoVisto
+                          ? "Foto vista una volta"
+                          : "Foto eliminata dopo 7 giorni"}
+                      </span>
+                    )}
+
+                  {Boolean(messaggio.text) && (
+                    <span className="chat-testo">
+                      {messaggio.text}
+                    </span>
+                  )}
 
                   <span className="chat-ora">
                     {messaggio.editedAt ? "modificato · " : ""}
@@ -1064,49 +1483,311 @@ function GroupChat({
         )}
 
         {dentro && !modifica && !sospeso && (
-        <form
-          className="chat-composer"
-          onSubmit={inviaMessaggio}
-        >
-          <button
-            type="button"
-            className="chat-emoji-btn"
-            aria-label="Emoji"
-            aria-expanded={emojiAperte}
-            onClick={() =>
-              setEmojiAperte(!emojiAperte)
-            }
-          >
-            😊
-          </button>
+        <>
+          {fotoDaInviare && (
+            <div className="chat-foto-anteprima">
+              <img
+                src={fotoDaInviare}
+                alt="Anteprima della foto"
+              />
+              <div className="chat-foto-anteprima-testi">
+                <strong>Foto pronta</strong>
+                <small>
+                  {testo.trim()
+                    ? "Con la didascalia scritta"
+                    : "Scegli come inviarla"}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="chat-foto-invia"
+                disabled={fotoInInvio}
+                onClick={() => inviaFoto(false)}
+              >
+                Invia
+              </button>
+              <button
+                type="button"
+                className="chat-foto-invia is-singola"
+                disabled={fotoInInvio}
+                title="La foto si apre una volta sola e poi sparisce"
+                onClick={() => inviaFoto(true)}
+              >
+                👁️ Una volta
+              </button>
+              <button
+                type="button"
+                className="chat-foto-annulla"
+                aria-label="Annulla foto"
+                disabled={fotoInInvio}
+                onClick={() => setFotoDaInviare(null)}
+              >
+                ✖️
+              </button>
+            </div>
+          )}
 
-          <input
-            ref={inputRef}
-            type="text"
-            className="chat-input"
-            value={testo}
-            maxLength={500}
-            placeholder="Scrivi un messaggio"
-            onChange={(evento) =>
-              setTesto(evento.target.value)
-            }
-          />
-
-          <button
-            type="submit"
-            className="chat-invia"
-            aria-label="Invia messaggio"
-            disabled={invio || !testo.trim()}
+          <form
+            className="chat-composer"
+            onSubmit={inviaMessaggio}
           >
-            {invio ? "…" : "➤"}
-          </button>
-        </form>
+            <button
+              type="button"
+              className="chat-emoji-btn chat-foto-btn"
+              aria-label="Invia una foto"
+              title="Invia una foto"
+              disabled={fotoInInvio}
+              onClick={() => fotoInputRef.current?.click()}
+            >
+              🖼️
+            </button>
+
+            <input
+              ref={fotoInputRef}
+              type="file"
+              accept="image/*"
+              className="chat-file-input"
+              onChange={scegliFoto}
+            />
+
+            <button
+              type="button"
+              className="chat-emoji-btn"
+              aria-label="Emoji"
+              aria-expanded={emojiAperte}
+              onClick={() =>
+                setEmojiAperte(!emojiAperte)
+              }
+            >
+              😊
+            </button>
+
+            <input
+              ref={inputRef}
+              type="text"
+              className="chat-input"
+              value={testo}
+              maxLength={500}
+              placeholder={
+                fotoDaInviare
+                  ? "Aggiungi una didascalia (facoltativa)"
+                  : "Scrivi un messaggio"
+              }
+              onChange={(evento) =>
+                setTesto(evento.target.value)
+              }
+            />
+
+            <button
+              type="submit"
+              className="chat-invia"
+              aria-label="Invia messaggio"
+              disabled={invio || !testo.trim()}
+            >
+              {invio ? "…" : "➤"}
+            </button>
+          </form>
+        </>
+        )}
+
+        {isAdmin && impostazioniAperte && (
+          <div
+            className="chat-impostazioni-sfondo"
+            role="presentation"
+            onClick={() => {
+              if (!impSalvataggio) setImpostazioniAperte(false);
+            }}
+          >
+            <form
+              className="chat-impostazioni"
+              aria-label="Impostazioni del gruppo"
+              onClick={(evento) => evento.stopPropagation()}
+              onSubmit={salvaImpostazioni}
+            >
+              <div className="chat-impostazioni-testa">
+                <h3>⚙️ Impostazioni gruppo</h3>
+                <button
+                  type="button"
+                  className="chat-impostazioni-chiudi"
+                  aria-label="Chiudi impostazioni"
+                  disabled={impSalvataggio}
+                  onClick={() => setImpostazioniAperte(false)}
+                >
+                  ✕
+                </button>
+              </div>
+
+              {impCaricamento ? (
+                <p className="chat-impostazioni-nota">
+                  Carico le impostazioni…
+                </p>
+              ) : (
+                <>
+                  <label className="chat-impostazioni-campo">
+                    <span>Nome del gruppo</span>
+                    <input
+                      type="text"
+                      value={impNome}
+                      maxLength={60}
+                      onChange={(evento) =>
+                        setImpNome(evento.target.value)
+                      }
+                    />
+                  </label>
+
+                  {permanente && (
+                    <label className="chat-impostazioni-campo">
+                      <span>Descrizione</span>
+                      <textarea
+                        value={impDescrizione}
+                        rows={3}
+                        onChange={(evento) =>
+                          setImpDescrizione(evento.target.value)
+                        }
+                      />
+                    </label>
+                  )}
+
+                  <div className="chat-impostazioni-campo">
+                    <span>Foto del gruppo</span>
+                    {impFoto && (
+                      <img
+                        className="chat-impostazioni-foto"
+                        src={impFoto}
+                        alt="Foto del gruppo"
+                      />
+                    )}
+                    <div className="chat-impostazioni-foto-azioni">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          impFotoInputRef.current?.click()
+                        }
+                      >
+                        📷 Scegli foto
+                      </button>
+                      {impFoto && (
+                        <button
+                          type="button"
+                          onClick={() => setImpFoto("")}
+                        >
+                          Rimuovi foto
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      ref={impFotoInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="chat-file-input"
+                      onChange={scegliFotoImpostazioni}
+                    />
+                  </div>
+
+                  {permanente && (
+                    <>
+                      <label className="chat-impostazioni-campo">
+                        <span>Link (separati da virgola)</span>
+                        <input
+                          type="text"
+                          value={impLink}
+                          onChange={(evento) =>
+                            setImpLink(evento.target.value)
+                          }
+                        />
+                      </label>
+
+                      <label className="chat-impostazioni-campo">
+                        <span>
+                          🗑 Eliminazione automatica dei messaggi
+                        </span>
+                        <select
+                          value={impRetention}
+                          onChange={(evento) =>
+                            setImpRetention(evento.target.value)
+                          }
+                        >
+                          <option value="7">
+                            1 settimana (predefinito)
+                          </option>
+                          <option value="15">15 giorni</option>
+                          <option value="30">30 giorni</option>
+                          <option value="90">3 mesi</option>
+                          <option value="0">Mai</option>
+                        </select>
+                      </label>
+                    </>
+                  )}
+
+                  <p className="chat-impostazioni-nota">
+                    Solo gli admin possono cambiare queste
+                    impostazioni.
+                  </p>
+
+                  <div className="chat-impostazioni-azioni">
+                    <button
+                      type="button"
+                      className="chat-impostazioni-annulla"
+                      disabled={impSalvataggio}
+                      onClick={() =>
+                        setImpostazioniAperte(false)
+                      }
+                    >
+                      Annulla
+                    </button>
+                    <button
+                      type="submit"
+                      className="chat-impostazioni-salva"
+                      disabled={impSalvataggio}
+                    >
+                      {impSalvataggio
+                        ? "Salvo…"
+                        : "💾 Salva impostazioni"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </form>
+          </div>
+        )}
+
+        {fotoAperta && (
+          <div
+            className="chat-foto-visualizzatore"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Foto"
+            onClick={chiudiFotoAperta}
+          >
+            <div className="chat-foto-visualizzatore-barra">
+              <span>
+                {fotoAperta.viewOnce
+                  ? "🔥 Visualizzazione singola · dopo la chiusura sparisce"
+                  : "Foto"}
+              </span>
+              <button
+                type="button"
+                aria-label="Chiudi foto"
+                onClick={(evento) => {
+                  evento.stopPropagation();
+                  chiudiFotoAperta();
+                }}
+              >
+                ✕
+              </button>
+            </div>
+            <img
+              src={fotoAperta.src}
+              alt="Foto"
+              onClick={(evento) => evento.stopPropagation()}
+            />
+          </div>
         )}
 
         {profiloAperto && (
           <ProfiloUtenteChat
             groupId={group.id}
-            gruppoNome={group.name}
+            gruppoNome={gruppoCorrente.name}
             userId={profiloAperto.uid}
             nickname={profiloAperto.nickname}
             user={user}

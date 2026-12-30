@@ -12,6 +12,7 @@ import { auth, db } from "../firebase";
 import { addDoc, collection } from "../datiSql";
 import { notificaPropostaGruppo } from "../services/pushSender";
 import MappaEventi from "./MappaEventi";
+import ImmaginiEventi from "./ImmaginiEventi";
 import {
   CATEGORIE_PREDEFINITE,
   dataDaIso,
@@ -208,6 +209,7 @@ const eventoVuoto = (categoria) => ({
   data: oggiIso(),
   ora: "",
   oraFine: "",
+  prezzo: "",
   luogo: "",
   luogoLat: null,
   luogoLon: null,
@@ -1080,6 +1082,7 @@ function CentroEventi({
   const [propostaLike, setPropostaLike] = useState(10);
   const [propostaInCorso, setPropostaInCorso] = useState(false);
   const [propostaErrore, setPropostaErrore] = useState("");
+  const [immaginiAperte, setImmaginiAperte] = useState(false);
   const [popupRegistrazione, setPopupRegistrazione] =
     useState(false);
 
@@ -1779,6 +1782,7 @@ function CentroEventi({
       data: evento.data || oggiIso(),
       ora: evento.ora || "",
       oraFine: evento.oraFine || "",
+      prezzo: evento.prezzo || "",
       luogo: evento.luogo || "",
       luogoLat,
       luogoLon,
@@ -1968,6 +1972,7 @@ function CentroEventi({
       data: form.data,
       ora: form.ora || "",
       oraFine: form.oraFine || "",
+      prezzo: String(form.prezzo || "").trim().slice(0, 60),
       luogo: form.luogo.trim(),
       luogoLat: form.luogoLat,
       luogoLon: form.luogoLon,
@@ -3311,6 +3316,14 @@ function CentroEventi({
                       </button>
                     )}
 
+                    <button
+                      type="button"
+                      className="eventi-btn"
+                      onClick={() => setImmaginiAperte(true)}
+                    >
+                      🖼️ Immagini eventi
+                    </button>
+
                     {puoApprovare && eventiInAttesa.length > 0 && (
                       <>
                         <button
@@ -4272,6 +4285,19 @@ function CentroEventi({
                 />
               </label>
 
+              <label className="eventi-campo">
+                Prezzo (facoltativo)
+                <input
+                  type="text"
+                  value={form.prezzo || ""}
+                  onChange={(evento) =>
+                    cambiaCampo("prezzo", evento.target.value)
+                  }
+                  placeholder="es. 10 € oppure Gratuito"
+                  maxLength={60}
+                />
+              </label>
+
               <CampoIndirizzo
                 valore={form.luogo}
                 verificato={form.luogoVerificato}
@@ -4720,6 +4746,31 @@ function CentroEventi({
         )}
         </div>
       </div>
+      {immaginiAperte &&
+        createPortal(
+          <div
+            className="eventi-modale-sfondo"
+            onMouseDown={(evento) => {
+              if (evento.target === evento.currentTarget) {
+                setImmaginiAperte(false);
+              }
+            }}
+          >
+            <div
+              className="eventi-form eventi-modale immagini-eventi-modale"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Immagini eventi"
+            >
+              <ImmaginiEventi
+                eventi={eventi}
+                onClose={() => setImmaginiAperte(false)}
+              />
+            </div>
+          </div>,
+          document.body
+        )}
+
       {propostaEvento &&
         createPortal(
           <div

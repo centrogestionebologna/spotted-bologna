@@ -4478,6 +4478,136 @@ async function pulisciMessaggiGruppiScaduti(env) {
   }
 }
 
+/*
+ * Chat: tutte le foto spariscono dopo 7 giorni dal loro invio.
+ * Il cron ogni ora toglie i byte delle foto scadute dai messaggi,
+ * anche se il messaggio resta nella chat.
+ */
+const GIORNI_FOTO_CHAT = 7;
+const MASSIMO_FOTO_PULITE_ORA = 300;
+
+async function pulisciFotoChatScadute(env) {
+  const serviceAccount = JSON.parse(
+    env.FIREBASE_SERVICE_ACCOUNT
+  );
+  const accessToken = await ottieniAccessToken(serviceAccount);
+  const adesso = Date.now();
+  const taglio =
+    adesso - GIORNI_FOTO_CHAT * 24 * 60 * 60 * 1000;
+  const gruppi = new Set();
+
+  const righeGruppi = await supabaseLeggiRighe(
+    env,
+    "groups",
+    "select=id"
+  ).catch(() => []);
+
+  (Array.isArray(righeGruppi) ? righeGruppi : []).forEach(
+    (riga) => {
+      if (riga?.id) gruppi.add(String(riga.id));
+    }
+  );
+
+  const righePost = await supabaseLeggiRighe(
+    env,
+    "posts",
+    "select=id,data&type=eq.groupProposal"
+  ).catch(() => []);
+
+  (Array.isArray(righePost) ? righePost : []).forEach((riga) => {
+    if (
+      riga?.id &&
+      (riga.data?.type === "groupProposal" ||
+        riga.data?.groupKind === "interno")
+    ) {
+      gruppi.add(String(riga.id));
+    }
+  });
+
+  let pulite = 0;
+
+  for (const gruppoId of gruppi) {
+    if (pulite >= MASSIMO_FOTO_PULITE_ORA) break;
+
+    let documenti = [];
+
+    try {
+      documenti = await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso:
+          `groupChats/${encodeURIComponent(gruppoId)}` +
+          "/messages"
+      });
+    } catch (errore) {
+      console.error(
+        "Messaggi del gruppo non leggibili per la pulizia foto:",
+        gruppoId,
+        errore
+      );
+      continue;
+    }
+
+    for (const documento of documenti) {
+      if (pulite >= MASSIMO_FOTO_PULITE_ORA) break;
+
+      const campi = documento.fields || {};
+
+      if (!campi.photo) continue;
+
+      const scadenza = new Date(
+        valoreFirestore(campi.photoExpiresAt) || ""
+      ).getTime();
+      const creato = new Date(
+        valoreFirestore(campi.createdAt) || ""
+      ).getTime();
+      const scaduta =
+        (Number.isFinite(scadenza) && scadenza <= adesso) ||
+        (Number.isFinite(creato) && creato <= taglio);
+
+      if (!scaduta) continue;
+
+      const percorso = String(documento.name || "")
+        .split("/documents/")
+        .pop();
+
+      if (!percorso) continue;
+
+      try {
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso,
+          campiAggiornati: [
+            "photo",
+            "photoExpiresAt",
+            "photoViewOnce",
+            "photoScaduta"
+          ],
+          fields: {
+            photoScaduta: { booleanValue: true },
+            photoViewOnce: { booleanValue: false }
+          }
+        });
+        pulite += 1;
+      } catch (errore) {
+        console.error(
+          "Foto chat scaduta non eliminata:",
+          gruppoId,
+          percorso,
+          errore
+        );
+      }
+    }
+  }
+
+  if (pulite > 0) {
+    console.log(
+      `Chat: eliminate ${pulite} foto più vecchie di ${GIORNI_FOTO_CHAT} giorni.`
+    );
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Notifiche per commenti e like su uno spotted
  * ------------------------------------------------------------------ */
@@ -5647,6 +5777,12 @@ async function registraUtilizzo({
     "documents:commit";
 
   /*
+   * Alcuni UID iniziano con una cifra: nel percorso del campo vanno
+   * racchiusi tra apici inversi, altrimenti Firestore li rifiuta.
+   */
+  const campoUtente = `\`${uid}\``;
+
+  /*
    * Il profilo vive su Supabase: qui si sommano secondi e sessioni.
    * Un ping non crea mai un profilo che non esiste.
    */
@@ -5732,12 +5868,12 @@ async function registraUtilizzo({
    * statistiche e a mostrare chi si collega ogni giorno con tempi.
    */
   trasformazioni.push({
-    fieldPath: `utenti.${uid}.seconds`,
+    fieldPath: `utenti.${campoUtente}.seconds`,
     increment: { integerValue: String(secondi) }
   });
 
   trasformazioni.push({
-    fieldPath: `utenti.${uid}.sessions`,
+    fieldPath: `utenti.${campoUtente}.sessions`,
     increment: {
       integerValue: nuovaSessione ? "1" : "0"
     }
@@ -5753,7 +5889,7 @@ async function registraUtilizzo({
     if (secondiSezione <= 0) return;
 
     trasformazioni.push({
-      fieldPath: `utenti.${uid}.sec_${chiave}`,
+      fieldPath: `utenti.${campoUtente}.sec_${chiave}`,
       increment: { integerValue: String(secondiSezione) }
     });
   });
@@ -5776,7 +5912,7 @@ async function registraUtilizzo({
 
     /* Presenza per utente: serve a escludere gli admin dalla mappa. */
     trasformazioni.push({
-      fieldPath: `utenti.${uid}.slot_${indiceGiorno}_${ora}`,
+      fieldPath: `utenti.${campoUtente}.slot_${indiceGiorno}_${ora}`,
       increment: { integerValue: "1" }
     });
   }
@@ -5946,20 +6082,29 @@ async function registraUsoMappaOspite({
     }
   ];
 
+  /*
+   * L'identificativo del visitatore può contenere trattini (UUID) o
+   * iniziare con una cifra: nel percorso del campo va racchiuso tra
+   * apici inversi, altrimenti Firestore rifiuta il percorso.
+   */
+  const campoVisitatore = `\`${visitatoreId}\``;
+
   if (secondi > 0) {
     trasformazioni.push({
       fieldPath: "mappaOspitiSecondi",
       increment: { integerValue: String(secondi) }
     });
     trasformazioni.push({
-      fieldPath: `mappaOspitiDettaglio.${visitatoreId}.seconds`,
+      fieldPath:
+        `mappaOspitiDettaglio.${campoVisitatore}.seconds`,
       increment: { integerValue: String(secondi) }
     });
   }
 
   if (nuovaSessione) {
     trasformazioni.push({
-      fieldPath: `mappaOspitiDettaglio.${visitatoreId}.sessions`,
+      fieldPath:
+        `mappaOspitiDettaglio.${campoVisitatore}.sessions`,
       increment: { integerValue: "1" }
     });
   }
@@ -9869,12 +10014,27 @@ function autorizzaScrittura(tabella, operazione, contesto) {
       );
     }
     if (operazione === "update") {
-      return (
+      const chiaviNormali = [
+        "reports",
+        "reportedBy",
+        "unlockedAt"
+      ];
+      const chiaviMuse = [
+        "museApprovato",
+        "museApprovatoIl",
+        "museApprovatoDa"
+      ];
+      if (
         Boolean(uid) &&
         chiavi.length > 0 &&
-        chiavi.every((chiave) =>
-          ["reports", "reportedBy", "unlockedAt"].includes(chiave)
-        )
+        chiavi.every((chiave) => chiaviNormali.includes(chiave))
+      ) {
+        return true;
+      }
+      return (
+        Boolean(moderatore) &&
+        chiavi.length > 0 &&
+        chiavi.every((chiave) => chiaviMuse.includes(chiave))
       );
     }
     if (operazione === "delete") {
@@ -11804,6 +11964,11 @@ function normalizzaEventoGrezzo(grezzo) {
     grezzo.fonte
   );
 
+  const prezzo = String(grezzo.prezzo || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+
   return {
     titolo,
     categoria: categorie[0] || "",
@@ -11811,6 +11976,7 @@ function normalizzaEventoGrezzo(grezzo) {
     data,
     ora,
     oraFine,
+    prezzo,
     luogo,
     descrizione,
     fonte,
@@ -12275,6 +12441,11 @@ function campiEventoDaCliente(evento) {
       stringValue: String(evento?.oraFine || "")
         .trim()
         .slice(0, 5)
+    },
+    prezzo: {
+      stringValue: String(evento?.prezzo || "")
+        .trim()
+        .slice(0, 60)
     },
     luogo: {
       stringValue: String(evento?.luogo || "")
@@ -15175,6 +15346,7 @@ function leggiEventiDaFoglio(testo) {
       data,
       ora,
       oraFine,
+      prezzo: valore(colonne.prezzo),
       luogo,
       categorie,
       descrizione,
@@ -15395,6 +15567,7 @@ async function creaEventiDaContenuto({
       luogo: evento.luogo,
       ora: evento.ora,
       oraFine: evento.oraFine || "",
+      prezzo: evento.prezzo || "",
       descrizione: evento.descrizione || "",
       fonte: evento.fonte || "",
       categorie: categorieId,
@@ -15426,6 +15599,7 @@ async function creaEventiDaContenuto({
           data: { stringValue: evento.data },
           ora: { stringValue: evento.ora },
           oraFine: { stringValue: evento.oraFine || "" },
+          prezzo: { stringValue: evento.prezzo || "" },
           luogo: { stringValue: evento.luogo },
           luogoLat: posizione.luogoLat,
           luogoLon: posizione.luogoLon,
@@ -16162,14 +16336,15 @@ async function importaEventiGmail({
         data: evento.data,
         luogo: evento.luogo,
         ora: evento.ora,
-        oraFine: evento.oraFine || "",
-        descrizione: evento.descrizione || "",
-        fonte: evento.fonte || "",
-        categorie: categorieId,
-        ripetizioni: Array.isArray(evento.ripetizioni)
-          ? evento.ripetizioni
-          : []
-      });
+      oraFine: evento.oraFine || "",
+      prezzo: evento.prezzo || "",
+      descrizione: evento.descrizione || "",
+      fonte: evento.fonte || "",
+      categorie: categorieId,
+      ripetizioni: Array.isArray(evento.ripetizioni)
+        ? evento.ripetizioni
+        : []
+    });
 
       scrittureEventi.push({
         create: {
@@ -16191,6 +16366,7 @@ async function importaEventiGmail({
             data: { stringValue: evento.data },
             ora: { stringValue: evento.ora },
             oraFine: { stringValue: evento.oraFine || "" },
+            prezzo: { stringValue: evento.prezzo || "" },
             luogo: { stringValue: evento.luogo },
             luogoLat: posizione.luogoLat,
             luogoLon: posizione.luogoLon,
@@ -18425,6 +18601,17 @@ export default {
         );
       });
 
+    /*
+     * Chat: tutte le foto spariscono dopo 7 giorni.
+     */
+    const puliziaFotoChat =
+      pulisciFotoChatScadute(env).catch((errore) => {
+        console.error(
+          "Errore pulizia foto chat:",
+          errore
+        );
+      });
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
@@ -18436,6 +18623,7 @@ export default {
       ctx.waitUntil(puliziaEventi);
       ctx.waitUntil(avvisiConsumi);
       ctx.waitUntil(puliziaMessaggiGruppi);
+      ctx.waitUntil(puliziaFotoChat);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
@@ -18447,6 +18635,7 @@ export default {
       await puliziaEventi;
       await avvisiConsumi;
       await puliziaMessaggiGruppi;
+      await puliziaFotoChat;
     }
   },
 
@@ -24130,6 +24319,719 @@ if (
             error:
               errore.message ||
               "Errore durante il cambio nickname."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi: ingresso di un utente nel gruppo. Il Worker
+     * crea o riattiva il documento da membro e, la prima volta, il
+     * messaggio di sistema. Per i gruppi interna controlla che ci sia
+     * il like alla proposta; per quelli permanenti basta il gruppo in
+     * Supabase. Così l'ingresso non dipende dalle regole Firestore
+     * del browser.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/group-chat/entra"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita = await verificaFirebaseIdToken(
+          idToken,
+          env
+        );
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+
+        if (!groupId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Gruppo non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        let permanente = false;
+        let gruppoValido = false;
+
+        try {
+          const rigaGruppo = await supabaseLeggiPerId(
+            env,
+            "groups",
+            groupId
+          );
+          if (rigaGruppo?.data) {
+            permanente = true;
+            gruppoValido = true;
+          }
+        } catch (erroreGruppo) {
+          gruppoValido = false;
+        }
+
+        if (!gruppoValido) {
+          try {
+            const rigaPost = await supabaseLeggiPerId(
+              env,
+              "posts",
+              groupId
+            );
+            gruppoValido = Boolean(
+              rigaPost?.data &&
+                rigaPost.data.type === "groupProposal"
+            );
+          } catch (errorePost) {
+            gruppoValido = false;
+          }
+        }
+
+        if (!gruppoValido) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Questo gruppo non esiste più."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        if (!permanente) {
+          const like = await supabaseLeggiRighe(
+            env,
+            "likes",
+            `select=id&postId=eq.${encodeURIComponent(
+              groupId
+            )}&userId=eq.${encodeURIComponent(
+              identita.uid
+            )}&limit=1`
+          ).catch(() => []);
+
+          if (!Array.isArray(like) || like.length === 0) {
+            return rispostaJson(
+              {
+                success: false,
+                error:
+                  "Per entrare nel gruppo devi prima mettere like alla proposta."
+              },
+              403,
+              origin,
+              env
+            );
+          }
+        }
+
+        const profilo =
+          (await leggiProfiloDaSupabase(env, identita.uid)) || {};
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documentoMembro = await leggiMembroGruppoChat({
+          env,
+          accessToken,
+          groupId,
+          userId: identita.uid
+        });
+        const campiMembro = documentoMembro?.fields || {};
+        const nickname =
+          String(
+            valoreFirestore(campiMembro.nickname) ||
+              profilo.nickname ||
+              identita.name ||
+              "Utente"
+          )
+            .trim()
+            .slice(0, 60) || "Utente";
+        const percorsoMembro =
+          `groupChats/${encodeURIComponent(groupId)}` +
+          `/members/${encodeURIComponent(identita.uid)}`;
+
+        if (documentoMembro) {
+          if (valoreFirestore(campiMembro.notifications) === false) {
+            await scriviDocumentoConServiceAccount({
+              env,
+              accessToken,
+              percorso: percorsoMembro,
+              campiAggiornati: ["notifications"],
+              fields: { notifications: { booleanValue: true } }
+            });
+          }
+
+          return rispostaJson(
+            {
+              success: true,
+              nuovo: false,
+              eventId: "",
+              nickname
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const adesso = new Date().toISOString();
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: percorsoMembro,
+          fields: {
+            groupId: { stringValue: groupId },
+            postId: { stringValue: groupId },
+            userId: { stringValue: identita.uid },
+            nickname: { stringValue: nickname },
+            joinedAt: { stringValue: adesso },
+            notifications: { booleanValue: true },
+            gruppoPermanente: { booleanValue: permanente }
+          }
+        });
+
+        let eventId = "";
+
+        try {
+          const creato = await creaDocumentoConServiceAccount({
+            env,
+            accessToken,
+            collectionId:
+              `groupChats/${encodeURIComponent(groupId)}` +
+              "/messages",
+            fields: {
+              postId: { stringValue: groupId },
+              userId: { stringValue: identita.uid },
+              nickname: { stringValue: "Spotted Bologna" },
+              text: {
+                stringValue: `${nickname} si è unito/a al gruppo`
+              },
+              type: { stringValue: "system" },
+              createdAt: { stringValue: adesso }
+            }
+          });
+          eventId = String(creato?.name || "")
+            .split("/")
+            .pop();
+        } catch (erroreMessaggio) {
+          console.warn(
+            "Ingresso fatto, messaggio di sistema non scritto:",
+            erroreMessaggio
+          );
+        }
+
+        return rispostaJson(
+          {
+            success: true,
+            nuovo: true,
+            eventId,
+            nickname
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/entra:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante l'ingresso nel gruppo."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi: invio di un messaggio. Lo scrive il Worker con
+     * il service account dopo aver controllato che chi scrive sia
+     * membro del gruppo e non sia sospeso: la sospensione vale anche
+     * lato server, non solo nel browser.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname ===
+        "/group-chat/invia-messaggio"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita = await verificaFirebaseIdToken(
+          idToken,
+          env
+        );
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+        const tipo =
+          corpo.tipo === "ingresso"
+            ? "ingresso"
+            : corpo.tipo === "uscita"
+            ? "uscita"
+            : "messaggio";
+
+        if (!groupId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Gruppo non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        let gruppoValido = false;
+
+        try {
+          const rigaGruppo = await supabaseLeggiPerId(
+            env,
+            "groups",
+            groupId
+          );
+          gruppoValido = Boolean(rigaGruppo?.data);
+        } catch (erroreGruppo) {
+          gruppoValido = false;
+        }
+
+        if (!gruppoValido) {
+          try {
+            const rigaPost = await supabaseLeggiPerId(
+              env,
+              "posts",
+              groupId
+            );
+            gruppoValido = Boolean(
+              rigaPost?.data &&
+                rigaPost.data.type === "groupProposal"
+            );
+          } catch (errorePost) {
+            gruppoValido = false;
+          }
+        }
+
+        if (!gruppoValido) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Questo gruppo non esiste più."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const profilo =
+          (await leggiProfiloDaSupabase(env, identita.uid)) || {};
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documentoMembro = await leggiMembroGruppoChat({
+          env,
+          accessToken,
+          groupId,
+          userId: identita.uid
+        });
+        const campiMembro = documentoMembro?.fields || {};
+        const nickname =
+          String(
+            valoreFirestore(campiMembro.nickname) ||
+              profilo.nickname ||
+              identita.name ||
+              "Utente"
+          )
+            .trim()
+            .slice(0, 60) || "Utente";
+
+        if (tipo === "messaggio" || tipo === "ingresso") {
+          if (!documentoMembro) {
+            return rispostaJson(
+              {
+                success: false,
+                error: "Devi prima entrare nel gruppo."
+              },
+              403,
+              origin,
+              env
+            );
+          }
+        }
+
+        if (tipo === "messaggio") {
+          const sospesoFinoA = String(
+            valoreFirestore(campiMembro.sospesoFinoA) || ""
+          );
+          const finoMs = new Date(sospesoFinoA).getTime();
+
+          if (
+            Number.isFinite(finoMs) &&
+            finoMs > Date.now()
+          ) {
+            return rispostaJson(
+              {
+                success: false,
+                error: `Sei sospeso dal gruppo fino al ${new Date(
+                  finoMs
+                ).toLocaleString("it-IT", {
+                  timeZone: "Europe/Rome",
+                  day: "2-digit",
+                  month: "short",
+                  hour: "2-digit",
+                  minute: "2-digit"
+                })}.`,
+                sospesoFinoA
+              },
+              403,
+              origin,
+              env
+            );
+          }
+        }
+
+        const adesso = new Date().toISOString();
+        let fields;
+
+        if (tipo === "messaggio") {
+          const testo = String(corpo.text || "").trim();
+          const foto = corpo.photo ? String(corpo.photo) : "";
+          const fotoViewOnce = corpo.photoViewOnce === true;
+
+          if (foto) {
+            if (
+              !/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(
+                foto
+              ) ||
+              foto.length > 700000
+            ) {
+              return rispostaJson(
+                {
+                  success: false,
+                  error:
+                    "Foto non valida o troppo grande (massimo 500 KB)."
+                },
+                400,
+                origin,
+                env
+              );
+            }
+          }
+
+          if ((!testo && !foto) || testo.length > 500) {
+            return rispostaJson(
+              {
+                success: false,
+                error:
+                  "Scrivi un messaggio o aggiungi una foto (testo massimo 500 caratteri)."
+              },
+              400,
+              origin,
+              env
+            );
+          }
+
+          let replyTo = { nullValue: null };
+          const risposta = corpo.replyTo;
+
+          if (
+            risposta &&
+            typeof risposta === "object"
+          ) {
+            const replyId = idSicuroChat(risposta.id);
+            const replyNickname = String(
+              risposta.nickname || ""
+            ).slice(0, 60);
+            const replyText = String(
+              risposta.text || ""
+            ).slice(0, 120);
+
+            if (replyId || replyNickname || replyText) {
+              replyTo = {
+                mapValue: {
+                  fields: {
+                    id: { stringValue: replyId },
+                    nickname: { stringValue: replyNickname },
+                    text: { stringValue: replyText }
+                  }
+                }
+              };
+            }
+          }
+
+          fields = {
+            postId: { stringValue: groupId },
+            userId: { stringValue: identita.uid },
+            nickname: { stringValue: nickname },
+            text: { stringValue: testo },
+            createdAt: { stringValue: adesso },
+            replyTo
+          };
+
+          if (foto) {
+            fields.photo = { stringValue: foto };
+            fields.photoViewOnce = {
+              booleanValue: fotoViewOnce
+            };
+            fields.photoExpiresAt = {
+              stringValue: new Date(
+                Date.now() + 7 * 24 * 60 * 60 * 1000
+              ).toISOString()
+            };
+          }
+        } else {
+          const testo =
+            tipo === "ingresso"
+              ? `${nickname} si è unito/a al gruppo`
+              : `${nickname} è uscito/a dal gruppo`;
+
+          fields = {
+            postId: { stringValue: groupId },
+            userId: { stringValue: identita.uid },
+            nickname: { stringValue: "Spotted Bologna" },
+            text: { stringValue: testo },
+            type: { stringValue: "system" },
+            createdAt: { stringValue: adesso }
+          };
+        }
+
+        const creato = await creaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          collectionId:
+            `groupChats/${encodeURIComponent(groupId)}` +
+            "/messages",
+          fields
+        });
+        const messageId = String(creato?.name || "")
+          .split("/")
+          .pop();
+
+        return rispostaJson(
+          {
+            success: true,
+            id: messageId,
+            createdAt: adesso
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/invia-messaggio:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante l'invio del messaggio."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi: foto a visualizzazione singola. Dopo che è
+     * stata aperta, il Worker cancella i byte della foto per tutti.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/group-chat/foto-vista"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita = await verificaFirebaseIdToken(
+          idToken,
+          env
+        );
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+        const messageId = idSicuroChat(corpo.messageId);
+
+        if (!groupId || !messageId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Foto non valida."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documentoMembro = await leggiMembroGruppoChat({
+          env,
+          accessToken,
+          groupId,
+          userId: identita.uid
+        });
+
+        if (!documentoMembro) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Devi prima entrare nel gruppo."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const percorso =
+          `groupChats/${encodeURIComponent(groupId)}` +
+          `/messages/${encodeURIComponent(messageId)}`;
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso
+        }).catch(() => null);
+
+        if (!documento) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Messaggio non trovato."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const campi = documento.fields || {};
+
+        if (
+          valoreFirestore(campi.photoViewOnce) !== true &&
+          valoreFirestore(campi.photoVisto) === true
+        ) {
+          return rispostaJson(
+            { success: true },
+            200,
+            origin,
+            env
+          );
+        }
+
+        if (valoreFirestore(campi.photoViewOnce) !== true) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Questa foto non è a visualizzazione singola."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso,
+          campiAggiornati: [
+            "photo",
+            "photoExpiresAt",
+            "photoViewOnce",
+            "photoVisto"
+          ],
+          fields: {
+            photoVisto: { booleanValue: true },
+            photoViewOnce: { booleanValue: false }
+          }
+        });
+
+        return rispostaJson(
+          { success: true },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/foto-vista:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante l'apertura della foto."
           },
           500,
           origin,

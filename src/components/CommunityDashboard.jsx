@@ -3,12 +3,14 @@ import { useEffect, useMemo, useState } from "react";
 import ModerazioneCard from "./ModerazioneCard";
 
 import UsageDashboard from "./UsageDashboard";
+import ImmaginiEventi from "./ImmaginiEventi";
 
 const PAGINA_UTENTI = 10;
 
 const SEZIONI = [
   { key: "panoramica", etichetta: "Panoramica", icona: "📊" },
   { key: "utenti", etichetta: "Utenti", icona: "👥" },
+  { key: "eventi", etichetta: "Immagini eventi", icona: "🖼️" },
   { key: "regole", etichetta: "Regole", icona: "⚙️" },
   {
     key: "registro",
@@ -107,6 +109,7 @@ const ETICHETTE_RUOLO = {
   admin: "Admin",
   moderatore: "Moderatore",
   collaboratore: "Collaboratore",
+  muse: "Accesso eventi",
   user: "Utente"
 };
 
@@ -537,6 +540,9 @@ function ModaleUtente({
                 </option>
                 <option value="moderatore">
                   Moderatore
+                </option>
+                <option value="muse">
+                  Accesso eventi (solo lista eventi)
                 </option>
               </select>
             </section>
@@ -1341,6 +1347,12 @@ function CommunityDashboard({
           )}
         </section>
         </>
+      )}
+
+      {sezione === "eventi" && (
+        <section className="community-card community-eventi-immagini">
+          <ImmaginiEventi />
+        </section>
       )}
 
       {sezione === "regole" && (

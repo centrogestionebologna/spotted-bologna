@@ -5,6 +5,7 @@ import {
   Popup
 } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import Logo from "./Logo";
 
 import {
   emojiCategoria as emojiCategoriaPredefinita,
@@ -620,6 +621,7 @@ function MappaEventi({
   const temaRef = useRef(leggiTemaMappa());
   const [tema, setTema] = useState(leggiTemaMappa);
   const [mappaPronta, setMappaPronta] = useState(false);
+  const [mappaCaricata, setMappaCaricata] = useState(false);
   const [messaggioSelezione, setMessaggioSelezione] =
     useState("");
   const [messaggioPosizione, setMessaggioPosizione] =
@@ -668,6 +670,18 @@ function MappaEventi({
       applicaStilePersonalizzato(mappa, temaRef.current);
     });
 
+    /*
+     * La pagina di caricamento resta finché la mappa non ha finito
+     * di scaricare stile, riquadri e prima resa. Un timer di sicurezza
+     * la toglie comunque se la rete non risponde.
+     */
+    const segnaMappaCaricata = () => setMappaCaricata(true);
+    mappa.once("load", segnaMappaCaricata);
+    const timerCaricamento = window.setTimeout(
+      segnaMappaCaricata,
+      20000
+    );
+
     const segnaInterazione = () => {
       utenteHaInteragitoRef.current = true;
     };
@@ -692,6 +706,8 @@ function MappaEventi({
 
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(timerCaricamento);
+      mappa.off("load", segnaMappaCaricata);
       osservatore?.disconnect();
 
       if (popupApertoRef.current) {
@@ -1306,6 +1322,45 @@ function MappaEventi({
         role="application"
         aria-label="Mappa degli eventi"
       />
+
+      {!mappaCaricata && (
+        <div
+          className="eventi-mappa-caricamento"
+          role="status"
+          aria-live="polite"
+          aria-label="Caricamento della mappa degli eventi"
+        >
+          <div className="eventi-mappa-caricamento-luci" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+            <span />
+          </div>
+
+          <div className="eventi-mappa-caricamento-marchio">
+            <Logo variant="splash" />
+          </div>
+
+          <span className="eventi-mappa-caricamento-occhiello">
+            🗺️ Centro eventi
+          </span>
+
+          <h2>Caricamento della mappa degli eventi</h2>
+
+          <p>
+            Stiamo preparando gli eventi di Bologna sulla mappa.
+            Ancora un momento…
+          </p>
+
+          <div className="splash-bar" aria-hidden="true">
+            <span />
+          </div>
+
+          <small className="eventi-mappa-caricamento-nota">
+            Spotted Bologna Official
+          </small>
+        </div>
+      )}
 
       <div className="eventi-mappa-controlli">
         <div

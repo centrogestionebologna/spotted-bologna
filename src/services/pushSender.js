@@ -579,3 +579,52 @@ export const eliminaMessaggioGruppoChat = async ({
     }
   );
 };
+
+/*
+ * Ingresso in un gruppo (permanente o interno): il Worker crea il
+ * documento da membro e, la prima volta, il messaggio di sistema.
+ */
+export const entraGruppoChat = async ({ groupId }) => {
+  return eseguiRichiestaWorker("/group-chat/entra", {
+    groupId: String(groupId || "")
+  });
+};
+
+/*
+ * Invio di un messaggio nella chat di un gruppo: scrive il Worker,
+ * che controlla membro e sospensione anche lato server.
+ */
+export const inviaMessaggioGruppoChat = async ({
+  groupId,
+  text = "",
+  replyTo = null,
+  tipo = "messaggio",
+  photo = "",
+  photoViewOnce = false
+}) => {
+  return eseguiRichiestaWorker("/group-chat/invia-messaggio", {
+    groupId: String(groupId || ""),
+    text: String(text || ""),
+    replyTo: replyTo || null,
+    tipo:
+      tipo === "ingresso" || tipo === "uscita"
+        ? tipo
+        : "messaggio",
+    photo: photo ? String(photo) : "",
+    photoViewOnce: Boolean(photoViewOnce)
+  });
+};
+
+/*
+ * Foto a visualizzazione singola: dopo che è stata aperta, il Worker
+ * la cancella per tutti.
+ */
+export const segnaFotoVistaGruppoChat = async ({
+  groupId,
+  messageId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/foto-vista", {
+    groupId: String(groupId || ""),
+    messageId: String(messageId || "")
+  });
+};
