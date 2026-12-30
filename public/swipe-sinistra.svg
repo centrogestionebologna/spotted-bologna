@@ -1,10 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="Mano che scorre verso sinistra">
-  <rect width="240" height="240" rx="18" fill="#ffffff"/>
-  <g fill="none" stroke="#16181f" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M176 46 C154 30 112 28 76 44"/>
-    <path d="M76 44 L96 36 M76 44 L94 57"/>
-    <path d="M113 116 L113 80 A9 9 0 0 0 95 80 L95 146 C86 138 76 128 67 117 C58 106 44 114 48 126 C51 135 62 146 72 158 C82 170 93 186 102 194 C112 202 126 205 140 204 C164 202 182 188 183 166 L183 140 A9 9 0 0 0 165 140 L165 152"/>
-    <path d="M118 126 L118 108 A10 10 0 0 1 138 108 L138 126"/>
-    <path d="M142 140 L142 124 A9 9 0 0 1 160 124 L160 140"/>
+  <rect width="240" height="240" fill="#ffffff"/>
+  <g fill="none" stroke="#1c1c1c" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M160 66 C142 53 112 49 88 53 C80 54 72 57 66 62"/>
+    <path d="M66 62 L79 49 M66 62 L81 62"/>
+    <path d="M94 146 L94 86 A10 10 0 0 1 114 86 L114 135"/>
+    <path d="M116 127 L116 102 A8 8 0 0 1 132 102 L132 127"/>
+    <path d="M134 128 L134 111 A8 8 0 0 1 150 111 L150 130"/>
+    <path d="M152 130 L152 119 A7 7 0 0 1 166 119 L166 174 C166 194 148 206 128 206 C108 206 92 196 84 178 C78 164 70 154 63 140 Q57 130 63 124 Q70 118 82 130 L94 146"/>
   </g>
 </svg>
