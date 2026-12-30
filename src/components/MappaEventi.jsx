@@ -599,11 +599,14 @@ function MappaEventi({
   eventoDaMostrare = null,
   chiaveVista = "",
   caricamentoEventi = false,
+  onMappaPronta = null,
   onEventoSelezionato = null
 }) {
   const contenitoreRef = useRef(null);
   const onEventoSelezionatoRef = useRef(null);
   onEventoSelezionatoRef.current = onEventoSelezionato;
+  const onMappaProntaRef = useRef(onMappaPronta);
+  onMappaProntaRef.current = onMappaPronta;
   const nomeCategoriaRef = useRef(nomeCategoria);
   nomeCategoriaRef.current = nomeCategoria;
   const emojiCategoriaRef = useRef(emojiCategoria);
@@ -681,7 +684,10 @@ function MappaEventi({
     const segnaStileCaricato = () => setStileCaricato(true);
     mappa.once("load", segnaStileCaricato);
     const timerCaricamento = window.setTimeout(
-      () => setMappaCaricata(true),
+      () => {
+        setMappaCaricata(true);
+        onMappaProntaRef.current?.(true);
+      },
       20000
     );
 
@@ -1043,6 +1049,7 @@ function MappaEventi({
       id = requestAnimationFrame(() => {
         mappaRef.current?.triggerRepaint();
         setMappaCaricata(true);
+        onMappaProntaRef.current?.(true);
       });
     });
 

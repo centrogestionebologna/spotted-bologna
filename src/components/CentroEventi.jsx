@@ -989,6 +989,7 @@ function CentroEventi({
   const [categorieCustom, setCategorieCustom] = useState([]);
   const [categorieEliminate, setCategorieEliminate] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
+  const [mappaPronta, setMappaPronta] = useState(false);
   const [errore, setErrore] = useState("");
 
   const [importando, setImportando] = useState(false);
@@ -3338,6 +3339,7 @@ function CentroEventi({
             eventoDaMostrare={eventoDaMostrareSullaMappa}
             chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
             caricamentoEventi={caricamento}
+            onMappaPronta={setMappaPronta}
             onEventoSelezionato={scorriListaAllEvento}
           />
         </div>
@@ -3399,6 +3401,7 @@ function CentroEventi({
           </div>
         )}
 
+        {mappaPronta && (
         <div className="eventi-sovrapposta is-alta">
           <details className="eventi-ruolo">
             <summary className="eventi-ruolo-barra">
@@ -4204,7 +4207,9 @@ function CentroEventi({
             </p>
           )}
         </div>
+        )}
 
+        {mappaPronta && (
         <div className="eventi-sovrapposta is-bassa">
           <div className="eventi-lista-testa">
             <h2>
@@ -4857,6 +4862,7 @@ function CentroEventi({
           </FilaScorrevole>
         )}
         </div>
+        )}
       </div>
       {immaginiAperte &&
         createPortal(
