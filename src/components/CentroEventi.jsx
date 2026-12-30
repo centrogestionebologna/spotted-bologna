@@ -2983,6 +2983,91 @@ function CentroEventi({
     });
   };
 
+  /* Crea e scarica un file .ics per il calendario del telefono. */
+  const scaricaCalendarioEvento = (evento) => {
+    const dataIso = evento?.prossime?.[0];
+
+    if (!dataIso) return;
+
+    const [anno, mese, giorno] = dataIso.split("-").map(Number);
+    const leggiOra = (valore, predefinita) => {
+      const parti = String(valore || "")
+        .split(":")
+        .map(Number);
+
+      if (
+        parti.length >= 2 &&
+        Number.isFinite(parti[0]) &&
+        Number.isFinite(parti[1])
+      ) {
+        return [parti[0], parti[1]];
+      }
+
+      return predefinita;
+    };
+    const [oraInizio, minInizio] = leggiOra(evento.ora, [19, 0]);
+    const [oraFine, minFine] = evento.oraFine
+      ? leggiOra(evento.oraFine, [oraInizio + 1, minInizio])
+      : [oraInizio + 1, minInizio];
+    const due = (valore) => String(valore).padStart(2, "0");
+    const dataOra = (ore, minuti) =>
+      `${anno}${due(mese)}${due(giorno)}T${due(ore)}${due(
+        minuti
+      )}00`;
+    const pulisci = (testo) =>
+      String(testo || "")
+        .replace(/\\/g, "\\\\")
+        .replace(/\n/g, "\\n")
+        .replace(/,/g, "\\,")
+        .replace(/;/g, "\\;");
+    const righe = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Spotted Bologna//Eventi//IT",
+      "CALSCALE:GREGORIAN",
+      "BEGIN:VEVENT",
+      `UID:${evento.id || Date.now()}@spottedbologna`,
+      `DTSTAMP:${new Date()
+        .toISOString()
+        .replace(/[-:]/g, "")
+        .replace(/\.\d+Z$/, "Z")}`,
+      `DTSTART;TZID=Europe/Rome:${dataOra(
+        oraInizio,
+        minInizio
+      )}`,
+      `DTEND;TZID=Europe/Rome:${dataOra(oraFine, minFine)}`,
+      `SUMMARY:${pulisci(evento.titolo || "Evento")}`,
+      evento.luogo
+        ? `LOCATION:${pulisci(evento.luogo)}`
+        : "",
+      evento.descrizione
+        ? `DESCRIPTION:${pulisci(evento.descrizione)}`
+        : "",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].filter(Boolean);
+    const blob = new Blob([righe.join("\r\n")], {
+      type: "text/calendar;charset=utf-8"
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const nomeFile =
+      String(evento.titolo || "evento")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 60) || "evento";
+
+    link.href = url;
+    link.download = `spotted-bologna-${nomeFile}.ics`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
   const contenutoSchedaEvento = (evento, inGruppo = false) => (
     <>
               <div className="evento-card-testa">
@@ -3155,6 +3240,21 @@ function CentroEventi({
                     )}
                   </button>
 
+                  {Array.isArray(evento.prossime) &&
+                    evento.prossime.length > 0 && (
+                    <button
+                      type="button"
+                      className="evento-reazione is-calendario"
+                      title="Aggiungi al calendario"
+                      aria-label={`Aggiungi ${evento.titolo} al calendario`}
+                      onClick={() =>
+                        scaricaCalendarioEvento(evento)
+                      }
+                    >
+                      📅 <span>Calendario</span>
+                    </button>
+                  )}
+
                   {evento.stato !== "inAttesa" && (
                     <button
                       type="button"
@@ -3237,6 +3337,7 @@ function CentroEventi({
             emojiCategoria={emojiPerCategoria}
             eventoDaMostrare={eventoDaMostrareSullaMappa}
             chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
+            caricamentoEventi={caricamento}
             onEventoSelezionato={scorriListaAllEvento}
           />
         </div>

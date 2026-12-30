@@ -9,11 +9,7 @@ import {
   orarioEvento
 } from "../utils/immagineEventi";
 import { formattaDataIso, oggiIso } from "../utils/eventi";
-import {
-  collection,
-  getDocs
-} from "../datiSql";
-import { db } from "../firebase";
+import { spottedMuse } from "../services/pushSender";
 
 const WORKER_URL =
   "https://spotted-bologna-push.centrogestionebologna.workers.dev";
@@ -35,21 +31,12 @@ const caricaEventi = async () => {
  * Spotted approvati da admin o moderatori per l'accesso Muse.
  */
 const caricaSpotted = async () => {
-  const snapshot = await getDocs(
-    collection(db, "posts")
-  );
+  const dati = await spottedMuse();
+  const lista = Array.isArray(dati?.spotted)
+    ? dati.spotted
+    : [];
 
-  const lista = [];
-
-  snapshot.forEach((documento) => {
-    const dati = documento.data() || {};
-
-    if (dati.museApprovato === true) {
-      lista.push({ id: documento.id, ...dati });
-    }
-  });
-
-  return lista.sort((a, b) => {
+  return [...lista].sort((a, b) => {
     const dataA = new Date(
       a.museApprovatoIl || a.createdAt || 0
     ).getTime();
@@ -101,6 +88,7 @@ function MuseEventi({ user, logout = () => {} }) {
   const [caricamentoSpotted, setCaricamentoSpotted] =
     useState(true);
   const [erroreSpotted, setErroreSpotted] = useState("");
+  const [ricerca, setRicerca] = useState("");
 
   useEffect(() => {
     let annullato = false;
@@ -159,9 +147,46 @@ function MuseEventi({ user, logout = () => {} }) {
     };
   }, []);
 
+  const testoRicerca = ricerca.trim().toLowerCase();
+
+  const eventiFiltrati = useMemo(() => {
+    if (!testoRicerca) return eventi;
+
+    return eventi.filter((evento) =>
+      [
+        evento.titolo,
+        evento.locale,
+        evento.luogo,
+        evento.descrizione,
+        evento.categoria
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(testoRicerca)
+    );
+  }, [eventi, testoRicerca]);
+
+  const spottedFiltrati = useMemo(() => {
+    if (!testoRicerca) return spotted;
+
+    return spotted.filter((post) =>
+      [
+        post.text,
+        post.nickname,
+        post.authorName,
+        post.category
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(testoRicerca)
+    );
+  }, [spotted, testoRicerca]);
+
   const giorni = useMemo(
-    () => costruisciGiorniEventi(eventi),
-    [eventi]
+    () => costruisciGiorniEventi(eventiFiltrati),
+    [eventiFiltrati]
   );
 
   const totaleEventi = useMemo(
@@ -257,6 +282,37 @@ function MuseEventi({ user, logout = () => {} }) {
           </button>
         </div>
 
+        <div className="muse-ricerca">
+          <input
+            type="search"
+            value={ricerca}
+            placeholder={
+              sezione === "eventi"
+                ? "🔍 Cerca un evento o un locale…"
+                : "🔍 Cerca negli spotted…"
+            }
+            aria-label={
+              sezione === "eventi"
+                ? "Cerca eventi o locali"
+                : "Cerca negli spotted"
+            }
+            onChange={(evento) =>
+              setRicerca(evento.target.value)
+            }
+          />
+
+          {ricerca.trim() && (
+            <button
+              type="button"
+              className="muse-ricerca-pulisci"
+              aria-label="Cancella la ricerca"
+              onClick={() => setRicerca("")}
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
         {sezione === "eventi" && (
           <>
             <div className="muse-intro">
@@ -301,7 +357,9 @@ function MuseEventi({ user, logout = () => {} }) {
 
             {!caricamento && !errore && giorni.length === 0 && (
               <p className="muse-stato">
-                Nessun evento in programma al momento.
+                {testoRicerca
+                  ? "Nessun evento trovato con questa ricerca."
+                  : "Nessun evento in programma al momento."}
               </p>
             )}
 
@@ -400,25 +458,27 @@ function MuseEventi({ user, logout = () => {} }) {
 
             {!caricamentoSpotted &&
               !erroreSpotted &&
-              spotted.length === 0 && (
+              spottedFiltrati.length === 0 && (
                 <p className="muse-stato">
-                  Nessuno spotted approvato per ora.
+                  {testoRicerca
+                    ? "Nessuno spotted trovato con questa ricerca."
+                    : "Nessuno spotted approvato per ora."}
                 </p>
               )}
 
             {!caricamentoSpotted &&
               !erroreSpotted &&
-              spotted.length > 0 && (
+              spottedFiltrati.length > 0 && (
                 <>
                   <p className="muse-conteggio">
-                    {spotted.length}{" "}
-                    {spotted.length === 1
+                    {spottedFiltrati.length}{" "}
+                    {spottedFiltrati.length === 1
                       ? "spotted approvato"
                       : "spotted approvati"}
                   </p>
 
                   <div className="muse-spotted-lista">
-                    {spotted.map((post) => (
+                    {spottedFiltrati.map((post) => (
                       <article
                         key={post.id}
                         className="muse-spotted-card"

@@ -4206,7 +4206,8 @@ async function notificaChatGruppo({
   postId,
   eventId,
   tipo,
-  nome
+  nome,
+  conteggio = 1
 }) {
   const nomeGruppo = await nomeChatGruppo({
     env,
@@ -4230,12 +4231,22 @@ async function notificaChatGruppo({
           `groupChats/${encodeURIComponent(postId)}` +
           `/messages/${encodeURIComponent(eventId)}`
       }).catch(() => null);
+    const campiMessaggio = documentoMessaggio?.fields || {};
 
     testo = String(
-      valoreFirestore(
-        documentoMessaggio?.fields?.text
-      ) || ""
+      valoreFirestore(campiMessaggio.text) || ""
     ).slice(0, 240);
+
+    if (!testo && campiMessaggio.photo) {
+      testo = "📷 Foto";
+    }
+
+    if (Number(conteggio) > 1) {
+      testo = `${Math.min(
+        50,
+        Math.max(1, Number(conteggio) || 1)
+      )} nuovi messaggi`;
+    }
   }
 
   if (!testo) {
@@ -25041,6 +25052,237 @@ if (
     }
 
     /*
+     * Accesso Muse: gli spotted approvati per Muse. Il Worker
+     * controlla che chi chiede sia muse@gmail.com (o ruolo muse o
+     * admin), non solo il browser.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/muse/spotted"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita = await verificaFirebaseIdToken(
+          idToken,
+          env
+        );
+        const profilo =
+          (await leggiProfiloDaSupabase(env, identita.uid)) || {};
+        const email = String(identita.email || "").toLowerCase();
+        const ruolo = String(profilo.role || "");
+
+        if (
+          email !== "muse@gmail.com" &&
+          ruolo !== "muse" &&
+          ruolo !== "admin"
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Accesso non autorizzato."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const righe = await supabaseLeggiRighe(
+          env,
+          "posts",
+          "select=id,data"
+        ).catch(() => []);
+        const spotted = (Array.isArray(righe) ? righe : [])
+          .filter(
+            (riga) =>
+              riga?.data && riga.data.museApprovato === true
+          )
+          .map((riga) => ({ id: riga.id, ...riga.data }));
+
+        return rispostaJson(
+          { success: true, spotted },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /muse/spotted:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante il caricamento degli spotted."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat dei gruppi: segnalazione di un messaggio. Avvisa gli admin
+     * che hanno attiva la preferenza delle segnalazioni.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/group-chat/segnala"
+    ) {
+      try {
+        const idToken = leggiBearerToken(request);
+
+        if (!idToken) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Token Firebase Authentication mancante."
+            },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const identita = await verificaFirebaseIdToken(
+          idToken,
+          env
+        );
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+        const messageId = idSicuroChat(corpo.messageId);
+
+        if (!groupId || !messageId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Segnalazione non valida."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const membro = await leggiMembroGruppoChat({
+          env,
+          accessToken,
+          groupId,
+          userId: identita.uid
+        });
+
+        if (!membro) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Devi prima entrare nel gruppo."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const percorso =
+          `groupChats/${encodeURIComponent(groupId)}` +
+          `/messages/${encodeURIComponent(messageId)}`;
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso
+        }).catch(() => null);
+
+        if (!documento) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Messaggio non trovato."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const campi = documento.fields || {};
+        const testo =
+          String(valoreFirestore(campi.text) || "") ||
+          (campi.photo ? "📷 Foto" : "");
+        const nickname =
+          String(valoreFirestore(membro.fields?.nickname) || "Un utente")
+            .trim()
+            .slice(0, 60) || "Un utente";
+        const nomeGruppo = await nomeChatGruppo({
+          env,
+          accessToken,
+          postId: groupId
+        });
+
+        await notificaAmministratoriServer({
+          env,
+          accessToken,
+          attore: { uid: identita.uid },
+          type: "report",
+          title: "🚩 Messaggio segnalato in chat",
+          testo: `${nickname} ha segnalato un messaggio in «${nomeGruppo}»: ${testo.slice(
+            0,
+            160
+          )}`,
+          postId: null,
+          inviaPush: true,
+          dedupKey: `chat_${groupId}_${messageId}`
+        });
+
+        return rispostaJson(
+          { success: true },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/segnala:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la segnalazione."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Chat dei gruppi: scheda di un utente del gruppo. La vede chi
      * clicca il nome di un autore; email e ruolo completo solo allo
      * staff di moderazione.
@@ -25655,7 +25897,11 @@ if (
             postId,
             eventId,
             tipo,
-            nome
+            nome,
+            conteggio: Math.min(
+              50,
+              Math.max(1, Number(corpo.conteggio) || 1)
+            )
           });
 
         return rispostaJson(

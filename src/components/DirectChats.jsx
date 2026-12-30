@@ -245,18 +245,46 @@ function DirectChats({
                   "messages"
                 ),
                 orderBy("createdAt", "desc"),
-                limit(1)
+                limit(30)
               )
             );
             const primo = snapshot.docs[0];
 
             if (primo) {
               const dati = primo.data();
+              const letto = Number(
+                leggiChatLette()[id] || 0
+              );
+              let nonLetti = 0;
+
+              snapshot.docs.forEach((documento) => {
+                const voce = documento.data();
+
+                if (voce.type === "system") return;
+                if (user && voce.userId === user.uid) return;
+
+                const quando = new Date(
+                  voce.createdAt || 0
+                ).getTime();
+
+                if (
+                  Number.isFinite(quando) &&
+                  quando > letto
+                ) {
+                  nonLetti += 1;
+                }
+              });
+
+              const anteprima = dati.photo
+                ? "📷 Foto"
+                : String(dati.text || "").slice(0, 80);
 
               risultati[id] = {
                 createdAt: dati.createdAt || "",
                 userId: dati.userId || "",
-                type: dati.type || ""
+                type: dati.type || "",
+                anteprima,
+                nonLetti
               };
             }
           } catch (errore) {
@@ -288,17 +316,21 @@ function DirectChats({
   const haNovita = (id) => {
     const ultimo = ultimiMessaggi[String(id)];
 
-    if (!ultimo || !ultimo.createdAt) return false;
-    if (ultimo.type === "system") return false;
-    if (user && ultimo.userId === user.uid) return false;
+    return Boolean(ultimo) && Number(ultimo.nonLetti) > 0;
+  };
 
-    const quando = new Date(ultimo.createdAt).getTime();
+  const numeroNuovi = (id) => {
+    const ultimo = ultimiMessaggi[String(id)];
 
-    if (!Number.isFinite(quando)) return false;
+    return Math.max(0, Number(ultimo?.nonLetti) || 0);
+  };
 
-    const letto = Number(chatLette[String(id)] || 0);
+  const anteprimaChat = (id) => {
+    const ultimo = ultimiMessaggi[String(id)];
 
-    return quando > letto;
+    if (!ultimo || ultimo.type === "system") return "";
+
+    return String(ultimo.anteprima || "");
   };
 
   const tempoUltimo = (id) => {
@@ -394,11 +426,18 @@ function DirectChats({
               <span className="direct-chat-testi">
                 <span className="direct-chat-nome">{nome}</span>
                 <span className="direct-chat-stato">{stato}</span>
+                {anteprimaChat(gruppo.id) && (
+                  <span className="direct-chat-anteprima">
+                    {anteprimaChat(gruppo.id)}
+                  </span>
+                )}
               </span>
 
               {riga.novita && (
                 <span className="direct-chat-nuovo">
-                  Nuovi messaggi
+                  {numeroNuovi(gruppo.id) > 1
+                    ? `${numeroNuovi(gruppo.id)} nuovi`
+                    : "1 nuovo"}
                 </span>
               )}
 
@@ -443,11 +482,18 @@ function DirectChats({
             <span className="direct-chat-testi">
               <span className="direct-chat-nome">{nome}</span>
               <span className="direct-chat-stato">{stato}</span>
+              {anteprimaChat(elemento.post.id) && (
+                <span className="direct-chat-anteprima">
+                  {anteprimaChat(elemento.post.id)}
+                </span>
+              )}
             </span>
 
             {riga.novita && (
               <span className="direct-chat-nuovo">
-                Nuovi messaggi
+                {numeroNuovi(elemento.post.id) > 1
+                  ? `${numeroNuovi(elemento.post.id)} nuovi`
+                  : "1 nuovo"}
               </span>
             )}
 

@@ -17931,6 +17931,51 @@ details summary {
   background: var(--chat-input, #1c2b25);
 }
 
+.chat-barra-scrivi {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+
+.chat-barra-scrivi .chat-input {
+  flex: 1;
+  min-width: 0;
+  padding-right: 46px;
+}
+
+.chat-foto-barra {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+
+  display: grid;
+  place-items: center;
+
+  width: 34px;
+  height: 34px;
+  padding: 0;
+
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+
+  color: var(--chat-testo-2, #b6c6bf);
+  cursor: pointer;
+}
+
+.chat-foto-barra:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--chat-testo, #f4f7f6);
+}
+
+.chat-foto-barra:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .chat-composer {
   gap: 6px;
 
@@ -18610,4 +18655,216 @@ details summary {
   border-color: rgba(37, 211, 102, 0.5);
   background: rgba(37, 211, 102, 0.16);
   color: #bbf7d0;
+}
+
+/* Ricerca Muse (eventi e spotted). */
+.muse-ricerca {
+  position: relative;
+
+  display: flex;
+  align-items: center;
+
+  margin: 0 0 14px;
+}
+
+.muse-ricerca input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 42px 12px 16px;
+
+  border: 1px solid #2a3a52;
+  border-radius: 14px;
+  background: #0e1728;
+  color: #f1f5f9;
+  font: inherit;
+  font-size: 14px;
+}
+
+.muse-ricerca input::placeholder {
+  color: #7c8ea6;
+}
+
+.muse-ricerca input:focus {
+  outline: 0;
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+}
+
+.muse-ricerca-pulisci {
+  position: absolute;
+  right: 8px;
+
+  display: grid;
+  place-items: center;
+
+  width: 30px;
+  height: 30px;
+  padding: 0;
+
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* Avviso di segnalazione nei post pubblicati della dashboard. */
+.community-muse-sezione {
+  padding: 16px;
+}
+
+.community-muse-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.community-muse-riga {
+  padding: 10px 12px;
+
+  border: 1px solid #263652;
+  border-radius: 12px;
+  background: #0d1626;
+}
+
+.community-muse-testa {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+
+  margin-bottom: 4px;
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+
+.community-muse-testa strong {
+  color: #7dd3fc;
+  font-size: 12.5px;
+}
+
+.community-muse-riga p {
+  margin: 0;
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Anteprima dell'ultimo messaggio nella lista del Direct. */
+.direct-chat-anteprima {
+  margin-top: 2px;
+  overflow: hidden;
+
+  color: #8f9aa8;
+  font-size: 11.5px;
+
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Pulsante «Calendario» sulle card degli eventi. */
+.evento-reazione.is-calendario {
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.evento-reazione.is-calendario:hover {
+  border-color: rgba(56, 189, 248, 0.7);
+}
+
+/* ------------------------------------------------------------------
+ * Intestazione chat: striscia sottile, titolo su una riga e bottoni
+ * compatti. Niente descrizione sotto il titolo.
+ * ------------------------------------------------------------------ */
+.chat-testa {
+  flex-wrap: nowrap;
+  gap: 6px;
+
+  padding: calc(6px + env(safe-area-inset-top)) 8px 6px 10px;
+}
+
+.chat-avatar {
+  flex: 0 0 30px;
+
+  width: 30px;
+  height: 30px;
+
+  font-size: 15px;
+  box-shadow: none;
+}
+
+.chat-testa-testi {
+  order: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chat-testa-testi h2 {
+  overflow: hidden;
+
+  font-size: 15px;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-testa-testi small {
+  display: none;
+}
+
+.chat-testa .chat-scadenza {
+  flex: 0 0 auto;
+
+  padding: 2px 6px;
+
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.chat-testa .chat-impostazioni-btn,
+.chat-testa .chat-esci,
+.chat-testa .chat-campanella,
+.chat-testa .chat-chiudi {
+  display: grid;
+  place-items: center;
+  flex: 0 0 30px;
+
+  width: 30px;
+  height: 30px;
+  margin-left: 0;
+  padding: 0;
+
+  border-radius: 50%;
+
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* ------------------------------------------------------------------
+ * Lista eventi in basso: le schede prendono l'altezza del contenuto
+ * (niente spazio vuoto sotto) e restano tutte della stessa altezza.
+ * ------------------------------------------------------------------ */
+.eventi-sovrapposta.is-bassa .eventi-fila-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-lista {
+  align-items: stretch;
+}
+
+.eventi-sovrapposta.is-bassa .eventi-lista .evento-card,
+.eventi-sovrapposta.is-bassa .eventi-lista .evento-card.evento-card-gruppo {
+  height: auto;
+  overflow: visible;
+}
+
+.eventi-sovrapposta.is-bassa {
+  padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }

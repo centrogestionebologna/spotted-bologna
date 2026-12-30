@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import Header from "./components/Header";
 import Logo from "./components/Logo";
 import AdminPanel from "./components/AdminPanel";
-import CommunityDashboard from "./components/CommunityDashboard";
 import ManutenzionePage from "./components/ManutenzionePage";
 import { analizzaPubblicita } from "./utils/moderazione";
 import {
@@ -19,8 +18,6 @@ import RiverChat from "./components/RiverChat";
 import DirectChats from "./components/DirectChats";
 import GroupChat from "./components/GroupChat";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
-import CentroEventi from "./components/CentroEventi";
-import MuseEventi from "./components/MuseEventi";
 import DesktopNav from "./components/DesktopNav";
 import { creaImmagineSpotted } from "./utils/immagineSpotted";
 import { caricaVideo, eVideo } from "./utils/video";
@@ -95,6 +92,17 @@ import {
   impostaSezioneUtilizzo,
   registraVisitaLogin
 } from "./services/usageTracker";
+
+/* Sezioni pesanti caricate solo quando servono. */
+const CommunityDashboard = lazy(() =>
+  import("./components/CommunityDashboard")
+);
+const CentroEventi = lazy(() =>
+  import("./components/CentroEventi")
+);
+const MuseEventi = lazy(() =>
+  import("./components/MuseEventi")
+);
 
 /*
  * Chiave locale: pagine già raggiunte con lo swipe verso sinistra
@@ -7566,7 +7574,15 @@ const accessoEventiPersonalizzato =
     normalizzaEmail(user.email) === "muse@gmail.com");
 
 if (accessoEventiPersonalizzato) {
-  return <MuseEventi user={user} logout={logout} />;
+  return (
+    <Suspense
+      fallback={
+        <div className="splash-caption">Caricamento…</div>
+      }
+    >
+      <MuseEventi user={user} logout={logout} />
+    </Suspense>
+  );
 }
 
 const vociNavDesktop = [
@@ -9094,6 +9110,11 @@ return (
     <div className="admin-hub-body">
 
       {adminHubSezione === "community" && isAdmin && (
+        <Suspense
+          fallback={
+            <div className="splash-caption">Caricamento…</div>
+          }
+        >
         <CommunityDashboard
           utenti={utenti}
           posts={posts}
@@ -9153,6 +9174,7 @@ return (
             apriSpotted(postId);
           }}
         />
+        </Suspense>
       )}
 
       {adminHubSezione === "pending" && (
@@ -10101,6 +10123,11 @@ setRicercaSpotted(e.target.value)
 {puoAccedereEventi &&
   paginaEventiAperta &&
   (schermataDirect || !user) && (
+  <Suspense
+    fallback={
+      <div className="splash-caption">Caricamento…</div>
+    }
+  >
   <CentroEventi
     ruolo={ruolo}
     utente={{
@@ -10115,6 +10142,7 @@ setRicercaSpotted(e.target.value)
       ) : null
     }
   />
+  </Suspense>
 )}
 
 {/* Controllo dello spotted in corso: evita invii ripetuti. */}

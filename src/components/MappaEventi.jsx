@@ -598,6 +598,7 @@ function MappaEventi({
   emojiCategoria = emojiCategoriaPredefinita,
   eventoDaMostrare = null,
   chiaveVista = "",
+  caricamentoEventi = false,
   onEventoSelezionato = null
 }) {
   const contenitoreRef = useRef(null);
@@ -607,7 +608,7 @@ function MappaEventi({
   nomeCategoriaRef.current = nomeCategoria;
   const emojiCategoriaRef = useRef(emojiCategoria);
   emojiCategoriaRef.current = emojiCategoria;
-  const firmaGruppiRef = useRef("");
+  const firmaGruppiRef = useRef(null);
   const gruppoApertoRef = useRef("");
   const mappaRef = useRef(null);
   const popupApertoRef = useRef(null);
@@ -622,6 +623,8 @@ function MappaEventi({
   const [tema, setTema] = useState(leggiTemaMappa);
   const [mappaPronta, setMappaPronta] = useState(false);
   const [mappaCaricata, setMappaCaricata] = useState(false);
+  const [stileCaricato, setStileCaricato] = useState(false);
+  const [marcatoriPronti, setMarcatoriPronti] = useState(false);
   const [messaggioSelezione, setMessaggioSelezione] =
     useState("");
   const [messaggioPosizione, setMessaggioPosizione] =
@@ -675,10 +678,10 @@ function MappaEventi({
      * di scaricare stile, riquadri e prima resa. Un timer di sicurezza
      * la toglie comunque se la rete non risponde.
      */
-    const segnaMappaCaricata = () => setMappaCaricata(true);
-    mappa.once("load", segnaMappaCaricata);
+    const segnaStileCaricato = () => setStileCaricato(true);
+    mappa.once("load", segnaStileCaricato);
     const timerCaricamento = window.setTimeout(
-      segnaMappaCaricata,
+      () => setMappaCaricata(true),
       20000
     );
 
@@ -707,7 +710,7 @@ function MappaEventi({
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(timerCaricamento);
-      mappa.off("load", segnaMappaCaricata);
+      mappa.off("load", segnaStileCaricato);
       osservatore?.disconnect();
 
       if (popupApertoRef.current) {
@@ -829,7 +832,10 @@ function MappaEventi({
     );
     marcatoriRef.current.clear();
 
-    if (gruppiEventi.length === 0) return;
+    if (gruppiEventi.length === 0) {
+      setMarcatoriPronti(true);
+      return;
+    }
 
     let riapertura = null;
 
@@ -1011,7 +1017,42 @@ function MappaEventi({
     if (riapertura) {
       riapertura({ senzaCentrare: true });
     }
+
+    setMarcatoriPronti(true);
   }, [gruppiEventi, firmaGruppi]);
+
+  /*
+   * La pagina di caricamento resta finché non sono pronti tutti e tre:
+   * lo stile della mappa, i dati degli eventi e i loro segnaposto.
+   * Solo dopo due fotogrammi toglie la pagina, così i segnaposto sono
+   * già disegnati sulla mappa.
+   */
+  useEffect(() => {
+    if (
+      mappaCaricata ||
+      !stileCaricato ||
+      caricamentoEventi ||
+      !marcatoriPronti
+    ) {
+      return undefined;
+    }
+
+    let id = 0;
+
+    id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(() => {
+        mappaRef.current?.triggerRepaint();
+        setMappaCaricata(true);
+      });
+    });
+
+    return () => cancelAnimationFrame(id);
+  }, [
+    mappaCaricata,
+    stileCaricato,
+    caricamentoEventi,
+    marcatoriPronti
+  ]);
 
   /*
    * Cambio di categoria o di giorno: la mappa torna a inquadrare
@@ -1323,7 +1364,7 @@ function MappaEventi({
         aria-label="Mappa degli eventi"
       />
 
-      {!mappaCaricata && (
+      {(!mappaCaricata || caricamentoEventi) && (
         <div
           className="eventi-mappa-caricamento"
           role="status"

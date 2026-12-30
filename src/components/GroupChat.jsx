@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   arrayUnion,
   collection,
@@ -24,7 +25,8 @@ import {
   entraGruppoChat,
   inviaMessaggioGruppoChat,
   notificaMessaggioGruppo,
-  segnaFotoVistaGruppoChat
+  segnaFotoVistaGruppoChat,
+  segnalaMessaggioGruppoChat
 } from "../services/pushSender";
 
 /* Le foto in chat si eliminano da sole dopo 7 giorni. */
@@ -177,6 +179,57 @@ function GroupChat({
 
   const fondoRef = useRef(null);
   const inputRef = useRef(null);
+  const notificaRef = useRef({
+    timer: null,
+    eventId: "",
+    count: 0
+  });
+
+  /*
+   * Più messaggi inviati di seguito in pochi secondi diventano una
+   * sola notifica con il conteggio, invece di tante notifiche.
+   */
+  const programmaNotificaGruppo = (eventId) => {
+    const buffer = notificaRef.current;
+
+    buffer.count += 1;
+    buffer.eventId = eventId;
+
+    if (buffer.timer) return;
+
+    buffer.timer = setTimeout(() => {
+      const { count, eventId: ultimoEvento } =
+        notificaRef.current;
+
+      notificaRef.current = {
+        timer: null,
+        eventId: "",
+        count: 0
+      };
+
+      notificaMessaggioGruppo({
+        postId: group.id,
+        eventId: ultimoEvento,
+        tipo: "messaggio",
+        nome:
+          nickname || user?.displayName || "Utente",
+        conteggio: count
+      }).catch((erroreNotifica) => {
+        console.warn(
+          "Messaggio inviato, notifica non partita:",
+          erroreNotifica
+        );
+      });
+    }, 2500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (notificaRef.current.timer) {
+        clearTimeout(notificaRef.current.timer);
+      }
+    };
+  }, []);
 
   /*
    * I colori della chat vengono dall'immagine del gruppo: testata,
@@ -504,14 +557,44 @@ function GroupChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [group.id, dentro]);
 
-  /* Ogni nuovo messaggio porta la chat in fondo, come su WhatsApp. */
+  /*
+   * Ogni nuovo messaggio porta la chat in fondo, come su WhatsApp.
+   * Anche appena la chat si apre, dopo che il browser ha disegnato
+   * lo schermo intero.
+   */
   useEffect(() => {
     const fondo = fondoRef.current;
 
-    if (fondo) {
+    if (!fondo) return undefined;
+
+    const portaInFondo = () => {
       fondo.scrollTop = fondo.scrollHeight;
-    }
-  }, [messaggiVisibili.length]);
+    };
+
+    portaInFondo();
+
+    const id = requestAnimationFrame(portaInFondo);
+    const timer = setTimeout(portaInFondo, 120);
+
+    return () => {
+      cancelAnimationFrame(id);
+      clearTimeout(timer);
+    };
+  }, [messaggiVisibili.length, dentro]);
+
+  /*
+   * Mentre la chat è aperta la pagina sotto non scorre: così la chat
+   * resta sempre a tutto schermo, anche se si era scorso in basso.
+   */
+  useEffect(() => {
+    const overflowPrecedente = document.body.style.overflow;
+
+    document.body.style.overflow = "hidden";
+
+    return () => {
+      document.body.style.overflow = overflowPrecedente;
+    };
+  }, []);
 
   /* La chat si chiude anche con Esc. */
   useEffect(() => {
@@ -832,6 +915,18 @@ function GroupChat({
         }
       );
 
+      try {
+        await segnalaMessaggioGruppoChat({
+          groupId: group.id,
+          messageId: messaggio.id
+        });
+      } catch (erroreAvvisoAdmin) {
+        console.warn(
+          "Segnalazione salvata, avviso agli admin non partito:",
+          erroreAvvisoAdmin
+        );
+      }
+
       setAzioneId(null);
     } catch (erroreSegnala) {
       console.error(
@@ -878,17 +973,7 @@ function GroupChat({
         replyTo: rispostaA || null
       });
 
-      notificaMessaggioGruppo({
-        postId: group.id,
-        eventId: creato.id,
-        tipo: "messaggio",
-        nome: nomeMostrato
-      }).catch((erroreNotifica) => {
-        console.warn(
-          "Messaggio inviato, notifica non partita:",
-          erroreNotifica
-        );
-      });
+      programmaNotificaGruppo(creato.id);
 
       setTesto("");
       setEmojiAperte(false);
@@ -970,17 +1055,7 @@ function GroupChat({
         replyTo: rispostaA || null
       });
 
-      notificaMessaggioGruppo({
-        postId: group.id,
-        eventId: creato.id,
-        tipo: "messaggio",
-        nome: nomeMostrato
-      }).catch((erroreNotifica) => {
-        console.warn(
-          "Foto inviata, notifica non partita:",
-          erroreNotifica
-        );
-      });
+      programmaNotificaGruppo(creato.id);
 
       setFotoDaInviare(null);
       setTesto("");
@@ -997,7 +1072,7 @@ function GroupChat({
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="pannello-sfondo chat-sfondo"
       role="presentation"
@@ -1023,18 +1098,9 @@ function GroupChat({
           </span>
 
           <div className="chat-testa-testi">
-            <h2>{gruppoCorrente.name}</h2>
-            <small>
-              {permanente
-                ? `Gruppo permanente · ${
-                    giorniConservati > 0
-                      ? `messaggi eliminati dopo ${etichettaRetention(
-                          giorniConservati
-                        )}`
-                      : "messaggi sempre visibili"
-                  } · foto eliminate dopo 7 giorni`
-                : "Gruppo interno · foto eliminate dopo 7 giorni"}
-            </small>
+            <h2 title={gruppoCorrente.name}>
+              {gruppoCorrente.name}
+            </h2>
           </div>
 
           {giorniRimanenti !== null && (
@@ -1077,7 +1143,7 @@ function GroupChat({
               aria-label="Esci dal gruppo"
               onClick={esciDalGruppo}
             >
-              🚪 Esci
+              🚪
             </button>
           )}
 
@@ -1533,25 +1599,6 @@ function GroupChat({
           >
             <button
               type="button"
-              className="chat-emoji-btn chat-foto-btn"
-              aria-label="Invia una foto"
-              title="Invia una foto"
-              disabled={fotoInInvio}
-              onClick={() => fotoInputRef.current?.click()}
-            >
-              🖼️
-            </button>
-
-            <input
-              ref={fotoInputRef}
-              type="file"
-              accept="image/*"
-              className="chat-file-input"
-              onChange={scegliFoto}
-            />
-
-            <button
-              type="button"
               className="chat-emoji-btn"
               aria-label="Emoji"
               aria-expanded={emojiAperte}
@@ -1562,21 +1609,54 @@ function GroupChat({
               😊
             </button>
 
-            <input
-              ref={inputRef}
-              type="text"
-              className="chat-input"
-              value={testo}
-              maxLength={500}
-              placeholder={
-                fotoDaInviare
-                  ? "Aggiungi una didascalia (facoltativa)"
-                  : "Scrivi un messaggio"
-              }
-              onChange={(evento) =>
-                setTesto(evento.target.value)
-              }
-            />
+            <div className="chat-barra-scrivi">
+              <input
+                ref={inputRef}
+                type="text"
+                className="chat-input"
+                value={testo}
+                maxLength={500}
+                placeholder={
+                  fotoDaInviare
+                    ? "Aggiungi una didascalia (facoltativa)"
+                    : "Scrivi un messaggio"
+                }
+                onChange={(evento) =>
+                  setTesto(evento.target.value)
+                }
+              />
+
+              <button
+                type="button"
+                className="chat-foto-barra"
+                aria-label="Aggiungi una foto"
+                title="Aggiungi una foto"
+                disabled={fotoInInvio}
+                onClick={() => fotoInputRef.current?.click()}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="22"
+                  height="22"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21.44 11.05l-8.49 8.49a5.66 5.66 0 0 1-8-8l8.49-8.49a3.77 3.77 0 0 1 5.34 5.34l-8.49 8.49a1.89 1.89 0 0 1-2.67-2.67l7.78-7.78" />
+                </svg>
+              </button>
+
+              <input
+                ref={fotoInputRef}
+                type="file"
+                accept="image/*"
+                className="chat-file-input"
+                onChange={scegliFoto}
+              />
+            </div>
 
             <button
               type="submit"
@@ -1798,7 +1878,8 @@ function GroupChat({
         )}
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

@@ -481,7 +481,8 @@ export const notificaMessaggioGruppo = async ({
   postId,
   eventId,
   tipo = "messaggio",
-  nome = ""
+  nome = "",
+  conteggio = 1
 }) => {
   if (
     !postId ||
@@ -504,7 +505,11 @@ export const notificaMessaggioGruppo = async ({
       nome:
         typeof nome === "string"
           ? nome.slice(0, 60)
-          : ""
+          : "",
+      conteggio: Math.min(
+        50,
+        Math.max(1, Number(conteggio) || 1)
+      )
     }
   );
 };
@@ -627,4 +632,20 @@ export const segnaFotoVistaGruppoChat = async ({
     groupId: String(groupId || ""),
     messageId: String(messageId || "")
   });
+};
+
+/* Segnalazione di un messaggio in chat: avvisa gli admin. */
+export const segnalaMessaggioGruppoChat = async ({
+  groupId,
+  messageId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/segnala", {
+    groupId: String(groupId || ""),
+    messageId: String(messageId || "")
+  });
+};
+
+/* Spotted approvati per l'accesso Muse (il Worker controlla il ruolo). */
+export const spottedMuse = async () => {
+  return eseguiRichiestaWorker("/muse/spotted", {});
 };
