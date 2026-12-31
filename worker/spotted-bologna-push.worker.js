@@ -17896,7 +17896,7 @@ function coordinateVicineBologna(lat, lon) {
  * geocodifica trovano prima la via o il nome del posto da solo.
  */
 const PAROLE_VIA_EVENTI =
-  "Via|Viale|Piazza|Piazzale|Strada|Vicolo|Corso|Largo|Rotonda|Passaggio|Salita|Discesa|Borgo|Lungoreno";
+  "Via|Viale|Piazza|Piazzetta|Piazzale|Strada|Vicolo|Corso|Largo|Rotonda|Passaggio|Salita|Discesa|Borgo|Lungoreno|Lungomuro|Stradello";
 
 function variantiLuogo(luogo) {
   const pulito = String(luogo || "")
@@ -17906,16 +17906,31 @@ function variantiLuogo(luogo) {
 
   if (pulito.length < 3) return [];
 
+  const paroleVia = new RegExp(
+    `\\b(?:${PAROLE_VIA_EVENTI})\\b`,
+    "i"
+  );
+  const sembraVia = (testo) =>
+    paroleVia.test(String(testo || ""));
+  const stripCivic = (testo) =>
+    String(testo || "")
+      .replace(/\s+\d+\s*(?:\/\s*[A-Za-z0-9]+)?\s*$/, "")
+      .trim();
   const parti = pulito
     .split(",")
     .map((parte) => parte.trim())
     .filter(Boolean);
-  const varianti = [pulito];
+  const varianti = [];
 
   const aggiungi = (valore) => {
-    const testo = String(valore || "").trim();
+    const testo = String(valore || "")
+      .replace(/\s+/g, " ")
+      .replace(/\s*,\s*/g, ", ")
+      .replace(/^,\s*|,\s*$/g, "")
+      .trim();
 
-    if (testo.length < 3) return;
+    if (testo.length < 3 || testo.length > 140) return;
+    if (/^bologna,\s*bologna$/i.test(testo)) return;
 
     const minuscolo = testo.toLowerCase();
 
@@ -17929,10 +17944,6 @@ function variantiLuogo(luogo) {
 
     varianti.push(testo);
   };
-  const sembraVia = (testo) =>
-    new RegExp(`\\b(?:${PAROLE_VIA_EVENTI})\\b`, "i").test(
-      String(testo || "")
-    );
   const ultima = parti[parti.length - 1] || "";
   const quartiereBologna =
     parti.length >= 2 &&
@@ -17946,67 +17957,209 @@ function variantiLuogo(luogo) {
     !sembraVia(ultima)
       ? ultima
       : "Bologna";
+  const stripIniziali = (via) => {
+    const parole = String(via || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .split(" ");
+
+    if (parole.length < 3) return "";
+
+    const senzaIniziale = parole.filter(
+      (parola, indice) =>
+        !(indice > 0 && /^[A-Za-z]\.$/.test(parola))
+    );
+
+    return senzaIniziale.length < parole.length
+      ? senzaIniziale.join(" ")
+      : "";
+  };
+  const scambiaIacopo = (testo) => {
+    const valore = String(testo || "");
+
+    if (/\bJacopo\b/i.test(valore)) {
+      return valore.replace(/\bJacopo\b/gi, "Iacopo");
+    }
+
+    if (/\bIacopo\b/i.test(valore)) {
+      return valore.replace(/\bIacopo\b/gi, "Jacopo");
+    }
+
+    return "";
+  };
+  const versioniVia = (via) => {
+    const versioni = [];
+    const aggiungiVersione = (voce) => {
+      const testo = String(voce || "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (
+        !testo ||
+        versioni.some(
+          (altra) => altra.toLowerCase() === testo.toLowerCase()
+        )
+      ) {
+        return;
+      }
+
+      versioni.push(testo);
+    };
+    const base = String(via || "").replace(/\s+/g, " ").trim();
+    const senzaIniziali = stripIniziali(base);
+    const alias = scambiaIacopo(base);
+    const senzaNumero = stripCivic(base);
+    const senzaInizialiNumero = senzaIniziali
+      ? stripCivic(senzaIniziali)
+      : "";
+    const aliasNumero = alias ? stripCivic(alias) : "";
+
+    /*
+     * Si provano subito le varianti che correggono iniziali e
+     * grafie diffuse a Bologna (es. «Via B. Cavalieri» e
+     * «Via Iacopo Barozzi»).
+     */
+    [
+      base,
+      senzaIniziali,
+      alias,
+      senzaNumero,
+      senzaInizialiNumero,
+      aliasNumero
+    ].forEach(aggiungiVersione);
+
+    return versioni;
+  };
+  const aggiungiVia = (testo) => {
+    const ripulito = String(testo || "")
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const trovata = new RegExp(
+      `\\b((?:${PAROLE_VIA_EVENTI})\\s+[^,;()]+)`,
+      "i"
+    ).exec(ripulito);
+
+    if (!trovata) return;
+
+    const via = trovata[1].replace(/\s+/g, " ").trim();
+
+    versioniVia(via).forEach((voce) => {
+      aggiungi(`${voce}, ${citta}`);
+
+      if (citta.toLowerCase() !== "bologna") {
+        aggiungi(`${voce}, Bologna`);
+      }
+    });
+  };
 
   /*
-   * Se nel luogo c'e' una via (via, viale, piazza...), si prova a
-   * cercarla subito da sola: e' il caso piu' frequente di un locale
-   * che la mappa non trova.
+   * Si parte dal testo intero (Photon lo usa bene quando c'e' il
+   * nome del locale), poi si tolgono parentesi e descrizioni e si
+   * prova la via da sola. Ogni variante utile viene aggiunta una
+   * volta sola.
    */
-  const regexVia = new RegExp(
-    `\\b((?:${PAROLE_VIA_EVENTI})\\s+[^,;]+)`,
-    "i"
-  );
-  const trovataVia = regexVia.exec(pulito);
-  const via = trovataVia
-    ? trovataVia[1].replace(/\s+/g, " ").trim()
-    : "";
+  const senzaParentesi = pulito
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+,/g, ",")
+    .trim();
 
-  if (via) {
-    const viaSenzaNumero = via
-      .replace(/\s+\d+\s*(\/.*)?$/, "")
-      .trim();
-
-    aggiungi(`${via}, ${citta}`);
-
-    if (viaSenzaNumero && viaSenzaNumero !== via) {
-      aggiungi(`${viaSenzaNumero}, ${citta}`);
-    }
-
-    if (citta.toLowerCase() !== "bologna") {
-      aggiungi(`${via}, Bologna`);
-    }
+  aggiungi(pulito);
+  if (senzaParentesi && senzaParentesi !== pulito) {
+    aggiungi(senzaParentesi);
   }
 
-  if (parti.length >= 3) {
-    const viaParte = parti[parti.length - 2];
-    const nome = parti[0];
-    const nomePulito = nome
-      .replace(/\s*\([^)]*\)/g, "")
+  aggiungiVia(pulito);
+  if (senzaParentesi && senzaParentesi !== pulito) {
+    aggiungiVia(senzaParentesi);
+  }
+
+  const segmenti = [];
+  parti.forEach((parte) => {
+    const senza = parte
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!senza) return;
+
+    segmenti.push(senza);
+
+    if (/\s+[–—]\s+|\s+-\s+/.test(senza)) {
+      senza
+        .split(/\s+[–—]\s+|\s+-\s+/)
+        .map((voce) => voce.trim())
+        .filter(Boolean)
+        .forEach((voce) => segmenti.push(voce));
+    }
+
+    /*
+     * La barra separa due locali solo se ha spazi attorno:
+     * «25/2» o «7/c» sono numeri civici e restano uniti.
+     */
+    if (/\s+\/\s+/.test(senza)) {
+      senza
+        .split(/\s+\/\s+/)
+        .map((voce) => voce.trim())
+        .filter(Boolean)
+        .forEach((voce) => segmenti.push(voce));
+    }
+  });
+
+  segmenti.forEach((testo) => {
+    if (sembraVia(testo)) {
+      aggiungiVia(testo);
+
+      const soloVia = testo
+        .replace(/\([^)]*\)/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (soloVia.length >= 3) aggiungi(soloVia);
+
+      const viaSenzaNumero = stripCivic(soloVia);
+
+      if (viaSenzaNumero && viaSenzaNumero !== soloVia) {
+        aggiungi(viaSenzaNumero);
+      }
+
+      return;
+    }
+
+    const nome = testo
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\s+/g, " ")
       .replace(/\s+[–-]\s+.*$/, "")
       .trim();
-    const viaSenzaNumero = viaParte
-      .replace(/\s+\d+\s*(\/.*)?$/, "")
-      .trim();
 
-    aggiungi(`${viaParte}, ${citta}`);
-    aggiungi(`${nome}, ${citta}`);
-    if (nomePulito && nomePulito !== nome) {
-      aggiungi(`${nomePulito}, ${citta}`);
-    }
-    if (viaSenzaNumero && viaSenzaNumero !== viaParte) {
-      aggiungi(`${viaSenzaNumero}, ${citta}`);
-    }
-  } else if (parti.length === 2) {
-    const nome = parti[0];
-
-    if (nome && !sembraVia(nome)) {
+    if (nome.length >= 3) {
       aggiungi(`${nome}, ${citta}`);
+
+      if (!/^bologna\b/i.test(nome)) {
+        aggiungi(nome);
+      }
+    }
+  });
+
+  if (parti.length >= 3) {
+    const viaParte = parti[parti.length - 2]
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const viaSenzaNumero = stripCivic(viaParte);
+
+    if (viaParte.length >= 3) {
+      aggiungi(`${viaParte}, ${citta}`);
+      if (viaSenzaNumero && viaSenzaNumero !== viaParte) {
+        aggiungi(`${viaSenzaNumero}, ${citta}`);
+      }
     }
   } else if (parti.length === 1) {
     aggiungi(`${pulito}, Bologna`);
   }
 
-  return varianti;
+  return varianti.slice(0, 10);
 }
 
 function leggiCacheGeocodifica(chiave) {
@@ -18208,19 +18361,24 @@ function scegliRisultatoNominatim(elementi, cittaAttesa) {
   if (candidati.length === 0) return null;
 
   const attesa = testoNormalizzatoGeocodifica(cittaAttesa);
+  let scelti = candidati;
 
   if (attesa) {
-    const corrisponde = candidati.find(
+    const corrispondenti = candidati.filter(
       (candidato) =>
         candidato.comune &&
         (candidato.comune.includes(attesa) ||
           attesa.includes(candidato.comune))
     );
 
-    if (corrisponde) return corrisponde;
+    if (corrispondenti.length > 0) {
+      scelti = corrispondenti;
+    }
   }
 
-  return candidati.reduce((migliore, candidato) =>
+  /* Tra i risultati del comune giusto si prende il piu' vicino a
+     Bologna: cosi' una via omonima lontana non vince. */
+  return scelti.reduce((migliore, candidato) =>
     candidato.distanza < migliore.distanza ? candidato : migliore
   );
 }
@@ -18295,7 +18453,373 @@ async function geocodificaConNominatim(testo, cittaAttesa) {
   return { errore: true };
 }
 
-async function geocodificaEventoLuogo(luogo) {
+const COLLEZIONE_LUOGHI_APPRESI = "luoghiEventi";
+
+function testoChiaveLuogo(luogo) {
+  return testoNormalizzatoGeocodifica(luogo)
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/* ID stabile del luogo: stesso testo, stesso documento Firestore. */
+function idLuogoAppreso(luogo) {
+  const chiave = testoChiaveLuogo(luogo);
+  let hash = 2166136261;
+
+  for (let indice = 0; indice < chiave.length; indice += 1) {
+    hash ^= chiave.charCodeAt(indice);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  const slug = chiave.replace(/\s+/g, "-").slice(0, 48) || "luogo";
+  return `l_${slug}_${(hash >>> 0).toString(36)}`;
+}
+
+/*
+ * Luoghi gia' risolti in passato: la AI li usa come esempi e il
+ * geocodificatore li riusa subito per gli eventi con lo stesso
+ * testo, senza rifare tutte le ricerche.
+ */
+async function leggiLuoghiAppresi({ env, accessToken }) {
+  const mappa = new Map();
+
+  if (!env || !accessToken) return mappa;
+
+  try {
+    const documenti = await leggiCollezioneConServiceAccount({
+      env,
+      accessToken,
+      percorso: COLLEZIONE_LUOGHI_APPRESI
+    });
+
+    (Array.isArray(documenti) ? documenti : []).forEach(
+      (documento) => {
+        const campi = documento?.fields || {};
+        const luogo = String(
+          valoreFirestore(campi.luogo) || ""
+        ).trim();
+        const indirizzo = String(
+          valoreFirestore(campi.indirizzo) || ""
+        ).trim();
+        const lat = Number(valoreFirestore(campi.lat));
+        const lon = Number(valoreFirestore(campi.lon));
+
+        if (!luogo || !coordinateVicineBologna(lat, lon)) return;
+
+        mappa.set(testoChiaveLuogo(luogo), {
+          luogo,
+          indirizzo,
+          lat,
+          lon,
+          fonte: String(
+            valoreFirestore(campi.fonte) || "appreso"
+          ),
+          appreso: true
+        });
+      }
+    );
+  } catch (errore) {
+    console.warn(
+      "Luoghi appresi non letti:",
+      errore?.message || errore
+    );
+  }
+
+  return mappa;
+}
+
+async function salvaLuogoAppreso({
+  env,
+  accessToken,
+  luogo,
+  risultato
+}) {
+  if (!env || !accessToken || !luogo || !risultato) return;
+
+  const lat = Number(risultato.lat);
+  const lon = Number(risultato.lon);
+  const fonte = String(risultato.fonte || "");
+  const chiave = testoChiaveLuogo(luogo);
+
+  if (
+    chiave.length < 3 ||
+    !coordinateVicineBologna(lat, lon) ||
+    !fonte ||
+    fonte === "ai" ||
+    fonte === "appreso"
+  ) {
+    return;
+  }
+
+  try {
+    await scriviDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso:
+        `${COLLEZIONE_LUOGHI_APPRESI}/` +
+        idLuogoAppreso(luogo),
+      fields: {
+        luogo: { stringValue: luogo.slice(0, 200) },
+        chiave: { stringValue: chiave.slice(0, 200) },
+        indirizzo: {
+          stringValue: String(
+            risultato.indirizzo || luogo
+          ).slice(0, 200)
+        },
+        lat: numeroEventoFirestore(lat),
+        lon: numeroEventoFirestore(lon),
+        fonte: { stringValue: fonte.slice(0, 40) },
+        aggiornatoIl: {
+          stringValue: new Date().toISOString()
+        }
+      }
+    });
+  } catch (errore) {
+    console.warn(
+      "Luogo appreso non salvato:",
+      errore?.message || errore
+    );
+  }
+}
+
+function estraiJsonLuogoIA(testo) {
+  const pulito = String(testo || "")
+    .replace(/```json|```/gi, "")
+    .trim();
+  const inizio = pulito.indexOf("{");
+  const fine = pulito.lastIndexOf("}");
+
+  if (inizio < 0 || fine <= inizio) return null;
+
+  try {
+    const letto = JSON.parse(pulito.slice(inizio, fine + 1));
+    return letto && typeof letto === "object" ? letto : null;
+  } catch (errore) {
+    return null;
+  }
+}
+
+/*
+ * Chiede alla AI di capire il luogo scritto male o incompleto:
+ * restituisce un indirizzo pulito da verificare sulla mappa. Non ci
+ * si fida delle coordinate inventate dalla AI: prima si cercano
+ * l'indirizzo e il locale con Photon e Nominatim.
+ */
+async function chiediLuogoAIA({ env, luogo, esempi = [] }) {
+  if (!env?.AI || typeof env.AI.run !== "function") return null;
+
+  const modello =
+    env.AI_MODEL || AI_MODELLO_PREDEFINITO;
+  const esempiTesto = (Array.isArray(esempi) ? esempi : [])
+    .filter(
+      (voce) =>
+        voce &&
+        voce.luogo &&
+        (voce.indirizzo || Number.isFinite(Number(voce.lat)))
+    )
+    .slice(-20)
+    .map((voce) => {
+      const dove = voce.indirizzo
+        ? String(voce.indirizzo).slice(0, 140)
+        : `${voce.lat}, ${voce.lon}`;
+      return `- «${String(voce.luogo).slice(0, 100)}» → ${dove}`;
+    })
+    .join("\n");
+  const messaggioSistema = [
+    "Sei l'assistente che corregge i luoghi degli eventi di Spotted Bologna per la mappa.",
+    "Ricevi il testo del luogo scritto nell'evento (può contenere nome del locale, via, descrizioni o errori). Devi indicare l'indirizzo reale o il punto più preciso a Bologna o provincia.",
+    "Regole:",
+    "- Se il testo contiene una via, piazza, viale, piazzetta, largo o simili, mantienila e togli solo il rumore (nome dell'evento, «ritrovo», «arrivo», parentesi, doppioni).",
+    "- Se c'è solo il nome di un locale noto, usa la tua conoscenza per ricavarne l'indirizzo; se non sei sicuro lascia confidenza bassa.",
+    "- Non inventare indirizzi o numeri civici. Per luoghi generici come «Bologna (sedi varie)» usa il centro di Bologna.",
+    "- Usa prima gli esempi di luoghi già risolti qui sotto, quando il testo è uguale o simile.",
+    '- Rispondi SOLO con JSON valido: {"indirizzo":"...","lat":44.49,"lon":11.34,"confidenza":"alta|media|bassa"}. I numeri devono essere decimali con il punto.',
+    esempiTesto
+      ? `Esempi di luoghi già risolti:\n${esempiTesto}`
+      : ""
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  try {
+    const risultato = await conTimeout(
+      env.AI.run(modello, {
+        messages: [
+          { role: "system", content: messaggioSistema },
+          {
+            role: "user",
+            content: `Luogo dell'evento: «${String(luogo || "").slice(0, 140)}»`
+          }
+        ],
+        temperature: 0,
+        max_tokens: 350,
+        response_format: { type: "json_object" }
+      }),
+      "Workers AI luoghi",
+      15000
+    );
+    const contenuto =
+      typeof risultato === "string"
+        ? risultato
+        : typeof risultato?.response === "string"
+        ? risultato.response
+        : Array.isArray(risultato?.choices?.[0]?.message?.content)
+        ? risultato.choices[0].message.content
+            .map((parte) =>
+              typeof parte === "string"
+                ? parte
+                : parte?.text || ""
+            )
+            .join("")
+        : String(risultato?.choices?.[0]?.message?.content || "");
+    const letto = estraiJsonLuogoIA(contenuto);
+
+    if (!letto) return null;
+
+    const indirizzo = String(
+      letto.indirizzo || letto.luogo || ""
+    )
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
+    const lat = Number(letto.lat);
+    const lon = Number(letto.lon);
+
+    return {
+      indirizzo,
+      lat: Number.isFinite(lat) ? lat : null,
+      lon: Number.isFinite(lon) ? lon : null,
+      confidenza: String(letto.confidenza || "").toLowerCase(),
+      modello
+    };
+  } catch (errore) {
+    console.warn(
+      "Luogo IA non risolto:",
+      errore?.message || errore
+    );
+    return null;
+  }
+}
+
+async function risolviLuogoConIA({
+  env,
+  accessToken,
+  luogo,
+  esempi = []
+}) {
+  const risposta = await chiediLuogoAIA({
+    env,
+    luogo,
+    esempi
+  });
+
+  if (!risposta) return null;
+
+  if (accessToken) {
+    try {
+      await registraUsoAI({
+        env,
+        accessToken,
+        fornitore: "Workers AI",
+        funzione: "Luoghi eventi",
+        modello: risposta.modello || AI_MODELLO_PREDEFINITO
+      });
+    } catch (errore) {
+      // Il conteggio uso non deve bloccare la mappa.
+    }
+  }
+
+  let risultato = null;
+  const indirizzo = risposta.indirizzo;
+
+  if (indirizzo.length >= 3) {
+    const variantiIndirizzo = variantiLuogo(indirizzo);
+    const iniziaConVia = new RegExp(
+      `^(?:${PAROLE_VIA_EVENTI})\\b`,
+      "i"
+    );
+    const conVia = variantiIndirizzo.filter((voce) =>
+      iniziaConVia.test(voce)
+    );
+    const baseProve =
+      conVia.length > 0 ? conVia : variantiIndirizzo;
+    const prove = [];
+
+    [indirizzo, ...baseProve].forEach((voce) => {
+      const testo = String(voce || "").trim();
+
+      if (
+        testo.length >= 3 &&
+        !prove.some(
+          (altra) => altra.toLowerCase() === testo.toLowerCase()
+        )
+      ) {
+        prove.push(testo);
+      }
+    });
+
+    for (const prova of prove.slice(0, 2)) {
+      const esito = await geocodificaConPhoton(prova);
+
+      if (esito?.errore) break;
+
+      if (esito) {
+        risultato = {
+          lat: esito.lat,
+          lon: esito.lon,
+          fonte: "ai+photon",
+          indirizzo
+        };
+        break;
+      }
+    }
+
+    if (!risultato) {
+      const parti = indirizzo
+        .split(",")
+        .map((parte) => parte.trim())
+        .filter(Boolean);
+      const cittaAttesa =
+        parti.length >= 2
+          ? parti[parti.length - 1]
+          : "Bologna";
+
+      for (const prova of prove.slice(0, 2)) {
+        const esito = await geocodificaConNominatim(
+          prova,
+          cittaAttesa
+        );
+
+        if (esito?.errore) break;
+
+        if (esito) {
+          risultato = {
+            lat: esito.lat,
+            lon: esito.lon,
+            fonte: "ai+nominatim",
+            indirizzo
+          };
+          break;
+        }
+      }
+    }
+  }
+
+  /*
+   * Le coordinate dette dalla AI non si usano mai da sole: contano
+   * solo se una mappa trova l'indirizzo. Cosi' un luogo non si sposta
+   * nel posto sbagliato.
+   */
+  return risultato;
+}
+
+async function geocodificaEventoLuogo(luogo, opzioni = {}) {
+  const {
+    env = null,
+    accessToken = "",
+    luoghiAppresi = null
+  } = opzioni;
   const pulito = String(luogo || "")
     .replace(/\s+/g, " ")
     .trim()
@@ -18303,10 +18827,36 @@ async function geocodificaEventoLuogo(luogo) {
 
   if (pulito.length < 3) return null;
 
+  /* Eventi in tutta la citta' o in sedi varie: punto sul centro. */
+  if (
+    /\b(?:sedi\s+varie|varie\s+sedi|luoghi\s+vari|in\s+vari\s+luoghi|tutta\s+la\s+citt[aà])\b/i.test(
+      pulito
+    )
+  ) {
+    return {
+      lat: GEOCODIFICA_BOLOGNA.lat,
+      lon: GEOCODIFICA_BOLOGNA.lon,
+      fonte: "citta",
+      indirizzo: "Bologna"
+    };
+  }
+
   const chiave = pulito.toLowerCase();
   const inCache = leggiCacheGeocodifica(chiave);
 
   if (inCache) return inCache;
+
+  if (luoghiAppresi && typeof luoghiAppresi.get === "function") {
+    const appreso = luoghiAppresi.get(testoChiaveLuogo(pulito));
+
+    if (appreso) {
+      return {
+        ...appreso,
+        fonte: appreso.fonte || "appreso",
+        appreso: true
+      };
+    }
+  }
 
   const varianti = variantiLuogo(pulito);
 
@@ -18315,7 +18865,7 @@ async function geocodificaEventoLuogo(luogo) {
   let risultato = null;
   let photonBloccato = false;
 
-  /* Prima Photon, dalla versione completa alle piu' corte (max 4). */
+  /* Prima Photon, dal testo intero alle versioni piu' corte. */
   for (const variante of varianti.slice(0, 4)) {
     if (photonBloccato) break;
 
@@ -18327,7 +18877,8 @@ async function geocodificaEventoLuogo(luogo) {
       risultato = {
         lat: esito.lat,
         lon: esito.lon,
-        fonte: "photon"
+        fonte: "photon",
+        indirizzo: variante
       };
       break;
     }
@@ -18345,10 +18896,17 @@ async function geocodificaEventoLuogo(luogo) {
       .filter(Boolean);
     const cittaAttesa =
       parti.length >= 2 ? parti[parti.length - 1] : "";
-    const perNominatim =
-      varianti.length > 1
-        ? [...varianti.slice(1), varianti[0]]
-        : varianti;
+    const iniziaConVia = new RegExp(
+      `^(?:${PAROLE_VIA_EVENTI})\\b`,
+      "i"
+    );
+    const conVia = varianti.filter((variante) =>
+      iniziaConVia.test(variante)
+    );
+    const senzaVia = varianti.filter(
+      (variante) => !conVia.includes(variante)
+    );
+    const perNominatim = [...conVia, ...senzaVia];
 
     for (const variante of perNominatim.slice(0, 2)) {
       const esito = await geocodificaConNominatim(
@@ -18362,15 +18920,47 @@ async function geocodificaEventoLuogo(luogo) {
         risultato = {
           lat: esito.lat,
           lon: esito.lon,
-          fonte: "nominatim"
+          fonte: "nominatim",
+          indirizzo: variante
         };
         break;
       }
     }
   }
 
+  /* Ultima riserva: la AI capisce il luogo e propone un indirizzo. */
+  if (!risultato && env?.AI && typeof env.AI.run === "function") {
+    const esempi = luoghiAppresi
+      ? [...luoghiAppresi.values()]
+      : [];
+
+    try {
+      risultato = await risolviLuogoConIA({
+        env,
+        accessToken,
+        luogo: pulito,
+        esempi
+      });
+    } catch (errore) {
+      console.warn(
+        "Luogo non risolto dalla AI:",
+        errore?.message || errore
+      );
+      risultato = null;
+    }
+  }
+
   if (risultato) {
     scriviCacheGeocodifica(chiave, risultato);
+
+    if (accessToken && risultato.fonte !== "appreso") {
+      await salvaLuogoAppreso({
+        env,
+        accessToken,
+        luogo: pulito,
+        risultato
+      });
+    }
   }
 
   return risultato;
@@ -18388,12 +18978,12 @@ async function geocodificaEventiMancanti({
   riprova = false
 }) {
   /*
-   * Al massimo 6 eventi per richiesta: ognuno puo' fare fino a 6
-   * ricerche, cosi' restiamo sotto il limite di 50 subrequest del
-   * Worker (contando lettura e scrittura Firestore).
+   * Al massimo 4 eventi per richiesta: ognuno puo' fare piu'
+   * ricerche (anche con la AI), cosi' restiamo sotto il limite di 50
+   * subrequest del Worker contando letture e scritture Firestore.
    */
   const quanti = Math.min(
-    6,
+    4,
     Math.max(1, Math.trunc(Number(limite) || 10))
   );
   const documenti =
@@ -18423,17 +19013,31 @@ async function geocodificaEventiMancanti({
       Number.isFinite(Number(evento.luogoLat)) &&
       Number.isFinite(Number(evento.luogoLon));
 
+    const aggiornatoIl = Date.parse(
+      String(evento.updatedAt || evento.createdAt || "")
+    );
+    const vecchio =
+      !Number.isFinite(aggiornatoIl) ||
+      adesso.getTime() - aggiornatoIl > 3 * 24 * 60 * 60 * 1000;
+
     if (riprova) {
-      return !haCoordinate && luogoTesto.length >= 3;
+      return (
+        luogoTesto.length >= 3 &&
+        (!haCoordinate || Boolean(nonTrovato))
+      );
     }
 
     return (
       !haCoordinate &&
       luogoTesto.length >= 3 &&
-      nonTrovato !== luogoTesto
+      (nonTrovato !== luogoTesto || vecchio)
     );
   });
   const elenco = daAggiornare.slice(0, quanti);
+  const luoghiAppresi = await leggiLuoghiAppresi({
+    env,
+    accessToken
+  });
   const posizioni = new Array(elenco.length).fill(null);
   let prossimo = 0;
   const lavoratori = Array.from(
@@ -18445,7 +19049,8 @@ async function geocodificaEventiMancanti({
 
         try {
           posizioni[indice] = await geocodificaEventoLuogo(
-            elenco[indice].luogo
+            elenco[indice].luogo,
+            { env, accessToken, luoghiAppresi }
           );
         } catch (errore) {
           posizioni[indice] = null;
@@ -18529,7 +19134,7 @@ async function geocodificaEventiMancanti({
   };
 }
 
-const GEOCODIFICA_AUTOMATICA_LIMITE = 6;
+const GEOCODIFICA_AUTOMATICA_LIMITE = 4;
 
 /*
  * Salva le coordinate degli eventi nuovi a piccoli blocchi, a ogni
@@ -19243,7 +19848,9 @@ export default {
           );
         }
 
-        const risultato = await geocodificaEventoLuogo(luogo);
+        const risultato = await geocodificaEventoLuogo(luogo, {
+          env
+        });
 
         if (!risultato) {
           return rispostaJson(
@@ -19619,10 +20226,21 @@ export default {
         const haCoordinate =
           campi.luogoLat &&
           !("nullValue" in campi.luogoLat);
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
 
         if (!haCoordinate && luogoTesto.length >= 3) {
+          const luoghiAppresi = await leggiLuoghiAppresi({
+            env,
+            accessToken
+          });
           const posizione = await geocodificaEventoLuogo(
-            luogoTesto
+            luogoTesto,
+            { env, accessToken, luoghiAppresi }
           );
 
           campi.luogoLat = numeroEventoFirestore(
@@ -19638,14 +20256,22 @@ export default {
           };
         } else {
           campi.luogoNonTrovato = { stringValue: "" };
+
+          if (haCoordinate && luogoTesto.length >= 3) {
+            await salvaLuogoAppreso({
+              env,
+              accessToken,
+              luogo: luogoTesto,
+              risultato: {
+                lat: valoreFirestore(campi.luogoLat),
+                lon: valoreFirestore(campi.luogoLon),
+                fonte: "manuale",
+                indirizzo: luogoTesto
+              }
+            });
+          }
         }
 
-        const serviceAccount = JSON.parse(
-          env.FIREBASE_SERVICE_ACCOUNT
-        );
-        const accessToken = await ottieniAccessToken(
-          serviceAccount
-        );
         const amministratore =
           controllo.profilo?.role === "admin";
         const adesso = new Date().toISOString();
