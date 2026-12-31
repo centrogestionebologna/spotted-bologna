@@ -24871,6 +24871,9 @@ if (
         }
 
         const adesso = new Date().toISOString();
+        const clientId = String(corpo.clientId || "")
+          .trim()
+          .slice(0, 80);
         let fields;
 
         if (tipo === "messaggio") {
@@ -24947,6 +24950,10 @@ if (
             createdAt: { stringValue: adesso },
             replyTo
           };
+
+          if (clientId) {
+            fields.clientId = { stringValue: clientId };
+          }
 
           if (foto) {
             fields.photo = { stringValue: foto };

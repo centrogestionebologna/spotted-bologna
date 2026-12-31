@@ -55,6 +55,9 @@ const TESTO_INTRO =
 /* Ogni voce ha un simbolo diverso: il glifo dipende dal client. */
 const GLIFI = ["⚡", "🛰️", "💠", "🔹", "◈", "▮"];
 
+const nuovoIdFoglia = () =>
+  `foglia-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
 const creaClientId = () => {
   if (typeof window === "undefined") {
     return "fiume";
@@ -206,6 +209,7 @@ function RiverChat({
   onChiudi = null
 }) {
   const [messaggi, setMessaggi] = useState([]);
+  const [ottimistici, setOttimistici] = useState([]);
   const [adesso, setAdesso] = useState(() => Date.now());
   const [testo, setTesto] = useState("");
   const [invio, setInvio] = useState(false);
@@ -342,9 +346,35 @@ function RiverChat({
     });
   }, [messaggi]);
 
+  /*
+   * Le foglie appena inviate entrano subito nella corrente, senza
+   * aspettare il database, e restano finché non arriva quella vera.
+   */
+  const messaggiUniti = useMemo(() => {
+    if (ottimistici.length === 0) return messaggi;
+
+    const idPresenti = new Set(
+      messaggi.map((messaggio) => messaggio.id)
+    );
+    const localePresenti = new Set(
+      messaggi
+        .map((messaggio) => messaggio.clientMsgId)
+        .filter(Boolean)
+    );
+    const inAttesa = ottimistici.filter(
+      (messaggio) =>
+        !idPresenti.has(messaggio.id) &&
+        !localePresenti.has(messaggio.clientMsgId)
+    );
+
+    return inAttesa.length === 0
+      ? messaggi
+      : [...messaggi, ...inAttesa];
+  }, [messaggi, ottimistici]);
+
   const visibili = useMemo(
     () =>
-      messaggi
+      messaggiUniti
         .map((messaggio) => ({
           ...messaggio,
           eta: etaMessaggio(messaggio, adesso)
@@ -358,7 +388,7 @@ function RiverChat({
             messaggio.eta >= 0 && messaggio.eta < DURATA
         )
         .sort((prima, seconda) => seconda.eta - prima.eta),
-    [messaggi, adesso]
+    [messaggiUniti, adesso]
   );
 
   /* In chat i messaggi si leggono dal piu' vecchio al piu' recente. */
@@ -754,7 +784,7 @@ function RiverChat({
 
     const pulito = testo.trim().slice(0, CARATTERI_MASSIMI);
 
-    if (!pulito || invio) {
+    if (!pulito) {
       return;
     }
 
@@ -786,11 +816,31 @@ function RiverChat({
       return;
     }
 
-    setInvio(true);
+    const idLocale = nuovoIdFoglia();
+    const adessoInvio = Date.now();
+    const fogliaOttimistica = {
+      id: `temp-${idLocale}`,
+      clientId: clientIdRef.current,
+      clientMsgId: idLocale,
+      text: pulito,
+      createdAt: new Date(adessoInvio).toISOString(),
+      createdAtMs: adessoInvio,
+      authorId: user?.uid || "anonimo",
+      _pending: true
+    };
+
+    /* La foglia entra subito in acqua e il campo si svuota: si può
+       scrivere il messaggio successivo senza aspettare il database. */
+    setTesto("");
     setErrore("");
     setAvviso("");
-
-    const adessoInvio = Date.now();
+    setOttimistici((precedenti) => [
+      ...precedenti,
+      fogliaOttimistica
+    ]);
+    setAdesso(Date.now());
+    /* Il cursore resta in acqua: la tastiera non si chiude. */
+    inputRef.current?.focus({ preventScroll: true });
 
     try {
       const creato = await addDoc(
@@ -800,8 +850,17 @@ function RiverChat({
           createdAt: new Date(adessoInvio).toISOString(),
           createdAtMs: adessoInvio,
           authorId: user?.uid || "anonimo",
-          clientId: clientIdRef.current
+          clientId: clientIdRef.current,
+          clientMsgId: idLocale
         }
+      );
+
+      setOttimistici((precedenti) =>
+        precedenti.map((voce) =>
+          voce.clientMsgId === idLocale
+            ? { ...voce, id: creato.id }
+            : voce
+        )
       );
 
       registraEvento({
@@ -837,10 +896,15 @@ function RiverChat({
         );
       });
 
-      setTesto("");
-      setAdesso(Date.now());
-      /* Il cursore resta in acqua: la tastiera non si chiude. */
-      inputRef.current?.focus({ preventScroll: true });
+      /* Se l'aggiornamento in diretta tarda, la foglia resta
+         visibile lo stesso e non viene mostrata due volte. */
+      window.setTimeout(() => {
+        setOttimistici((precedenti) =>
+          precedenti.filter(
+            (voce) => voce.clientMsgId !== idLocale
+          )
+        );
+      }, 12000);
 
       /* La foglia si toglie dal fiume appena supera la foce. */
       window.setTimeout(() => {
@@ -854,11 +918,15 @@ function RiverChat({
         erroreInvio
       );
 
+      setOttimistici((precedenti) =>
+        precedenti.filter(
+          (voce) => voce.clientMsgId !== idLocale
+        )
+      );
+      setTesto((corrente) => corrente || pulito);
       setErrore(
         `Messaggio non inviato: ${erroreInvio.message}`
       );
-    } finally {
-      setInvio(false);
     }
   };
 
@@ -1386,22 +1454,18 @@ function RiverChat({
             type="submit"
             className="chat-wa-invia"
             aria-label="Invia il messaggio temporaneo"
-            disabled={invio || !testo.trim()}
+            disabled={!testo.trim()}
             onPointerDown={(evento) =>
               evento.preventDefault()
             }
           >
-            {invio ? (
-              "…"
-            ) : (
-              <svg
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-                fill="currentColor"
-              >
-                <path d="M3.4 20.4 21.2 12 3.4 3.6l2.5 6.8 9.1.9-9.1.9-2.5 8.2Z" />
-              </svg>
-            )}
+            <svg
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              fill="currentColor"
+            >
+              <path d="M3.4 20.4 21.2 12 3.4 3.6l2.5 6.8 9.1.9-9.1.9-2.5 8.2Z" />
+            </svg>
           </button>
         </form>
 
@@ -1850,19 +1914,15 @@ function RiverChat({
           type="submit"
           className="river-invia"
           aria-label="Invia il messaggio temporaneo"
-          disabled={invio || !testo.trim()}
+          disabled={!testo.trim()}
           onPointerDown={(evento) => evento.preventDefault()}
         >
-          {invio ? (
-            "…"
-          ) : (
-            <>
-              <span className="river-invia-parola">
-                Invia
-              </span>
-              <span className="river-invia-glifo">⚡</span>
-            </>
-          )}
+          <>
+            <span className="river-invia-parola">
+              Invia
+            </span>
+            <span className="river-invia-glifo">⚡</span>
+          </>
         </button>
       </form>
 

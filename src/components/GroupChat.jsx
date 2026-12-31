@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   arrayUnion,
@@ -62,6 +62,9 @@ const EMOJI = [
   "🤔", "😴", "🙃", "😇", "🥳", "😱", "🤯", "💪"
 ];
 
+const nuovoIdInvio = () =>
+  `m-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
 const oraMessaggio = (valore) => {
   const data = new Date(valore);
 
@@ -113,8 +116,8 @@ function GroupChat({
   retentionGiorni = 7
 }) {
   const [messaggi, setMessaggi] = useState([]);
+  const [ottimistici, setOttimistici] = useState([]);
   const [testo, setTesto] = useState("");
-  const [invio, setInvio] = useState(false);
   const [errore, setErrore] = useState("");
   const [emojiAperte, setEmojiAperte] = useState(false);
   const [profiloAperto, setProfiloAperto] = useState(null);
@@ -482,22 +485,52 @@ function GroupChat({
   /* Dentro la chat c'è solo chi ha messo like ed è membro del gruppo. */
   const dentro = Boolean(membro) && membroCaricato && puoEntrare;
 
-  /* Messaggi ancora visibili secondo la durata scelta dagli admin. */
-  const messaggiVisibili =
-    giorniConservati > 0
-      ? messaggi.filter((messaggio) => {
-          const quando = new Date(
-            messaggio.createdAt
-          ).getTime();
+  /*
+   * Messaggi ancora visibili secondo la durata scelta dagli admin.
+   * I messaggi appena inviati compaiono subito, prima della risposta
+   * del Worker, e spariscono da qui quando arrivano quelli veri.
+   */
+  const messaggiVisibili = useMemo(() => {
+    const base =
+      giorniConservati > 0
+        ? messaggi.filter((messaggio) => {
+            const quando = new Date(
+              messaggio.createdAt
+            ).getTime();
 
-          return (
-            !Number.isFinite(quando) ||
-            quando >=
-              Date.now() -
-                giorniConservati * 24 * 60 * 60 * 1000
-          );
-        })
-      : messaggi;
+            return (
+              !Number.isFinite(quando) ||
+              quando >=
+                Date.now() -
+                  giorniConservati * 24 * 60 * 60 * 1000
+            );
+          })
+        : messaggi;
+
+    if (ottimistici.length === 0) return base;
+
+    const idPresenti = new Set(
+      messaggi.map((messaggio) => messaggio.id)
+    );
+    const clientPresenti = new Set(
+      messaggi
+        .map((messaggio) => messaggio.clientId)
+        .filter(Boolean)
+    );
+    const inAttesa = ottimistici.filter(
+      (messaggio) =>
+        !idPresenti.has(messaggio.id) &&
+        !clientPresenti.has(messaggio.clientId)
+    );
+
+    if (inAttesa.length === 0) return base;
+
+    return [...base, ...inAttesa].sort(
+      (prima, seconda) =>
+        new Date(prima.createdAt || 0).getTime() -
+        new Date(seconda.createdAt || 0).getTime()
+    );
+  }, [messaggi, ottimistici, giorniConservati]);
 
   /* Appena scade la sospensione, il composer torna attivo. */
   useEffect(() => {
@@ -945,7 +978,7 @@ function GroupChat({
 
     const testoPulito = testo.trim();
 
-    if (!testoPulito || invio) {
+    if (!testoPulito) {
       return;
     }
 
@@ -958,8 +991,32 @@ function GroupChat({
       return;
     }
 
-    setInvio(true);
+    const clientId = nuovoIdInvio();
+    const testoTagliato = testoPulito.slice(0, 500);
+    const rispostaDaInviare = rispostaA || null;
+    const ottimistico = {
+      id: `temp-chat-${clientId}`,
+      clientId,
+      postId: group.id,
+      userId: user?.uid || "",
+      nickname: nomeMostrato,
+      text: testoTagliato,
+      createdAt: new Date().toISOString(),
+      replyTo: rispostaDaInviare,
+      _pending: true
+    };
+
+    /* Il messaggio compare subito e il campo si svuota: si può
+       scrivere il successivo senza aspettare il Worker. */
+    setOttimistici((precedenti) => [
+      ...precedenti,
+      ottimistico
+    ]);
+    setTesto("");
+    setEmojiAperte(false);
+    setRispostaA(null);
     setErrore("");
+    inputRef.current?.focus();
 
     try {
       /* Il primo messaggio segna anche l'ingresso nel gruppo. */
@@ -969,27 +1026,45 @@ function GroupChat({
 
       const creato = await inviaMessaggioGruppoChat({
         groupId: group.id,
-        text: testoPulito.slice(0, 500),
-        replyTo: rispostaA || null
+        text: testoTagliato,
+        replyTo: rispostaDaInviare,
+        clientId
       });
+
+      setOttimistici((precedenti) =>
+        precedenti.map((messaggio) =>
+          messaggio.clientId === clientId
+            ? { ...messaggio, id: creato.id }
+            : messaggio
+        )
+      );
 
       programmaNotificaGruppo(creato.id);
 
-      setTesto("");
-      setEmojiAperte(false);
-      setRispostaA(null);
-      inputRef.current?.focus();
+      /* Se l'aggiornamento in diretta tarda, il messaggio resta
+         visibile lo stesso e non viene mostrato due volte. */
+      window.setTimeout(() => {
+        setOttimistici((precedenti) =>
+          precedenti.filter(
+            (messaggio) => messaggio.clientId !== clientId
+          )
+        );
+      }, 15000);
     } catch (erroreInvio) {
       console.error(
         "Messaggio non inviato:",
         erroreInvio
       );
 
+      setOttimistici((precedenti) =>
+        precedenti.filter(
+          (messaggio) => messaggio.clientId !== clientId
+        )
+      );
+      setTesto((corrente) => corrente || testoTagliato);
       setErrore(
         `Messaggio non inviato: ${erroreInvio.message}`
       );
-    } finally {
-      setInvio(false);
     }
   };
 
@@ -1027,7 +1102,7 @@ function GroupChat({
 
   /* Invia la foto scelta: normale oppure a visualizzazione singola. */
   const inviaFoto = async (viewOnce) => {
-    if (!fotoDaInviare || fotoInInvio || invio) return;
+    if (!fotoDaInviare || fotoInInvio) return;
 
     if (sospeso) {
       setErrore(
@@ -1252,6 +1327,7 @@ function GroupChat({
 
             const mio =
               messaggio.userId === user.uid;
+            const inAttesa = Boolean(messaggio._pending);
             const azioniAperte = azioneId === messaggio.id;
             const miaSegnalazione = segnalatoDaMe(messaggio);
             const segnalato =
@@ -1283,11 +1359,14 @@ function GroupChat({
                       ? "chat-bolla-mia"
                       : "chat-bolla-altrui"
                   }`}
-                  onClick={() => alternaAzioni(messaggio.id)}
+                  onClick={() => {
+                    if (!inAttesa) alternaAzioni(messaggio.id);
+                  }}
                   onKeyDown={(evento) => {
                     if (
-                      evento.key === "Enter" ||
-                      evento.key === " "
+                      !inAttesa &&
+                      (evento.key === "Enter" ||
+                        evento.key === " ")
                     ) {
                       evento.preventDefault();
                       alternaAzioni(messaggio.id);
@@ -1662,9 +1741,9 @@ function GroupChat({
               type="submit"
               className="chat-invia"
               aria-label="Invia messaggio"
-              disabled={invio || !testo.trim()}
+              disabled={!testo.trim()}
             >
-              {invio ? "…" : "➤"}
+              ➤
             </button>
           </form>
         </>

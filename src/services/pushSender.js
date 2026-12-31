@@ -605,12 +605,14 @@ export const inviaMessaggioGruppoChat = async ({
   replyTo = null,
   tipo = "messaggio",
   photo = "",
-  photoViewOnce = false
+  photoViewOnce = false,
+  clientId = ""
 }) => {
   return eseguiRichiestaWorker("/group-chat/invia-messaggio", {
     groupId: String(groupId || ""),
     text: String(text || ""),
     replyTo: replyTo || null,
+    clientId: String(clientId || ""),
     tipo:
       tipo === "ingresso" || tipo === "uscita"
         ? tipo

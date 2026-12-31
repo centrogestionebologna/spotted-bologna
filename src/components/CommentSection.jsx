@@ -92,7 +92,9 @@ function CommentSection({
                   <p>{commento.text}</p>
                 </div>
 
-                {user && (commento.userId === user.uid || isAdmin) && (
+                {user &&
+                  (commento.userId === user.uid || isAdmin) &&
+                  !String(commento.id).startsWith("temp-comment-") && (
                   <button
                     type="button"
                     className="post-popup-elimina"

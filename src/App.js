@@ -5257,8 +5257,9 @@ const rifiutaPost = async (id) => {
   caricaLike();
 
 };/*
- * Il campo si svuota subito e il commento si salva dopo: aspettare
- * lettura del profilo e notifica rendeva il pulsante lento.
+ * Il commento compare subito nella lista, il campo si svuota e il
+ * salvataggio parte in background: niente attese prima di scrivere
+ * il commento successivo e niente ricaricamento di tutti i commenti.
  */
 const inviaCommento = async (postId) => {
 
@@ -5269,10 +5270,26 @@ const inviaCommento = async (postId) => {
     return;
   }
 
+  const idTemporaneo = `temp-comment-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 9)}`;
+  const commentoOttimistico = {
+    id: idTemporaneo,
+    postId: postId,
+    userId: user.uid,
+    nickname: savedNickname || user?.displayName || "Utente",
+    text: testo,
+    createdAt: new Date().toISOString()
+  };
+
   setCommentInputs((correnti) => ({
     ...correnti,
     [postId]: ""
   }));
+  setComments((correnti) => [
+    ...correnti,
+    commentoOttimistico
+  ]);
 
   try {
     let nicknameUtente = savedNickname;
@@ -5296,6 +5313,19 @@ const inviaCommento = async (postId) => {
         text: testo,
         createdAt: new Date().toISOString()
       }
+    );
+
+    setComments((correnti) =>
+      correnti.map((commento) =>
+        commento.id === idTemporaneo
+          ? {
+              ...commento,
+              id: commentoRef.id,
+              nickname:
+                nicknameUtente || commento.nickname
+            }
+          : commento
+      )
     );
 
     registraEvento({
@@ -5323,17 +5353,21 @@ const inviaCommento = async (postId) => {
         erroreNotifica
       );
     });
-
-    caricaCommenti();
   } catch (errore) {
     console.error(
       "Commento non inviato:",
       errore
     );
 
+    setComments((correnti) =>
+      correnti.filter(
+        (commento) => commento.id !== idTemporaneo
+      )
+    );
+
     setCommentInputs((correnti) => ({
       ...correnti,
-      [postId]: testo
+      [postId]: correnti[postId] || testo
     }));
 
     alert(
