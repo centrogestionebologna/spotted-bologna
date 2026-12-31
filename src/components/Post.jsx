@@ -3,6 +3,11 @@ import { createPortal } from "react-dom";
 import CommentSection from "./CommentSection";
 import GroupChat from "./GroupChat";
 import { scaricaImmagineSpotted } from "../utils/immagineSpotted";
+import {
+  CATEGORIE_PREDEFINITE,
+  emojiCategoria,
+  formattaDataIso
+} from "../utils/eventi";
 
 const linkValido = (link) => /^https?:\/\//i.test(link || "");
 
@@ -29,6 +34,71 @@ const nomiSegnalatori = (reportedBy, utenti) =>
     (uid) => nomeDaUid(uid, utenti)
   );
 
+/*
+ * Dati compatti dell'evento per le proposte gruppo nate dalla mappa
+ * degli eventi. Le proposte vecchie senza eventoInfo vengono lette dal
+ * testo salvato (righe con 📅, 🕒, 📍, 🏷️).
+ */
+const leggiEventoMappa = (post) => {
+  if (post?.type !== "groupProposal") return null;
+
+  const info = post.eventoInfo;
+
+  if (post.eventoCollegato || info) {
+    return {
+      titolo: String(info?.titolo || post.groupName || "Evento"),
+      data: info?.data || "",
+      ora: info?.ora || "",
+      oraFine: info?.oraFine || "",
+      luogo: info?.luogo || "",
+      categorie: Array.isArray(info?.categorie) ? info.categorie : [],
+      descrizioneUtente: String(post.descrizioneUtente || "")
+    };
+  }
+
+  const testo = String(post.text || "");
+
+  if (!testo.trimStart().startsWith("📅")) return null;
+
+  const righe = testo.split("\n");
+  const evento = {
+    titolo: "Evento",
+    data: "",
+    ora: "",
+    oraFine: "",
+    luogo: "",
+    categorie: [],
+    descrizioneUtente: ""
+  };
+  const resto = [];
+
+  righe.forEach((riga) => {
+    const pulita = riga.trim();
+
+    if (pulita.startsWith("📅")) {
+      evento.titolo = pulita.replace(/^📅\uFE0F?\s*/, "") || "Evento";
+    } else if (pulita.startsWith("🕒")) {
+      const testoData = pulita.replace(/^🕒\uFE0F?\s*/, "");
+      const parti = testoData.split(" · ");
+      evento.data = parti[0] || "";
+      evento.ora = parti.slice(1).join(" · ");
+    } else if (pulita.startsWith("📍")) {
+      evento.luogo = pulita.replace(/^📍\uFE0F?\s*/, "");
+    } else if (pulita.startsWith("🏷")) {
+      evento.categorie = pulita
+        .replace(/^🏷\uFE0F?\s*/, "")
+        .split(" · ")
+        .filter(Boolean);
+    } else {
+      resto.push(riga);
+    }
+  });
+
+  evento.descrizioneUtente = resto.join("\n").trim();
+
+  return evento;
+};
+
 function Post({
   post,
   comments,
@@ -48,6 +118,7 @@ function Post({
   showDownloadImage = false,
   utenti = [],
   nickname = "",
+  puoModerare = false,
 }) {
   const [popupLike, setPopupLike] = useState(false);
   const [popupCommenti, setPopupCommenti] = useState(false);
@@ -82,6 +153,39 @@ function Post({
   const isGroupProposal = post.type === "groupProposal";
   const gruppoInterno =
     isGroupProposal && post.groupKind === "interno";
+  const eventoMappa = leggiEventoMappa(post);
+  const propostaDaMappa = Boolean(eventoMappa);
+
+  const categorieMappa = (eventoMappa?.categorie || [])
+    .map((id) => {
+      const trovata = CATEGORIE_PREDEFINITE.find(
+        (categoria) => categoria.id === id
+      );
+
+      const nome = trovata
+        ? trovata.nome
+        : String(id || "")
+            .replace(/-/g, " ")
+            .replace(/^./, (lettera) => lettera.toUpperCase());
+
+      return { id, nome };
+    })
+    .filter((voce) => voce.nome);
+
+  let quandoMappa = "";
+
+  if (eventoMappa) {
+    const dataTesto = eventoMappa.data
+      ? formattaDataIso(eventoMappa.data, true) || eventoMappa.data
+      : "";
+    const oraTesto = eventoMappa.ora
+      ? `${eventoMappa.ora}${
+          eventoMappa.oraFine ? `–${eventoMappa.oraFine}` : ""
+        }`
+      : "";
+
+    quandoMappa = [dataTesto, oraTesto].filter(Boolean).join(" · ");
+  }
   const isQuestionAnswer =
     post.type === "questionAnswer" ||
     Boolean(post.questionText);
@@ -91,7 +195,7 @@ function Post({
       ? {
           segnalazione: {
             emoji: "🚩",
-            etichetta: "Segnalazione"
+            etichetta: "Segnalazione di pubblica utilità"
           },
           collab: {
             emoji: "🤝",
@@ -109,11 +213,13 @@ function Post({
 
   const testoCondivisione = isQuestionAnswer
     ? `💬 ${post.questionText || "Domanda"}\n\n${
-        post.text || "Risposta con immagine"
+        post.text ||
+        (post.video ? "Risposta con video" : "Risposta con immagine")
       }`
     : infoTipoCommunity
     ? `${infoTipoCommunity.emoji} ${infoTipoCommunity.etichetta}\n\n${
-        post.text || "Foto allegata"
+        post.text ||
+        (post.video ? "Video allegato" : "Foto allegata")
       }`
     : post.text;
 
@@ -216,7 +322,7 @@ const seguePost =
 
 <div
   id={`post-${post.id}`}
-  className="post-card"
+  className={`post-card${propostaDaMappa ? " is-proposta-mappa" : ""}`}
 >
 
 
@@ -285,6 +391,45 @@ const seguePost =
             )}
           </div>
         </div>
+      ) : propostaDaMappa ? (
+        <div className="post-map-proposta">
+          <div className="post-map-badge">
+            <span aria-hidden="true">📍</span> Dalla mappa degli eventi
+          </div>
+
+          <div className="post-map-evento">
+            <strong className="post-map-titolo">
+              {eventoMappa.titolo}
+            </strong>
+
+            {(quandoMappa || eventoMappa.luogo) && (
+              <div className="post-map-righe">
+                {quandoMappa && (
+                  <span>🗓 {quandoMappa}</span>
+                )}
+                {eventoMappa.luogo && (
+                  <span>📍 {eventoMappa.luogo}</span>
+                )}
+              </div>
+            )}
+
+            {categorieMappa.length > 0 && (
+              <div className="post-map-categorie">
+                {categorieMappa.slice(0, 3).map((categoria, indice) => (
+                  <span key={`${categoria.id}-${indice}`}>
+                    {emojiCategoria(categoria.id)} {categoria.nome}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {eventoMappa.descrizioneUtente && (
+            <p className="post-map-messaggio">
+              {eventoMappa.descrizioneUtente}
+            </p>
+          )}
+        </div>
       ) : (
         post.text && <p>{post.text}</p>
       )}
@@ -295,6 +440,17 @@ const seguePost =
           src={post.photo}
           alt="Foto allegata allo spotted"
           loading="lazy"
+        />
+      )}
+
+      {post.video && (!isQuestionAnswer || user) && (
+        <video
+          className="post-video"
+          src={post.video}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label="Video allegato allo spotted"
         />
       )}
 
@@ -763,13 +919,15 @@ const seguePost =
         <GroupChat
           group={{
             id: post.id,
-            name: post.groupName || "Gruppo"
+            name: post.groupName || "Gruppo",
+            photo: post.groupPhoto || ""
           }}
           user={user}
           nickname={nickname}
           onClose={() => setChatAperta(false)}
           puoEntrare={haMessoLike}
           isAdmin={isAdmin}
+          puoModerare={puoModerare}
           onMettiLike={() => toggleLike(post.id)}
           giorniRimanenti={giorniUso}
           dataScadenza={

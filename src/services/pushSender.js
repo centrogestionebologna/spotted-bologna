@@ -275,7 +275,8 @@ export const notificaAmministratoriServer = async ({
   title,
   body,
   postId = null,
-  inviaPush = true
+  inviaPush = true,
+  dedupKey = ""
 }) => {
   return eseguiRichiestaWorker(
     "/notify-admins",
@@ -284,7 +285,8 @@ export const notificaAmministratoriServer = async ({
       title,
       body,
       postId: postId || "",
-      inviaPush
+      inviaPush,
+      dedupKey: dedupKey || ""
     }
   );
 };
@@ -479,7 +481,8 @@ export const notificaMessaggioGruppo = async ({
   postId,
   eventId,
   tipo = "messaggio",
-  nome = ""
+  nome = "",
+  conteggio = 1
 }) => {
   if (
     !postId ||
@@ -502,7 +505,11 @@ export const notificaMessaggioGruppo = async ({
       nome:
         typeof nome === "string"
           ? nome.slice(0, 60)
-          : ""
+          : "",
+      conteggio: Math.min(
+        50,
+        Math.max(1, Number(conteggio) || 1)
+      )
     }
   );
 };
@@ -524,4 +531,121 @@ export const notificaPropostaGruppo = async (
       postId: postId.trim()
     }
   );
+};
+
+/*
+ * Chat dei gruppi: profilo di chi scrive, sospensione di un membro e
+ * cancellazione dei messaggi altrui da parte di admin e moderatori.
+ */
+export const leggiProfiloGruppoChat = async ({
+  groupId,
+  userId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/profilo", {
+    groupId: String(groupId || ""),
+    userId: String(userId || "")
+  });
+};
+
+export const sospendiUtenteGruppoChat = async ({
+  groupId,
+  userId,
+  minuti,
+  motivo = ""
+}) => {
+  return eseguiRichiestaWorker("/group-chat/sospendi", {
+    groupId: String(groupId || ""),
+    userId: String(userId || ""),
+    minuti: Number(minuti),
+    motivo: String(motivo || "")
+  });
+};
+
+export const revocaSospensioneGruppoChat = async ({
+  groupId,
+  userId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/sospendi", {
+    groupId: String(groupId || ""),
+    userId: String(userId || ""),
+    revoca: true
+  });
+};
+
+export const eliminaMessaggioGruppoChat = async ({
+  groupId,
+  messageId
+}) => {
+  return eseguiRichiestaWorker(
+    "/group-chat/elimina-messaggio",
+    {
+      groupId: String(groupId || ""),
+      messageId: String(messageId || "")
+    }
+  );
+};
+
+/*
+ * Ingresso in un gruppo (permanente o interno): il Worker crea il
+ * documento da membro e, la prima volta, il messaggio di sistema.
+ */
+export const entraGruppoChat = async ({ groupId }) => {
+  return eseguiRichiestaWorker("/group-chat/entra", {
+    groupId: String(groupId || "")
+  });
+};
+
+/*
+ * Invio di un messaggio nella chat di un gruppo: scrive il Worker,
+ * che controlla membro e sospensione anche lato server.
+ */
+export const inviaMessaggioGruppoChat = async ({
+  groupId,
+  text = "",
+  replyTo = null,
+  tipo = "messaggio",
+  photo = "",
+  photoViewOnce = false
+}) => {
+  return eseguiRichiestaWorker("/group-chat/invia-messaggio", {
+    groupId: String(groupId || ""),
+    text: String(text || ""),
+    replyTo: replyTo || null,
+    tipo:
+      tipo === "ingresso" || tipo === "uscita"
+        ? tipo
+        : "messaggio",
+    photo: photo ? String(photo) : "",
+    photoViewOnce: Boolean(photoViewOnce)
+  });
+};
+
+/*
+ * Foto a visualizzazione singola: dopo che è stata aperta, il Worker
+ * la cancella per tutti.
+ */
+export const segnaFotoVistaGruppoChat = async ({
+  groupId,
+  messageId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/foto-vista", {
+    groupId: String(groupId || ""),
+    messageId: String(messageId || "")
+  });
+};
+
+/* Segnalazione di un messaggio in chat: avvisa gli admin. */
+export const segnalaMessaggioGruppoChat = async ({
+  groupId,
+  messageId
+}) => {
+  return eseguiRichiestaWorker("/group-chat/segnala", {
+    groupId: String(groupId || ""),
+    messageId: String(messageId || "")
+  });
+};
+
+/* Spotted approvati per l'accesso Muse (il Worker controlla il ruolo). */
+export const spottedMuse = async () => {
+  return eseguiRichiestaWorker("/muse/spotted", {});
 };

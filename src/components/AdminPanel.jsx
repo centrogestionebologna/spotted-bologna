@@ -14,7 +14,9 @@ const dettaglioPubblicita = (post) =>
 const chiaveUtente = (utente) => utente?.id || utente?.uid || "";
 
 const TITOLI_TIPI = {
-  segnalazione: "🚩 Segnalazione",
+  segnalazione: "🚩 Segnalazione di pubblica utilità",
+  "segnalazione-admin":
+    "🔒 Segnalazione per gli amministratori",
   collab: "🤝 Collab",
   "oggetti-smarriti": "🎒 Oggetto smarrito"
 };
@@ -48,11 +50,17 @@ function AdminPanel({
   pendingPosts,
   approvaPost,
   rifiutaPost,
-  utenti = []
+  utenti = [],
+  isAdmin = false
 }) {
   return (
     <>
-      {pendingPosts.map((post) => {
+      {pendingPosts
+        .filter(
+          (post) =>
+            isAdmin || post.tipo !== "segnalazione-admin"
+        )
+        .map((post) => {
         const isPubblicita = pubblicitaRilevata(post);
         const dettaglio = dettaglioPubblicita(post);
         const segnalatori = nomiSegnalatori(
@@ -69,13 +77,17 @@ function AdminPanel({
           >
             <div className="admin-pending-head">
               <h3>
-                {post.type === "groupProposal"
+                {post.type === "moderatorRequest"
+                  ? "🛡️ Proposta moderatore"
+                  : post.type === "groupProposal"
                   ? "📚 Proposta Gruppo"
                   : post.type === "communityCard" &&
                     TITOLI_TIPI[post.tipo]
                   ? TITOLI_TIPI[post.tipo]
                   : post.photo
                   ? "📷 Spotted con foto"
+                  : post.video
+                  ? "🎥 Spotted con video"
                   : "📝 Spotted Normale"}
               </h3>
 
@@ -110,12 +122,41 @@ function AdminPanel({
               />
             )}
 
+            {post.video && (
+              <video
+                className="admin-pending-photo admin-pending-video"
+                src={post.video}
+                controls
+                playsInline
+                preload="metadata"
+                aria-label="Video allegato allo spotted"
+              />
+            )}
+
             <p className="admin-pending-text">
               {post.text ||
-                (post.photo
+                (post.video
+                  ? "Spotted con video, senza testo."
+                  : post.photo
                   ? "Spotted con foto, senza testo."
                   : "Testo non disponibile.")}
             </p>
+
+            {post.type === "moderatorRequest" && (
+              <p className="admin-pending-meta">
+                <strong>🛡️ Candidatura:</strong> moderatore
+                {post.nickname
+                  ? ` · ${post.nickname}`
+                  : ""}
+              </p>
+            )}
+
+            {post.tipo === "segnalazione-admin" && (
+              <p className="admin-pending-meta">
+                <strong>🔒 Solo amministratori:</strong>{" "}
+                non viene pubblicata nel feed.
+              </p>
+            )}
 
             {post.type === "groupProposal" && (
               <>
@@ -173,15 +214,39 @@ function AdminPanel({
               </p>
             )}
 
-            <div className="admin-pending-actions">
-              <button onClick={() => approvaPost(post)}>
-                ✅ Approva
-              </button>
+            {post.tipo === "segnalazione-admin" ? (
+              <div className="admin-pending-actions">
+                <button onClick={() => rifiutaPost(post.id)}>
+                  ✅ Ho letto, archivia
+                </button>
+              </div>
+            ) : post.type === "moderatorRequest" ? (
+              isAdmin ? (
+                <div className="admin-pending-actions">
+                  <button onClick={() => approvaPost(post)}>
+                    ✅ Nomina moderatore
+                  </button>
 
-              <button onClick={() => rifiutaPost(post.id)}>
-                ❌ Rifiuta
-              </button>
-            </div>
+                  <button onClick={() => rifiutaPost(post.id)}>
+                    ❌ Rifiuta
+                  </button>
+                </div>
+              ) : (
+                <p className="admin-pending-meta">
+                  Solo un admin può nominare moderatori.
+                </p>
+              )
+            ) : (
+              <div className="admin-pending-actions">
+                <button onClick={() => approvaPost(post)}>
+                  ✅ Approva
+                </button>
+
+                <button onClick={() => rifiutaPost(post.id)}>
+                  ❌ Rifiuta
+                </button>
+              </div>
+            )}
           </article>
         );
       })}

@@ -3,12 +3,15 @@ import { useEffect, useMemo, useState } from "react";
 import ModerazioneCard from "./ModerazioneCard";
 
 import UsageDashboard from "./UsageDashboard";
+import ImmaginiEventi from "./ImmaginiEventi";
 
 const PAGINA_UTENTI = 10;
 
 const SEZIONI = [
   { key: "panoramica", etichetta: "Panoramica", icona: "📊" },
   { key: "utenti", etichetta: "Utenti", icona: "👥" },
+  { key: "eventi", etichetta: "Immagini eventi", icona: "🖼️" },
+  { key: "muse", etichetta: "Approvati Muse", icona: "📸" },
   { key: "regole", etichetta: "Regole", icona: "⚙️" },
   {
     key: "registro",
@@ -107,6 +110,7 @@ const ETICHETTE_RUOLO = {
   admin: "Admin",
   moderatore: "Moderatore",
   collaboratore: "Collaboratore",
+  muse: "Accesso eventi",
   user: "Utente"
 };
 
@@ -538,6 +542,9 @@ function ModaleUtente({
                 <option value="moderatore">
                   Moderatore
                 </option>
+                <option value="muse">
+                  Accesso eventi (solo lista eventi)
+                </option>
               </select>
             </section>
           )}
@@ -830,6 +837,24 @@ function CommunityDashboard({
     setOrdinamento("recenti");
   };
 
+  const postsMuse = useMemo(() => {
+    return posts
+      .filter((post) => post.museApprovato === true)
+      .sort((a, b) => {
+        const dataA = new Date(
+          a.museApprovatoIl || a.createdAt || 0
+        ).getTime();
+        const dataB = new Date(
+          b.museApprovatoIl || b.createdAt || 0
+        ).getTime();
+
+        return (
+          (Number.isFinite(dataB) ? dataB : 0) -
+          (Number.isFinite(dataA) ? dataA : 0)
+        );
+      });
+  }, [posts]);
+
   const utenteAperto = utenteApertoId
     ? utenti.find(
         (utente) => chiaveUtente(utente) === utenteApertoId
@@ -913,6 +938,12 @@ function CommunityDashboard({
             {voce.key === "utenti" && (
               <span className="community-tab-count">
                 {utenti.length}
+              </span>
+            )}
+
+            {voce.key === "muse" && postsMuse.length > 0 && (
+              <span className="community-tab-count">
+                {postsMuse.length}
               </span>
             )}
 
@@ -1343,6 +1374,69 @@ function CommunityDashboard({
         </>
       )}
 
+      {sezione === "eventi" && (
+        <section className="community-card community-eventi-immagini">
+          <ImmaginiEventi />
+        </section>
+      )}
+
+      {sezione === "muse" && (
+        <section className="community-card community-muse-sezione">
+          <div className="community-card-head">
+            <div>
+              <h3>📸 Spotted approvati per Muse</h3>
+              <span>
+                Chi li ha approvati e quando · {postsMuse.length}
+              </span>
+            </div>
+
+            <span className="community-card-badge">
+              📸
+            </span>
+          </div>
+
+          {postsMuse.length === 0 ? (
+            <p className="community-rules-text">
+              Nessuno spotted approvato per Muse. Si approvano dalla
+              sezione «📸 Pubblicati» del Centro di controllo.
+            </p>
+          ) : (
+            <ul className="community-muse-lista">
+              {postsMuse.map((post) => (
+                <li key={post.id} className="community-muse-riga">
+                  <div className="community-muse-testa">
+                    <strong>
+                      {post.nickname ||
+                        post.authorName ||
+                        "Anonimo"}
+                    </strong>
+                    <span>
+                      ✅ {post.museApprovatoDa || "Staff"}
+                      {post.museApprovatoIl
+                        ? ` · ${new Date(
+                            post.museApprovatoIl
+                          ).toLocaleString("it-IT", {
+                            day: "2-digit",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit"
+                          })}`
+                        : ""}
+                    </span>
+                  </div>
+
+                  <p>
+                    {post.text
+                      ? String(post.text).slice(0, 240)
+                      : "📷 Foto"}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {sezione === "regole" && (
         <div className="community-rules-grid">
           <section className="community-card">
@@ -1419,7 +1513,7 @@ function CommunityDashboard({
               onClick={toggleApprovalPhotos}
             >
               <span className="community-switch-copy">
-                <strong>📷 Spotted con foto</strong>
+                <strong>📷 Spotted con foto o video</strong>
                 <small>
                   {approvalEnabledPhotos
                     ? "Sempre in approvazione, anche con pubblicazione automatica"
@@ -1436,8 +1530,9 @@ function CommunityDashboard({
             </button>
 
             <p className="community-chart-note">
-              Le foto non si possono controllare con le parole vietate:
-              con l'interruttore attivo passano sempre dalla moderazione.
+              Le foto e i video non si possono controllare con le parole
+              vietate: con l'interruttore attivo passano sempre dalla
+              moderazione.
             </p>
 
             <p className="community-chart-note">
@@ -1663,6 +1758,8 @@ function CommunityDashboard({
                           ? "📚 Proposta gruppo"
                           : post.photo
                           ? "📷 Spotted con foto"
+                          : post.video
+                          ? "🎥 Spotted con video"
                           : "📝 Spotted"}
                       </span>
 

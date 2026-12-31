@@ -20,7 +20,8 @@ export const SEZIONI_UTILIZZO = [
   "direct",
   "gruppi",
   "profilo",
-  "admin"
+  "admin",
+  "mappa"
 ];
 
 let sezioneCorrente = "spotted";
@@ -115,6 +116,139 @@ export const registraVisitaLogin = async () => {
       errore
     );
   }
+};
+
+/*
+ * Mappa del Centro eventi per chi non ha un account: manda al Worker
+ * i secondi passati sulla mappa con un identificativo anonimo del
+ * browser. Conta solo quando la pagina e' visibile.
+ */
+export const avviaTracciamentoMappaOspite = () => {
+  const visitorId = leggiIdVisitatore();
+  let secondi = 0;
+  let ultimoIstante = Date.now();
+  let primaSessione = true;
+  let fermato = false;
+
+  const accumula = () => {
+    const adesso = Date.now();
+    const delta = Math.round((adesso - ultimoIstante) / 1000);
+
+    ultimoIstante = adesso;
+
+    if (
+      document.visibilityState === "visible" &&
+      delta > 0 &&
+      delta <= MASSIMO_SECONDI
+    ) {
+      secondi += delta;
+    }
+  };
+
+  const invia = async (secondiInviati, nuovaSessione) => {
+    try {
+      const risposta = await fetch(
+        `${WORKER_URL}/usage-mappa-ospite`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            visitorId,
+            seconds: secondiInviati,
+            newSession: nuovaSessione
+          }),
+          keepalive: true
+        }
+      );
+
+      if (!risposta.ok) {
+        console.warn(
+          "Uso della mappa da ospite non registrato:",
+          risposta.status
+        );
+      }
+    } catch (errore) {
+      console.warn(
+        "Uso della mappa da ospite non registrato:",
+        errore
+      );
+    }
+  };
+
+  const ping = (forzato = false) => {
+    if (fermato) return;
+
+    accumula();
+
+    const nuovaSessione = primaSessione;
+    const totale = Math.min(
+      MASSIMO_SECONDI,
+      Math.round(secondi)
+    );
+
+    if (
+      !nuovaSessione &&
+      totale < (forzato ? 1 : SECONDI_MINIMI)
+    ) {
+      return;
+    }
+
+    primaSessione = false;
+    secondi = 0;
+    invia(totale, nuovaSessione);
+  };
+
+  const suVisibilita = () => {
+    if (document.visibilityState === "visible") {
+      ultimoIstante = Date.now();
+      return;
+    }
+
+    ping();
+  };
+
+  const suUscita = () => {
+    ping(true);
+  };
+
+  ultimoIstante = Date.now();
+  ping();
+
+  const intervallo = window.setInterval(
+    () => ping(),
+    INTERVALLO_MS
+  );
+
+  document.addEventListener(
+    "visibilitychange",
+    suVisibilita
+  );
+  window.addEventListener("pagehide", suUscita);
+
+  return () => {
+    accumula();
+
+    const totale = Math.min(
+      MASSIMO_SECONDI,
+      Math.round(secondi)
+    );
+
+    fermato = true;
+    secondi = 0;
+
+    window.clearInterval(intervallo);
+    document.removeEventListener(
+      "visibilitychange",
+      suVisibilita
+    );
+    window.removeEventListener("pagehide", suUscita);
+
+    if (totale > 0) {
+      invia(totale, false);
+    }
+  };
 };
 
 export const avviaTracciamentoUtilizzo = () => {

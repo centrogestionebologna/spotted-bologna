@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import Header from "./components/Header";
 import Logo from "./components/Logo";
 import AdminPanel from "./components/AdminPanel";
-import CommunityDashboard from "./components/CommunityDashboard";
 import ManutenzionePage from "./components/ManutenzionePage";
 import { analizzaPubblicita } from "./utils/moderazione";
 import {
@@ -14,13 +13,14 @@ import { registraEvento } from "./utils/registro";
 import Post from "./components/Post";
 import NicknameSettings from "./components/NicknameSettings";
 import NotificationSettings from "./components/NotificationSettings";
-import QuestionBox from "./components/QuestionBox";
-import SegnalazioniCard from "./components/SegnalazioniCard";
+import CommunityToolsBox from "./components/CommunityToolsBox";
 import RiverChat from "./components/RiverChat";
 import DirectChats from "./components/DirectChats";
+import GroupChat from "./components/GroupChat";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
-import CentroEventi from "./components/CentroEventi";
+import DesktopNav from "./components/DesktopNav";
 import { creaImmagineSpotted } from "./utils/immagineSpotted";
+import { caricaVideo, eVideo } from "./utils/video";
 import { esportaJpeg } from "./utils/esportaJpeg";
 import { creaCaptionInstagram } from "./utils/captionInstagram";
 import { accodaSpottedSuBuffer } from "./services/instagramPublisher";
@@ -66,6 +66,8 @@ import {
   notificaSpottedAnonimo,
   notificaComunicazioneServizio,
   notificaNuovoUtente,
+  notificaMessaggioGruppo,
+  entraGruppoChat,
   notificaModuloServizio,
   notificaSbloccoGruppo,
   notificaPropostaGruppo,
@@ -85,10 +87,51 @@ import {
 } from "./services/pushNotifications";
 
 import {
+  avviaTracciamentoMappaOspite,
   avviaTracciamentoUtilizzo,
   impostaSezioneUtilizzo,
   registraVisitaLogin
 } from "./services/usageTracker";
+
+/* Sezioni pesanti caricate solo quando servono. */
+const CommunityDashboard = lazy(() =>
+  import("./components/CommunityDashboard")
+);
+const CentroEventi = lazy(() =>
+  import("./components/CentroEventi")
+);
+const MuseEventi = lazy(() =>
+  import("./components/MuseEventi")
+);
+
+/*
+ * Chiave locale: pagine già raggiunte con lo swipe verso sinistra
+ * su questo dispositivo (Direct e Centro eventi).
+ */
+const CHIAVE_SWIPE_PAGINE = "spotted-swipe-pagine";
+const PAGINE_SWIPE = ["direct", "eventi"];
+
+/*
+ * Gruppi permanenti: durata di conservazione dei messaggi scelta
+ * dagli admin. Senza valore vale 1 settimana; 0 significa mai.
+ */
+const retentionGruppo = (gruppo) => {
+  const valore = gruppo?.retentionGiorni;
+
+  if (valore === undefined || valore === null || valore === "") {
+    return 7;
+  }
+
+  return Math.max(0, Number(valore) || 0);
+};
+
+const etichettaEliminazioneGruppo = (giorni) => {
+  if (giorni === 7) return "1 settimana";
+  if (giorni === 15) return "15 giorni";
+  if (giorni === 30) return "30 giorni";
+  if (giorni === 90) return "3 mesi";
+  return `${giorni} giorni`;
+};
 
 /*
  * Etichette leggibili per le preferenze salvate sul profilo: nella
@@ -254,6 +297,68 @@ const richiediConteggioIscrittiAggiornato = async (
   }
 };
 
+const DESKTOP_MEDIA_QUERY =
+  "(min-width: 769px) and (hover: hover) and (pointer: fine)";
+
+const WORKER_URL_EVENTI =
+  "https://spotted-bologna-push.centrogestionebologna.workers.dev";
+
+/*
+ * Posizione facoltativa delle proposte gruppo: serve un punto preciso
+ * per l'attivita', non il nome della citta' o una zona generica.
+ */
+const POSIZIONI_PROPOSTA_GENERICHE = new Set([
+  "bologna",
+  "bologna bo",
+  "bologna italia",
+  "bologna emilia romagna",
+  "bologna e provincia",
+  "comune di bologna",
+  "provincia di bologna",
+  "citta metropolitana di bologna",
+  "centro",
+  "centro storico",
+  "centro storico bologna",
+  "bologna centro",
+  "bologna centro storico",
+  "emilia romagna",
+  "regione emilia romagna"
+]);
+
+const posizionePropostaNonSpecifica = (valore) => {
+  const testo = String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return (
+    !testo ||
+    POSIZIONI_PROPOSTA_GENERICHE.has(testo) ||
+    /^bologna(\s+(bo|italia|emilia romagna))?$/.test(testo)
+  );
+};
+
+const geocodificaPosizioneProposta = async (luogo) => {
+  const risposta = await fetch(
+    `${WORKER_URL_EVENTI}/geocodifica?q=${encodeURIComponent(luogo)}`
+  );
+  const dati = await risposta.json().catch(() => null);
+
+  if (!risposta.ok || !dati?.ok) return null;
+
+  const lat = Number(dati.lat);
+  const lon = Number(dati.lon);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return null;
+  }
+
+  return { lat, lon };
+};
+
 function App() {
   /*
    * Le notifiche per gli amministratori le manda il Worker.
@@ -269,7 +374,8 @@ function App() {
     title,
     body,
     postId = null,
-    inviaPush = true
+    inviaPush = true,
+    dedupKey = ""
   }) => {
     try {
       await notificaAmministratoriServer({
@@ -277,7 +383,8 @@ function App() {
         title,
         body,
         postId,
-        inviaPush
+        inviaPush,
+        dedupKey
       });
     } catch (errore) {
       console.error(
@@ -583,6 +690,17 @@ const [fotoGruppoEdit, setFotoGruppoEdit] =
 const [linkGruppoEdit, setLinkGruppoEdit] =
   useState("");
 
+const [eliminazioneGruppo, setEliminazioneGruppo] =
+  useState("7");
+
+const [eliminazioneGruppoEdit, setEliminazioneGruppoEdit] =
+  useState("7");
+
+const [gruppiIscritti, setGruppiIscritti] = useState({});
+
+const [gruppoChatAperto, setGruppoChatAperto] =
+  useState(null);
+
 
   const [isAdmin, setIsAdmin] = useState(false);
   const [ruolo, setRuolo] = useState("user");
@@ -611,6 +729,10 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     useState(false);
   const [mostraAvvisoDirect, setMostraAvvisoDirect] =
     useState(false);
+  const [secondiAvvisoDirect, setSecondiAvvisoDirect] =
+    useState(0);
+  const [swipeRiuscito, setSwipeRiuscito] = useState(false);
+  const avvisoOspiteMostratoRef = useRef(false);
   const [chatTemporaneaAperta, setChatTemporaneaAperta] =
     useState(false);
 
@@ -622,6 +744,48 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const [paginaEventiAperta, setPaginaEventiAperta] =
     useState(false);
   const swipePagina = useRef(null);
+
+  /*
+   * Computer con mouse: gli swipe laterali sono sostituiti dai
+   * pulsanti in alto. Su telefono e tablet resta il gesto col dito.
+   */
+  const [isDesktop, setIsDesktop] = useState(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return false;
+    }
+
+    return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+  });
+
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return undefined;
+    }
+
+    const query = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const aggiorna = () => setIsDesktop(query.matches);
+
+    aggiorna();
+
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", aggiorna);
+      return () =>
+        query.removeEventListener("change", aggiorna);
+    }
+
+    if (typeof query.addListener === "function") {
+      query.addListener(aggiorna);
+      return () => query.removeListener(aggiorna);
+    }
+
+    return undefined;
+  }, []);
 
   /*
    * Dopo uno swipe il browser puo' mandare un click sull'elemento
@@ -645,6 +809,44 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   const apriAdminHub = (sezione = "community") => {
     setAdminHubSezione(isAdmin ? sezione : "pending");
     setAdminHubAperto(true);
+  };
+
+  /* Pulsanti in alto per computer: stessa destinazione degli swipe. */
+  const vaiAlFeed = () => {
+    setPaginaEventiAperta(false);
+    setSchermataDirect(false);
+    setAdminHubAperto(false);
+  };
+
+  const vaiAlDirect = () => {
+    if (!user || !savedNickname || onboardingInCorso) return;
+
+    setAdminHubAperto(false);
+    setPaginaEventiAperta(false);
+    setSchermataDirect(true);
+  };
+
+  const vaiAgliEventi = () => {
+    if (
+      !puoAccedereEventi ||
+      !user ||
+      !savedNickname ||
+      onboardingInCorso
+    ) {
+      return;
+    }
+
+    setAdminHubAperto(false);
+    setSchermataDirect(true);
+    setPaginaEventiAperta(true);
+  };
+
+  const vaiAllAdmin = () => {
+    if (!puoModerare) return;
+
+    setPaginaEventiAperta(false);
+    setSchermataDirect(false);
+    apriAdminHub(isAdmin ? "community" : "pending");
   };
 
   /*
@@ -696,6 +898,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
    * Direct, a destra lo chiude (o apre la pagina admin, per gli admin).
    */
   const avviaSwipePagina = (evento) => {
+    if (isDesktop) {
+      swipePagina.current = null;
+      return;
+    }
+
     const punto = puntoDelGesto(evento);
 
     if (!punto || mouseBloccato(evento)) {
@@ -750,7 +957,58 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     };
   };
 
+  /*
+   * Swipe riuscito: l'avviso sparisce e, per gli utenti connessi,
+   * resta scritto sul dispositivo che il gesto è già stato imparato.
+   */
+  const segnaSwipeRiuscito = (pagina) => {
+    if (!user) {
+      setMostraAvvisoDirect(false);
+      setSecondiAvvisoDirect(0);
+      return;
+    }
+
+    let viste = [];
+
+    try {
+      viste = JSON.parse(
+        window.localStorage.getItem(CHIAVE_SWIPE_PAGINE) || "[]"
+      );
+    } catch (errore) {
+      viste = [];
+    }
+
+    if (!Array.isArray(viste)) viste = [];
+
+    if (pagina && !viste.includes(pagina)) {
+      viste = [...viste, pagina];
+    }
+
+    try {
+      window.localStorage.setItem(
+        CHIAVE_SWIPE_PAGINE,
+        JSON.stringify(viste)
+      );
+    } catch (errore) {
+      console.warn(
+        "Preferenza dello swipe non salvata:",
+        errore
+      );
+    }
+
+    if (PAGINE_SWIPE.every((nome) => viste.includes(nome))) {
+      setSwipeRiuscito(true);
+      setMostraAvvisoDirect(false);
+      setSecondiAvvisoDirect(0);
+    }
+  };
+
   const chiudiSwipePagina = (evento) => {
+    if (isDesktop) {
+      swipePagina.current = null;
+      return;
+    }
+
     const partenza = swipePagina.current;
 
     swipePagina.current = null;
@@ -789,6 +1047,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
       if (schermataDirect) {
         if (puoAccedereEventi) {
           setPaginaEventiAperta(true);
+          segnaSwipeRiuscito("eventi");
         }
 
         return;
@@ -796,11 +1055,13 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
       if (user && savedNickname && !onboardingInCorso) {
         setSchermataDirect(true);
+        segnaSwipeRiuscito("direct");
         return;
       }
 
       if (!user) {
         setPaginaEventiAperta(true);
+        segnaSwipeRiuscito();
       }
 
       return;
@@ -824,28 +1085,6 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
     if (puoModerare) {
       apriAdminHub(isAdmin ? "community" : "pending");
     }
-  };
-
-  /*
-   * Il suggerimento dello swipe si chiude a mano. “Non mostrare più”
-   * resta scritto sul dispositivo, cosi' non torna al prossimo accesso.
-   */
-  const chiudiAvvisoDirect = (nonMostrare) => {
-    if (nonMostrare) {
-      try {
-        window.localStorage.setItem(
-          "spotted-avviso-direct",
-          "1"
-        );
-      } catch (errore) {
-        console.warn(
-          "Preferenza dell'avviso Direct non salvata:",
-          errore
-        );
-      }
-    }
-
-    setMostraAvvisoDirect(false);
   };
 
   /*
@@ -880,6 +1119,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   };
 
   const avviaSwipeAdminHub = (evento) => {
+    if (isDesktop) {
+      swipeAdminHub.current = null;
+      return;
+    }
+
     const punto = puntoDelGesto(evento);
 
     if (!punto || mouseBloccato(evento)) {
@@ -916,6 +1160,11 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   };
 
   const chiudiSwipeAdminHub = (evento) => {
+    if (isDesktop) {
+      swipeAdminHub.current = null;
+      return;
+    }
+
     const partenza = swipeAdminHub.current;
 
     swipeAdminHub.current = null;
@@ -968,11 +1217,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
 
   /* Il moderatore non ha la dashboard Community: resta su Pending. */
   useEffect(() => {
-    if (
-      !isAdmin &&
-      (adminHubSezione === "community" ||
-        adminHubSezione === "pubblicati")
-    ) {
+    if (!isAdmin && adminHubSezione === "community") {
       setAdminHubSezione("pending");
     }
   }, [isAdmin, adminHubSezione]);
@@ -1003,6 +1248,7 @@ const [linkGruppoEdit, setLinkGruppoEdit] =
   useState("");
   const [spottedText, setSpottedText] = useState("");
   const [spottedFoto, setSpottedFoto] = useState("");
+  const [spottedVideo, setSpottedVideo] = useState("");
   const [
   caricamentoFotoSpotted,
   setCaricamentoFotoSpotted
@@ -1077,6 +1323,11 @@ const [
 const [
   propostaNomeGruppo,
   setPropostaNomeGruppo
+] = useState("");
+
+const [
+  propostaLuogo,
+  setPropostaLuogo
 ] = useState("");
 
 const [
@@ -1259,6 +1510,16 @@ useEffect(() => {
 }, [ospiteConfermato, user]);
 
 /*
+ * Mappa per gli ospiti: anche senza account si conta il tempo passato
+ * sulla mappa del Centro eventi, con un identificativo anonimo.
+ */
+useEffect(() => {
+  if (user || !paginaEventiAperta) return undefined;
+
+  return avviaTracciamentoMappaOspite();
+}, [user, paginaEventiAperta]);
+
+/*
  * Ritorno dal link di recupero password: il link riporta al sito con
  * ?reset=1. Si apre l'accesso con il messaggio di conferma.
  */
@@ -1298,6 +1559,12 @@ useEffect(() => {
 
   if (adminHubAperto && isAdmin) {
     impostaSezioneUtilizzo("admin");
+    return undefined;
+  }
+
+  /* La pagina del Centro eventi è la mappa: conta come tempo sulla mappa. */
+  if (paginaEventiAperta) {
+    impostaSezioneUtilizzo("mappa");
     return undefined;
   }
 
@@ -1369,6 +1636,7 @@ useEffect(() => {
   adminHubAperto,
   isAdmin,
   schermataDirect,
+  paginaEventiAperta,
   pannelloProfilo,
   onboardingInCorso
 ]);
@@ -2215,6 +2483,15 @@ const caricaPost = async () => {
       /* Gli spotted in controllo compaiono solo quando è deciso. */
       if (dati.moderationState === "verifica") return;
 
+      /* Le segnalazioni private restano visibili solo agli admin. */
+      if (
+        !isAdmin &&
+        (dati.tipo === "segnalazione-admin" ||
+          dati.type === "moderatorRequest")
+      ) {
+        return;
+      }
+
       lista.push({
         id: docu.id,
         ...dati
@@ -2238,11 +2515,23 @@ const caricaPost = async () => {
         if (snapshot.metadata.fromCache) return;
         setPendingPosts(
           snapshot.docs
-            .filter(
-              (postDoc) =>
-                postDoc.data().moderationState !==
-                "verifica"
-            )
+            .filter((postDoc) => {
+              const dati = postDoc.data();
+
+              if (dati.moderationState === "verifica") {
+                return false;
+              }
+
+              if (
+                !isAdmin &&
+                (dati.tipo === "segnalazione-admin" ||
+                  dati.type === "moderatorRequest")
+              ) {
+                return false;
+              }
+
+              return true;
+            })
             .map((postDoc) => ({
               id: postDoc.id,
               ...postDoc.data()
@@ -2258,7 +2547,7 @@ const caricaPost = async () => {
     );
 
     return () => unsubscribe();
-  }, [puoModerare, user]);
+  }, [puoModerare, user, isAdmin]);
 
   /*
    * Memoria dei pending rifiutati: resta agli admin come promemoria di
@@ -3015,7 +3304,8 @@ const pubblicaRispostaDomanda = async (
 ) => {
   /*
    * Il formato lo decide chi ha creato la domanda. Con «Testo e/o
-   * immagine» vanno bene il solo testo, la sola immagine o entrambi.
+   * immagine» vanno bene il solo testo, la sola foto o video oppure
+   * entrambi. Il video segue le stesse regole della foto.
    */
   const tipo =
     domanda?.answerType === "immagine" ||
@@ -3030,6 +3320,10 @@ const pubblicaRispostaDomanda = async (
   const immagine = soloTesto
     ? ""
     : String(contenuto?.immagine || "").trim();
+  const video = soloTesto
+    ? ""
+    : String(contenuto?.video || "").trim();
+  const haMedia = Boolean(immagine || video);
 
   if (!domanda?.id) {
     throw new Error("Scegli una domanda.");
@@ -3041,15 +3335,15 @@ const pubblicaRispostaDomanda = async (
     );
   }
 
-  if (tipo === "testo-immagine" && !testo && !immagine) {
+  if (tipo === "testo-immagine" && !testo && !haMedia) {
     throw new Error(
-      "Scrivi una risposta o aggiungi un'immagine."
+      "Scrivi una risposta o aggiungi una foto o un video."
     );
   }
 
-  if (soloImmagine && !immagine) {
+  if (soloImmagine && !haMedia) {
     throw new Error(
-      "Aggiungi un'immagine alla risposta."
+      "Aggiungi una foto o un video alla risposta."
     );
   }
 
@@ -3058,7 +3352,13 @@ const pubblicaRispostaDomanda = async (
     !immagine.startsWith("data:image/")
   ) {
     throw new Error(
-      "Aggiungi un'immagine alla risposta."
+      "Aggiungi una foto valida alla risposta."
+    );
+  }
+
+  if (video && !/^https:\/\//i.test(video)) {
+    throw new Error(
+      "Aggiungi un video valido alla risposta."
     );
   }
 
@@ -3102,6 +3402,7 @@ const pubblicaRispostaDomanda = async (
     ...(immagine
       ? { photo: immagine, hasPhoto: true }
       : {}),
+    ...(video ? { video, hasVideo: true } : {}),
     answerType: tipo,
     questionId: domanda.id,
     questionText: String(domanda.text || "").slice(
@@ -3170,30 +3471,28 @@ const pubblicaRispostaDomanda = async (
 };
 
 /*
- * Segnalazioni, collab e oggetti smarriti: le prime due vanno sempre
- * in approvazione, gli oggetti smarriti seguono le regole degli
- * spotted (parole vietate, pubblicità, foto, controllo IA).
+ * Segnalazioni, collab e oggetti smarriti. La segnalazione di
+ * pubblica utilità e gli oggetti smarriti seguono le regole degli
+ * spotted (parole vietate, pubblicità, foto o video, controllo IA).
+ * La segnalazione privata finisce in pending ed è visibile solo agli
+ * admin; le proposte Collab arrivano solo come notifiche agli admin.
  */
 const pubblicaSegnalazione = async ({
   tipo,
+  sottoTipo = "",
   testo: testoGrezzo,
-  foto: fotoGrezza
+  foto: fotoGrezza,
+  video: videoGrezzo
 }) => {
   const tipi = {
     segnalazione: {
-      etichetta: "Segnalazione",
-      semprePending: true,
-      motivo: "Segnalazione: approvazione sempre richiesta"
+      etichetta: "Segnalazione di pubblica utilità"
     },
     collab: {
-      etichetta: "Collab",
-      semprePending: true,
-      motivo: "Collab: approvazione sempre richiesta"
+      etichetta: "Collab"
     },
     "oggetti-smarriti": {
-      etichetta: "Oggetto smarrito",
-      semprePending: false,
-      motivo: ""
+      etichetta: "Oggetto smarrito"
     }
   };
   const voce = tipi[tipo];
@@ -3202,14 +3501,28 @@ const pubblicaSegnalazione = async ({
     throw new Error("Scegli il tipo di messaggio.");
   }
 
-  const pulito = String(testoGrezzo || "").trim();
-  const fotoPulita = String(fotoGrezza || "").trim();
+  const soloAdmin =
+    tipo === "segnalazione" &&
+    String(sottoTipo || "").trim() === "solo-admin";
 
-  if (!pulito && !fotoPulita) {
-    throw new Error("Scrivi un messaggio o aggiungi una foto.");
+  if (tipo === "collab" && !user) {
+    throw new Error(
+      "Accedi o registrati per inviare una proposta Collab."
+    );
   }
 
-  if (!fotoPulita && pulito.length < 10) {
+  const pulito = String(testoGrezzo || "").trim();
+  const fotoPulita = String(fotoGrezza || "").trim();
+  const videoPulito = String(videoGrezzo || "").trim();
+  const haMedia = Boolean(fotoPulita || videoPulito);
+
+  if (!pulito && !haMedia) {
+    throw new Error(
+      "Scrivi un messaggio o aggiungi una foto o un video."
+    );
+  }
+
+  if (!haMedia && pulito.length < 10) {
     throw new Error(
       "Il messaggio deve contenere almeno 10 caratteri."
     );
@@ -3226,6 +3539,46 @@ const pubblicaSegnalazione = async ({
     throw new Error("Aggiungi una foto valida.");
   }
 
+  if (videoPulito && !/^https:\/\//i.test(videoPulito)) {
+    throw new Error("Aggiungi un video valido.");
+  }
+
+  /*
+   * Collab: nessun documento nel feed o nei pending. Arriva solo come
+   * notifica interna (e push) agli amministratori.
+   */
+  if (tipo === "collab") {
+    const dedupKey =
+      `collab_${user.uid}_${Date.now()}_` +
+      Math.random().toString(36).slice(2, 8);
+    const allegato = fotoPulita
+      ? " · con foto"
+      : videoPulito
+      ? " · con video"
+      : "";
+
+    await notificaAmministratoriServer({
+      type: "pending",
+      title: "🤝 Proposta Collab",
+      body: `${savedNickname || "Utente"}: ${
+        pulito || "(senza testo)"
+      }${allegato}`.slice(0, 280),
+      postId: null,
+      dedupKey,
+      inviaPush: true
+    });
+
+    registraEvento({
+      azione: "Proposta Collab inviata agli admin",
+      dettaglio: pulito.slice(0, 200),
+      autore: savedNickname || "Utente",
+      autoreId: user.uid,
+      categoria: "community"
+    });
+
+    return { notificatoAdmin: true };
+  }
+
   const base = {
     text: pulito,
     authorId: user?.uid || "anonimo",
@@ -3236,9 +3589,12 @@ const pubblicaSegnalazione = async ({
     ...(fotoPulita
       ? { photo: fotoPulita, hasPhoto: true }
       : {}),
+    ...(videoPulito ? { video: videoPulito, hasVideo: true } : {}),
     type: "communityCard",
-    tipo,
-    tipoLabel: voce.etichetta
+    tipo: soloAdmin ? "segnalazione-admin" : tipo,
+    tipoLabel: soloAdmin
+      ? "Segnalazione per gli amministratori"
+      : voce.etichetta
   };
 
   const avvisaPending = async (pendingId) => {
@@ -3256,12 +3612,13 @@ const pubblicaSegnalazione = async ({
     });
   };
 
-  /* Segnalazioni e collab: sempre in pending, senza controllo IA. */
-  if (voce.semprePending) {
+  /* Segnalazione privata: solo pending per gli amministratori. */
+  if (soloAdmin) {
     const nuovoPost = {
       ...base,
       approvalRequired: true,
-      flagReason: voce.motivo,
+      flagReason:
+        "Segnalazione privata per gli amministratori",
       moderationState: "pending"
     };
     const pendingRef = await addDoc(
@@ -3270,7 +3627,8 @@ const pubblicaSegnalazione = async ({
     );
 
     registraEvento({
-      azione: `${voce.etichetta} inviato in pending`,
+      azione:
+        "Segnalazione privata inviata agli admin",
       dettaglio: pulito.slice(0, 200),
       autore: savedNickname || "Ospite",
       autoreId: user?.uid || "anonimo",
@@ -3283,13 +3641,18 @@ const pubblicaSegnalazione = async ({
       caricaPendingPosts();
     }
 
-    return { pubblicato: false, inControllo: false };
+    return {
+      pubblicato: false,
+      inControllo: false,
+      soloAdmin: true
+    };
   }
 
   /*
-   * Oggetti smarriti: stessa logica degli altri spotted. Parole
-   * vietate, pubblicità, approvazione o foto vanno in pending; un
-   * testo pulito passa dal controllo automatico IA.
+   * Segnalazione di pubblica utilità e oggetti smarriti: stessa logica
+   * degli altri spotted. Parole vietate, pubblicità, approvazione o
+   * foto/video vanno in pending; un testo pulito passa dal controllo
+   * automatico IA.
    */
   const testoMinuscolo = pulito.toLowerCase();
   const contieneParolaVietata = paroleVietate.some(
@@ -3315,13 +3678,14 @@ const pubblicaSegnalazione = async ({
     motiviModerazione.push("Parola vietata");
   }
 
-  const fotoDaApprovare =
-    Boolean(fotoPulita) && approvalEnabledPhotos;
+  const mediaDaApprovare =
+    (Boolean(fotoPulita) || Boolean(videoPulito)) &&
+    approvalEnabledPhotos;
   const decisioneLocale =
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
     approvalEnabledPosts ||
-    fotoDaApprovare;
+    mediaDaApprovare;
   const daControllareConIA =
     !decisioneLocale && Boolean(pulito);
   const nuovoPost = {
@@ -3376,7 +3740,7 @@ const pubblicaSegnalazione = async ({
     return { pubblicato: false, inControllo: true };
   }
 
-  /* Solo foto, senza approvazione richiesta: pubblica subito. */
+  /* Solo foto o video, senza approvazione richiesta: pubblica subito. */
   if (!decisioneLocale) {
     const postRef = await addDoc(
       collection(db, "posts"),
@@ -3394,7 +3758,10 @@ const pubblicaSegnalazione = async ({
         type: "new-post",
         title: "📝 Nuovo spotted pubblicato",
         body: (
-          pulito || "📷 Spotted con foto pubblicato."
+          pulito ||
+          (videoPulito
+            ? "🎥 Spotted con video pubblicato."
+            : "📷 Spotted con foto pubblicato.")
         ).slice(0, 240),
         postId: postRef.id,
         inviaPush: true
@@ -3454,13 +3821,15 @@ const inviaSpotted = async () => {
 
   const testoPulito = spottedText.trim();
   const fotoPulita = spottedFoto;
+  const videoPulito = spottedVideo;
+  const haMedia = Boolean(fotoPulita || videoPulito);
 
-  if (!testoPulito && !fotoPulita) {
-    alert("Scrivi un messaggio o aggiungi una foto");
+  if (!testoPulito && !haMedia) {
+    alert("Scrivi un messaggio o aggiungi una foto o un video");
     return;
   }
 
-  if (!fotoPulita && testoPulito.length < 10) {
+  if (!haMedia && testoPulito.length < 10) {
     alert(
       "Lo spotted deve contenere almeno 10 caratteri."
     );
@@ -3504,18 +3873,18 @@ const inviaSpotted = async () => {
   }
 
   /*
-   * Le foto vanno sempre in moderazione: le parole vietate non
-   * controllano un'immagine.
+   * Foto e video vanno sempre in moderazione: le parole vietate non
+   * controllano un'immagine o un video.
    */
-  const fotoDaApprovare =
-    Boolean(fotoPulita) && approvalEnabledPhotos;
+  const mediaDaApprovare =
+    haMedia && approvalEnabledPhotos;
 
   /* Questi casi non hanno bisogno dell'IA: pending subito. */
   const decisioneLocale =
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
     approvalEnabledPosts ||
-    fotoDaApprovare;
+    mediaDaApprovare;
 
   /* Testo senza regole locali: lo controlla Gemini dopo. */
   const daControllareConIA =
@@ -3531,6 +3900,7 @@ const inviaSpotted = async () => {
     ...(fotoPulita
       ? { photo: fotoPulita, hasPhoto: true }
       : {}),
+    ...(videoPulito ? { video: videoPulito, hasVideo: true } : {}),
     approvalRequired: decisioneLocale,
     flagReason:
       motiviModerazione.length > 0
@@ -3548,6 +3918,7 @@ const inviaSpotted = async () => {
   setUltimoInvio(Date.now());
   setSpottedText("");
   setSpottedFoto("");
+  setSpottedVideo("");
   setSpottedInInvio(true);
 
   try {
@@ -3602,7 +3973,7 @@ const inviaSpotted = async () => {
       return;
     }
 
-    /* Solo foto, senza approvazione richiesta: pubblica subito. */
+    /* Solo foto o video, senza approvazione richiesta: pubblica subito. */
     if (!decisioneLocale) {
       const postRef = await addDoc(
         collection(db, "posts"),
@@ -3621,7 +3992,9 @@ const inviaSpotted = async () => {
           title: "📝 Nuovo spotted pubblicato",
           body: (
             nuovoPost.text ||
-            "📷 Spotted con foto pubblicato."
+            (videoPulito
+              ? "🎥 Spotted con video pubblicato."
+              : "📷 Spotted con foto pubblicato.")
           ).slice(0, 240),
           postId: postRef.id,
           inviaPush: true
@@ -3691,6 +4064,7 @@ const inviaSpotted = async () => {
     setUltimoInvio(0);
     setSpottedText(testoPulito);
     setSpottedFoto(fotoPulita);
+    setSpottedVideo(videoPulito);
 
     alert(
       "Non è stato possibile inviare lo spotted. Riprova."
@@ -4317,6 +4691,9 @@ const inviaPropostaGruppo = async () => {
   const nomePulito =
     propostaNomeGruppo.trim();
 
+  const luogoPulito =
+    propostaLuogo.trim();
+
   if (!descrizionePulita) {
     alert("Inserisci una descrizione.");
     return;
@@ -4366,6 +4743,35 @@ const inviaPropostaGruppo = async () => {
     contieneParolaVietata ||
     approvalEnabledGroups;
 
+  let posizioneProposta = null;
+
+  if (luogoPulito) {
+    if (posizionePropostaNonSpecifica(luogoPulito)) {
+      alert(
+        "Scrivi un punto più specifico per la posizione (per esempio il nome di un locale, una piazza o una via), oppure lascia il campo vuoto. «Bologna» o una zona generica non vanno bene: il segnaposto sulla mappa deve indicare dove si svolge l'attività."
+      );
+      return;
+    }
+
+    try {
+      posizioneProposta =
+        await geocodificaPosizioneProposta(luogoPulito);
+    } catch (errorePosizione) {
+      console.warn(
+        "Posizione proposta gruppo non cercata:",
+        errorePosizione
+      );
+      posizioneProposta = null;
+    }
+
+    if (!posizioneProposta) {
+      alert(
+        "Posizione non trovata vicino a Bologna. Scrivi un indirizzo o il nome di un posto più preciso, oppure lascia il campo vuoto."
+      );
+      return;
+    }
+  }
+
   const nuovaProposta = {
     type: "groupProposal",
     groupKind: vuoleChatInterna
@@ -4378,6 +4784,13 @@ const inviaPropostaGruppo = async () => {
     groupLink: vuoleChatInterna
       ? ""
       : linkPulito,
+    ...(posizioneProposta
+      ? {
+          luogo: luogoPulito,
+          luogoLat: posizioneProposta.lat,
+          luogoLon: posizioneProposta.lon
+        }
+      : {}),
     /* Un gruppo nasce con almeno 3 utenti. */
     requiredLikes: Math.max(
       3,
@@ -4456,6 +4869,7 @@ const inviaPropostaGruppo = async () => {
     setPropostaLink("");
     setPropostaTipo("link");
     setPropostaNomeGruppo("");
+    setPropostaLuogo("");
     setPropostaTargetLike(10);
     setMostraPropostaGruppo(false);
   } catch (errore) {
@@ -4470,7 +4884,123 @@ const inviaPropostaGruppo = async () => {
   }
 };
 
+const inviaRichiestaModeratore = async ({ testo } = {}) => {
+  if (!user) {
+    return {
+      error: "Devi accedere o registrarti per proporti come moderatore."
+    };
+  }
+
+  if (puoModerare) {
+    return {
+      error: "Fai già parte dello staff di moderazione."
+    };
+  }
+
+  const pulito = String(testo || "").trim();
+
+  if (pulito.length < 10) {
+    return {
+      error: "Scrivi almeno 10 caratteri sulla tua proposta."
+    };
+  }
+
+  if (pulito.length > 600) {
+    return { error: "Massimo 600 caratteri." };
+  }
+
+  try {
+    const dedupKey =
+      `moderatore_${user.uid}_${Date.now()}_` +
+      Math.random().toString(36).slice(2, 8);
+    const contatto = user.email
+      ? ` (${user.email})`
+      : "";
+
+    await notificaAmministratoriServer({
+      type: "pending",
+      title: "🛡️ Proposta moderatore",
+      body: `${
+        savedNickname || "Utente"
+      }${contatto}: ${pulito}`.slice(0, 280),
+      postId: null,
+      dedupKey,
+      inviaPush: true
+    });
+
+    registraEvento({
+      azione: "Proposta moderatore inviata",
+      dettaglio: pulito.slice(0, 200),
+      autore: savedNickname || "Utente",
+      autoreId: user.uid,
+      categoria: "community"
+    });
+
+    return { ok: true };
+  } catch (errore) {
+    console.error(
+      "Proposta moderatore non inviata:",
+      errore
+    );
+
+    return {
+      error:
+        "Non è stato possibile inviare la proposta. Riprova."
+    };
+  }
+};
+
 const approvaPost = async (post) => {
+  if (post?.tipo === "segnalazione-admin") {
+    alert(
+      "Questa segnalazione è solo per gli amministratori e non viene pubblicata."
+    );
+    return;
+  }
+
+  if (post?.type === "moderatorRequest") {
+    if (!isAdmin) {
+      alert("Solo un admin può nominare moderatori.");
+      return;
+    }
+
+    const utenteRichiesto = utenti.find(
+      (voce) => (voce.id || voce.uid) === post.authorId
+    );
+
+    if (
+      ["admin", "moderatore"].includes(
+        utenteRichiesto?.role
+      )
+    ) {
+      alert("Questo utente è già admin o moderatore.");
+      await deleteDoc(
+        doc(db, "pendingPosts", post.id)
+      );
+      caricaPendingPosts();
+      return;
+    }
+
+    const nominato = await cambiaRuolo(
+      post.authorId,
+      "moderatore"
+    );
+
+    if (!nominato) return;
+
+    await deleteDoc(
+      doc(db, "pendingPosts", post.id)
+    );
+
+    await salvaLog(
+      "Nomina moderatore",
+      `${post.authorId} · ${post.nickname || ""}`.trim()
+    );
+
+    caricaPendingPosts();
+    alert("Utente nominato moderatore.");
+    return;
+  }
 
   // tolgo i campi tecnici che non devono finire in "posts"
   const { id, originalId, ...postData } = post;
@@ -4570,6 +5100,39 @@ const approvaPost = async (post) => {
   return { postId: postIdPubblicato };
 };
 
+/*
+ * Approvazione per l'accesso personalizzato Muse: lo spotted
+ * pubblicato compare nella pagina di Muse. Possono approvare solo
+ * admin e moderatori (anche il Worker controlla il ruolo).
+ */
+const approvaSpottedMuse = async (post) => {
+  if (!puoModerare || !post?.id) return;
+
+  const nuovoStato = !post.museApprovato;
+
+  try {
+    await updateDoc(doc(db, "posts", post.id), {
+      museApprovato: nuovoStato,
+      museApprovatoIl: nuovoStato
+        ? new Date().toISOString()
+        : "",
+      museApprovatoDa: nuovoStato
+        ? savedNickname || user?.displayName || "Staff"
+        : ""
+    });
+
+    caricaPost();
+  } catch (erroreMuse) {
+    console.error(
+      "Approvazione spotted per Muse non riuscita:",
+      erroreMuse
+    );
+    alert(
+      "Non è stato possibile aggiornare lo spotted. Riprova."
+    );
+  }
+};
+
 const rifiutaPost = async (id) => {
 
   const postDaRifiutare = pendingPosts.find(
@@ -4616,7 +5179,10 @@ const rifiutaPost = async (id) => {
 
   }
 
-  if (postDaRifiutare) {
+  if (
+    postDaRifiutare &&
+    postDaRifiutare.type !== "moderatorRequest"
+  ) {
 
     try {
       await addDoc(
@@ -4642,7 +5208,11 @@ const rifiutaPost = async (id) => {
   );
 
   await salvaLog(
-    "Rifiuta spotted",
+    postDaRifiutare?.type === "moderatorRequest"
+      ? "Rifiuta proposta moderatore"
+      : postDaRifiutare?.tipo === "segnalazione-admin"
+      ? "Archivia segnalazione amministratori"
+      : "Rifiuta spotted",
     id
   );
 
@@ -5286,7 +5856,8 @@ const cambiaRuolo = async (uid, nuovoRuolo) => {
   const ruoliConsentiti = [
     "user",
     "collaboratore",
-    "moderatore"
+    "moderatore",
+    "muse"
   ];
 
   if (!ruoliConsentiti.includes(nuovoRuolo)) {
@@ -5765,19 +6336,46 @@ const selezionaFoto = async (
 };
 
 /*
- * Foto dello spotted: piu' leggera di quella dei gruppi, perche' resta
- * dentro il documento Firestore e viaggia a ogni lettura del feed.
+ * Foto o video dello spotted: la foto resta leggera dentro il documento
+ * del post; il video va su Supabase Storage tramite il Worker. Stesse
+ * regole della foto: funziona anche senza account.
  */
-const selezionaFotoSpotted = async (evento) => {
+const selezionaMediaSpotted = async (evento) => {
+  const file = evento.target.files?.[0];
+
+  if (!file) return;
+
   setCaricamentoFotoSpotted(true);
 
   try {
-    await selezionaFoto(
-      evento,
-      setSpottedFoto,
-      600000,
-      900,
-      0.7
+    if (eVideo(file)) {
+      const url = await caricaVideo(file);
+      setSpottedVideo(url);
+      setSpottedFoto("");
+      return;
+    }
+
+    if (!String(file.type || "").startsWith("image/")) {
+      alert("Scegli una foto o un video");
+      return;
+    }
+
+    const base64 = await comprimiImmagine(file, 900, 0.7);
+
+    if (base64.length > 600000) {
+      alert("Immagine troppo pesante, scegline un'altra");
+      return;
+    }
+
+    setSpottedFoto(base64);
+    setSpottedVideo("");
+  } catch (erroreMedia) {
+    console.error(
+      "Errore caricamento media spotted:",
+      erroreMedia
+    );
+    alert(
+      erroreMedia?.message || "Impossibile caricare il file"
     );
   } finally {
     setCaricamentoFotoSpotted(false);
@@ -5798,6 +6396,8 @@ const aggiungiGruppo = async () => {
       links: linkGruppo
         .split(",")
         .map((l) => l.trim()),
+      retentionGiorni:
+        Number(eliminazioneGruppo) || 0,
       createdAt:
         new Date().toISOString()
     }
@@ -5807,6 +6407,7 @@ const aggiungiGruppo = async () => {
   setDescrizioneGruppo("");
   setFotoGruppo("");
   setLinkGruppo("");
+  setEliminazioneGruppo("7");
 
   caricaGruppi();
 
@@ -5825,6 +6426,10 @@ const eliminaGruppo = async (id) => {
     doc(db, "groups", id)
   );
 
+  setGruppoChatAperto((corrente) =>
+    corrente && corrente.id === id ? null : corrente
+  );
+
   caricaGruppi();
 
 };
@@ -5841,7 +6446,9 @@ const salvaModificaGruppo = async () => {
       photo: fotoGruppoEdit,
       links: linkGruppoEdit
         .split(",")
-        .map((l) => l.trim())
+        .map((l) => l.trim()),
+      retentionGiorni:
+        Number(eliminazioneGruppoEdit) || 0
     }
   );
 
@@ -5870,6 +6477,127 @@ const caricaGruppi = async () => {
 
   setGruppi(lista);
 };
+
+/*
+ * Entrare in un gruppo permanente: crea il documento da membro, scrive
+ * il messaggio di ingresso e apre la chat. Da quel momento il gruppo
+ * compare nella lista «Chat dei gruppi» del Direct.
+ */
+const entraNelGruppoPermanente = async (gruppo) => {
+  if (!user) {
+    alert("Accedi per entrare nel gruppo.");
+    return;
+  }
+
+  if (gruppiIscritti[gruppo.id]) {
+    setGruppoChatAperto(gruppo);
+    return;
+  }
+
+  const nome =
+    savedNickname || user.displayName || "Utente";
+
+  try {
+    const ingresso = await entraGruppoChat({
+      groupId: gruppo.id
+    });
+
+    setGruppiIscritti((correnti) => ({
+      ...correnti,
+      [gruppo.id]: true
+    }));
+
+    if (ingresso?.nuovo && ingresso.eventId) {
+      notificaMessaggioGruppo({
+        postId: gruppo.id,
+        eventId: ingresso.eventId,
+        tipo: "ingresso",
+        nome
+      }).catch((erroreNotifica) => {
+        console.warn(
+          "Ingresso nel gruppo, notifica non inviata:",
+          erroreNotifica
+        );
+      });
+    }
+
+    setGruppoChatAperto(gruppo);
+  } catch (errore) {
+    console.error(
+      "Ingresso nel gruppo non riuscito:",
+      errore
+    );
+    alert("Non è stato possibile entrare nel gruppo. Riprova.");
+  }
+};
+
+/*
+ * Quando l'admin salva le impostazioni di un gruppo dalla chat,
+ * rilegge gruppi e post per aggiornare nomi e foto in tutta l'app.
+ */
+useEffect(() => {
+  const aggiornaGruppi = () => {
+    caricaGruppi();
+    caricaPost();
+  };
+
+  window.addEventListener(
+    "spotted-gruppi-aggiornati",
+    aggiornaGruppi
+  );
+
+  return () =>
+    window.removeEventListener(
+      "spotted-gruppi-aggiornati",
+      aggiornaGruppi
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, []);
+
+/*
+ * Iscrizioni ai gruppi permanenti: tengono aggiornati il pulsante
+ * «Entra nel gruppo» e la lista delle chat del Direct.
+ */
+useEffect(() => {
+  if (!user || gruppi.length === 0) {
+    setGruppiIscritti({});
+    return undefined;
+  }
+
+  let attivo = true;
+
+  const ascolti = gruppi.map((gruppo) =>
+    onSnapshot(
+      doc(db, "groupChats", gruppo.id, "members", user.uid),
+      (snapshot) => {
+        if (!attivo) return;
+
+        const dentro = snapshot.exists();
+
+        setGruppiIscritti((correnti) => {
+          if (Boolean(correnti[gruppo.id]) === dentro) {
+            return correnti;
+          }
+
+          return { ...correnti, [gruppo.id]: dentro };
+        });
+      },
+      (erroreGruppo) => {
+        console.warn(
+          "Stato del gruppo non leggibile:",
+          gruppo.id,
+          erroreGruppo
+        );
+      }
+    )
+  );
+
+  return () => {
+    attivo = false;
+    ascolti.forEach((annulla) => annulla());
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+}, [gruppi, user?.uid]);
 
 useEffect(() => {
 
@@ -6760,26 +7488,57 @@ useEffect(() => {
 }, [user, passoNotifiche]);
 
 /*
- * Il suggerimento dello swipe verso sinistra: si vede a ogni accesso
- * finché l'utente non tocca “Non mostrare più”.
+ * Il suggerimento dello swipe verso sinistra:
+ * - per gli utenti connessi resta finché non fanno uno swipe riuscito;
+ * - per gli ospiti sulla pagina di login si vede 6 secondi con il
+ *   conto alla rovescia e poi sparisce da solo.
  */
 useEffect(() => {
-  if (onboardingInCorso || schermataDirect || paginaEventiAperta) {
+  if (
+    isDesktop ||
+    onboardingInCorso ||
+    schermataDirect ||
+    paginaEventiAperta
+  ) {
     return undefined;
   }
 
-  let nascosto = false;
+  if (!user) {
+    if (!ospiteConfermato || avvisoOspiteMostratoRef.current) {
+      return undefined;
+    }
 
-  try {
-    nascosto =
-      window.localStorage.getItem(
-        "spotted-avviso-direct"
-      ) === "1";
-  } catch (errore) {
-    nascosto = false;
+    avvisoOspiteMostratoRef.current = true;
+    setSecondiAvvisoDirect(6);
+    setMostraAvvisoDirect(true);
+    return undefined;
   }
 
-  if (nascosto) return undefined;
+  if (!savedNickname || swipeRiuscito) {
+    setMostraAvvisoDirect(false);
+    setSecondiAvvisoDirect(0);
+    return undefined;
+  }
+
+  let fatto = false;
+
+  try {
+    const viste = JSON.parse(
+      window.localStorage.getItem(CHIAVE_SWIPE_PAGINE) || "[]"
+    );
+
+    fatto =
+      Array.isArray(viste) &&
+      PAGINE_SWIPE.every((nome) => viste.includes(nome));
+  } catch (errore) {
+    fatto = false;
+  }
+
+  if (fatto) {
+    setMostraAvvisoDirect(false);
+    setSecondiAvvisoDirect(0);
+    return undefined;
+  }
 
   const timer = setTimeout(
     () => setMostraAvvisoDirect(true),
@@ -6788,12 +7547,40 @@ useEffect(() => {
 
   return () => clearTimeout(timer);
 }, [
+  isDesktop,
   user,
+  ospiteConfermato,
   savedNickname,
   onboardingInCorso,
   schermataDirect,
-  paginaEventiAperta
+  paginaEventiAperta,
+  swipeRiuscito
 ]);
+
+/*
+ * Conto alla rovescia dell'avviso per gli ospiti: 6, 5, 4, 3, 2, 1
+ * e poi il pop up sparisce.
+ */
+useEffect(() => {
+  if (!mostraAvvisoDirect || user || secondiAvvisoDirect <= 0) {
+    return undefined;
+  }
+
+  const timer = setTimeout(() => {
+    setSecondiAvvisoDirect((corrente) =>
+      Math.max(0, corrente - 1)
+    );
+  }, 1000);
+
+  return () => clearTimeout(timer);
+}, [mostraAvvisoDirect, user, secondiAvvisoDirect]);
+
+useEffect(() => {
+  if (!mostraAvvisoDirect || user) return;
+  if (secondiAvvisoDirect === 0) {
+    setMostraAvvisoDirect(false);
+  }
+}, [mostraAvvisoDirect, user, secondiAvvisoDirect]);
 
 /* Chiudendo il Direct si chiude anche il pop up della chat. */
 useEffect(() => {
@@ -6917,6 +7704,62 @@ if (
   );
 }
 
+/*
+ * Accesso personalizzato per muse@gmail.com: vede solo la lista
+ * degli eventi e gli strumenti per creare le immagini. Vale anche se
+ * il ruolo nel profilo e' "muse".
+ */
+const accessoEventiPersonalizzato =
+  Boolean(user) &&
+  (ruolo === "muse" ||
+    normalizzaEmail(user.email) === "muse@gmail.com");
+
+if (accessoEventiPersonalizzato) {
+  return (
+    <Suspense
+      fallback={
+        <div className="splash-caption">Caricamento…</div>
+      }
+    >
+      <MuseEventi user={user} logout={logout} />
+    </Suspense>
+  );
+}
+
+const vociNavDesktop = [
+  { id: "feed", label: "🏠 Feed", onClick: vaiAlFeed },
+  ...(user && savedNickname && !onboardingInCorso
+    ? [
+        {
+          id: "direct",
+          label: "💬 Direct",
+          onClick: vaiAlDirect
+        }
+      ]
+    : []),
+  ...(puoAccedereEventi &&
+  user &&
+  savedNickname &&
+  !onboardingInCorso
+    ? [
+        {
+          id: "eventi",
+          label: "📅 Eventi",
+          onClick: vaiAgliEventi
+        }
+      ]
+    : []),
+  ...(puoModerare
+    ? [
+        {
+          id: "admin",
+          label: "🛡️ Admin",
+          onClick: vaiAllAdmin
+        }
+      ]
+    : [])
+];
+
 return (
   <div
     className={`app-container${
@@ -6948,6 +7791,14 @@ return (
   }
     />
     )}
+
+{isDesktop &&
+  user &&
+  !schermataDirect &&
+  !adminHubAperto &&
+  !onboardingInCorso && (
+    <DesktopNav pagina="feed" voci={vociNavDesktop} />
+  )}
 
 {user && savedNickname && pannelloProfilo && (
   <div
@@ -7561,7 +8412,7 @@ return (
 
   <p className="composer-intro">
     Scrivi liberamente: il tuo nome non viene mostrato.
-    Puoi anche allegare una foto con il tasto 📷.
+    Puoi anche allegare una foto o un video con il tasto 📷.
     Se lo spotted contiene link, contatti o promozioni,
     passerà prima dalla moderazione.
   </p>
@@ -7583,28 +8434,41 @@ return (
     </span>
   </div>
 
-  {spottedFoto && (
+  {(spottedFoto || spottedVideo) && (
     <div className="composer-photo-preview">
-      <img
-        src={spottedFoto}
-        alt="Foto scelta per lo spotted"
-      />
+      {spottedVideo ? (
+        <video
+          src={spottedVideo}
+          controls
+          playsInline
+          preload="metadata"
+          aria-label="Video scelto per lo spotted"
+        />
+      ) : (
+        <img
+          src={spottedFoto}
+          alt="Foto scelta per lo spotted"
+        />
+      )}
 
       <button
         type="button"
         className="composer-photo-remove"
-        aria-label="Rimuovi la foto"
-        onClick={() => setSpottedFoto("")}
+        aria-label="Rimuovi il file"
+        onClick={() => {
+          setSpottedFoto("");
+          setSpottedVideo("");
+        }}
       >
         ✕
       </button>
     </div>
   )}
 
-  {spottedFoto && approvalEnabledPhotos && (
+  {(spottedFoto || spottedVideo) && approvalEnabledPhotos && (
     <p className="composer-photo-note" role="status">
-      📷 Con una foto lo spotted passa sempre dalla moderazione,
-      anche con la pubblicazione automatica attiva.
+      📷 Con una foto o un video lo spotted passa sempre dalla
+      moderazione, anche con la pubblicazione automatica attiva.
     </p>
   )}
 
@@ -7628,14 +8492,15 @@ return (
 
       <label
         className="composer-photo-btn"
-        title="Aggiungi una foto"
+        title="Aggiungi una foto o un video"
       >
         <input
           type="file"
-          accept="image/*"
-          aria-label="Aggiungi una foto allo spotted"
+          accept="image/*,video/*"
+          aria-label="Aggiungi una foto o un video allo spotted"
           className="composer-photo-input"
-          onChange={selezionaFotoSpotted}
+          disabled={caricamentoFotoSpotted}
+          onChange={selezionaMediaSpotted}
         />
 
         {caricamentoFotoSpotted ? (
@@ -7723,19 +8588,19 @@ return (
 </div>
 
 <div data-usage-sezione="domande">
-  <QuestionBox
+  <CommunityToolsBox
     user={user}
     isAdmin={isAdmin}
     nickname={savedNickname}
     pubblicaRisposta={pubblicaRispostaDomanda}
+    pubblicaSegnalazione={pubblicaSegnalazione}
+    inviaRichiestaModeratore={inviaRichiestaModeratore}
+    onRichiediAccesso={apriAccesso}
     comprimiImmagine={comprimiImmagine}
-  />
-</div>
-
-<div data-usage-sezione="segnalazioni">
-  <SegnalazioniCard
-    pubblica={pubblicaSegnalazione}
-    comprimiImmagine={comprimiImmagine}
+    puoModerare={puoModerare}
+    onApriModerazione={() =>
+      apriAdminHub(isAdmin ? "community" : "pending")
+    }
   />
 </div>
 
@@ -7859,6 +8724,46 @@ return (
       che si apre dopo il numero di like scelto.
     </p>
   )}
+
+<label
+  style={{
+    display: "block",
+    marginTop: "15px",
+    marginBottom: "8px",
+    color: "#fff",
+    fontWeight: "bold"
+  }}
+>
+  📍 Posizione sulla mappa (facoltativa)
+</label>
+
+<input
+  type="text"
+  maxLength={140}
+  value={propostaLuogo}
+  onChange={(e) =>
+    setPropostaLuogo(
+      e.target.value
+    )
+  }
+  placeholder="Es. Parco della Montagnola oppure Via del Pratello 12 (facoltativo)"
+/>
+
+<p
+  style={{
+    color: "#999",
+    fontSize: "14px",
+    marginTop: "6px"
+  }}
+>
+  Facoltativa. Serve solo se il gruppo si trova in un punto
+  preciso: scrivi il nome di un locale, una piazza o una via
+  (per esempio «Parco della Montagnola» o «Via del Pratello
+  12»). Non scrivere «Bologna» o zone generiche: la posizione
+  compare sulla mappa insieme agli eventi, con l'etichetta
+  «Dalla community Spotted». Lascia vuoto se il gruppo non è
+  legato a un luogo specifico.
+</p>
 
 <label
   style={{
@@ -8274,10 +9179,14 @@ return (
           Centro di controllo
         </h2>
 
-        <p className="admin-hub-suggerimento">
+        <p className="admin-hub-suggerimento solo-touch">
           Swipe a sinistra per tornare al feed
         </p>
       </div>
+
+      {isDesktop && (
+        <DesktopNav pagina="admin" voci={vociNavDesktop} />
+      )}
     </div>
 
     <div
@@ -8317,7 +9226,7 @@ return (
         </span>
       </button>
 
-      {isAdmin && (
+      {puoModerare && (
         <button
           type="button"
           role="tab"
@@ -8342,6 +9251,11 @@ return (
     <div className="admin-hub-body">
 
       {adminHubSezione === "community" && isAdmin && (
+        <Suspense
+          fallback={
+            <div className="splash-caption">Caricamento…</div>
+          }
+        >
         <CommunityDashboard
           utenti={utenti}
           posts={posts}
@@ -8401,6 +9315,7 @@ return (
             apriSpotted(postId);
           }}
         />
+        </Suspense>
       )}
 
       {adminHubSezione === "pending" && (
@@ -8472,25 +9387,41 @@ return (
               approvaPost={approvaPost}
               rifiutaPost={rifiutaPost}
               utenti={utenti}
+              isAdmin={isAdmin}
             />
           </section>
         </>
       )}
 
-      {adminHubSezione === "pubblicati" && isAdmin && (
+      {adminHubSezione === "pubblicati" && puoModerare && (
         <section className="admin-hub-card">
           {posts
             .slice(0, postScreenshotVisibili)
             .map((post) => (
-              <Post
-                key={post.id}
-                post={post}
-                comments={comments}
-                likes={likes}
-                user={null}
-                isAdmin={false}
-                showDownloadImage
-              />
+              <div key={post.id} className="admin-pubblicato-blocco">
+                <div className="admin-pubblicato-approva-riga">
+                  <button
+                    type="button"
+                    className={`admin-approva-muse-btn${
+                      post.museApprovato ? " is-approvato" : ""
+                    }`}
+                    onClick={() => approvaSpottedMuse(post)}
+                  >
+                    {post.museApprovato
+                      ? "✅ Approvato per Muse · tocca per rimuovere"
+                      : "✅ Approva per Muse"}
+                  </button>
+                </div>
+
+                <Post
+                  post={post}
+                  comments={comments}
+                  likes={likes}
+                  user={null}
+                  isAdmin={false}
+                  showDownloadImage
+                />
+              </div>
             ))}
 
           {posts.length > postScreenshotVisibili && (
@@ -8901,6 +9832,7 @@ setRicercaSpotted(e.target.value)
     followRequestInProgress={followRequestInProgress}
     utenti={utenti}
     nickname={savedNickname}
+    puoModerare={puoModerare}
   />
   )
 )}
@@ -8963,9 +9895,15 @@ setRicercaSpotted(e.target.value)
         <h1>Direct</h1>
         <p>
           Chat dei gruppi e chat temporanea
-          {" · swipe a sinistra per il centro eventi"}
+          <span className="solo-touch">
+            {" "}· swipe a sinistra per il centro eventi
+          </span>
         </p>
       </div>
+
+      {isDesktop && (
+        <DesktopNav pagina="direct" voci={vociNavDesktop} />
+      )}
 
     </div>
 
@@ -8977,8 +9915,11 @@ setRicercaSpotted(e.target.value)
       user={user}
       nickname={savedNickname}
       isAdmin={isAdmin}
+      puoModerare={puoModerare}
       posts={posts}
       likes={likes}
+      gruppi={gruppi}
+      gruppiIscritti={gruppiIscritti}
       onMettiLike={toggleLike}
     />
 
@@ -9073,11 +10014,23 @@ setRicercaSpotted(e.target.value)
       }
     />
 
+    <label className="group-retention-label">
+      🗑 Eliminazione automatica dei messaggi
+    </label>
 
-
-
-
-
+    <select
+      className="group-retention-select"
+      value={eliminazioneGruppo}
+      onChange={(e) =>
+        setEliminazioneGruppo(e.target.value)
+      }
+    >
+      <option value="7">1 settimana (predefinito)</option>
+      <option value="15">15 giorni</option>
+      <option value="30">30 giorni</option>
+      <option value="90">3 mesi</option>
+      <option value="0">Mai</option>
+    </select>
 
     <button
       onClick={aggiungiGruppo}
@@ -9112,6 +10065,15 @@ setRicercaSpotted(e.target.value)
         </p>
       )}
 
+      <p className="group-chat-info">
+        💬 Chat del gruppo ·{" "}
+        {retentionGruppo(gruppo) > 0
+          ? `messaggi eliminati dopo ${etichettaEliminazioneGruppo(
+              retentionGruppo(gruppo)
+            )}`
+          : "messaggi sempre visibili"}
+      </p>
+
       <div className="group-links">
         {gruppo.links
           ?.filter((link) => link)
@@ -9128,6 +10090,22 @@ setRicercaSpotted(e.target.value)
           ))}
       </div>
 
+      {user ? (
+        <button
+          type="button"
+          className="group-chat-open group-chat-entra"
+          onClick={() => entraNelGruppoPermanente(gruppo)}
+        >
+          {gruppiIscritti[gruppo.id]
+            ? "💬 Apri chat del gruppo"
+            : "💬 Entra nel gruppo"}
+        </button>
+      ) : (
+        <p className="group-chat-accesso">
+          🔒 Accedi per entrare nel gruppo
+        </p>
+      )}
+
       {isAdmin && (
         <div className="group-admin-actions">
 
@@ -9141,6 +10119,9 @@ setRicercaSpotted(e.target.value)
               setFotoGruppoEdit(gruppo.photo || "");
               setLinkGruppoEdit(
                 gruppo.links?.join(", ") || ""
+              );
+              setEliminazioneGruppoEdit(
+                String(retentionGruppo(gruppo))
               );
             }}
           >
@@ -9235,6 +10216,24 @@ setRicercaSpotted(e.target.value)
       placeholder="Link separati da virgola"
     />
 
+    <label className="group-retention-label">
+      🗑 Eliminazione automatica dei messaggi
+    </label>
+
+    <select
+      className="group-retention-select"
+      value={eliminazioneGruppoEdit}
+      onChange={(e) =>
+        setEliminazioneGruppoEdit(e.target.value)
+      }
+    >
+      <option value="7">1 settimana (predefinito)</option>
+      <option value="15">15 giorni</option>
+      <option value="30">30 giorni</option>
+      <option value="90">3 mesi</option>
+      <option value="0">Mai</option>
+    </select>
+
     <button
       onClick={salvaModificaGruppo}
     >
@@ -9265,6 +10264,11 @@ setRicercaSpotted(e.target.value)
 {puoAccedereEventi &&
   paginaEventiAperta &&
   (schermataDirect || !user) && (
+  <Suspense
+    fallback={
+      <div className="splash-caption">Caricamento…</div>
+    }
+  >
   <CentroEventi
     ruolo={ruolo}
     utente={{
@@ -9273,7 +10277,13 @@ setRicercaSpotted(e.target.value)
     }}
     onRichiediAccesso={apriAccesso}
     onPropostaCreata={caricaPost}
+    navDesktop={
+      isDesktop ? (
+        <DesktopNav pagina="eventi" voci={vociNavDesktop} />
+      ) : null
+    }
   />
+  </Suspense>
 )}
 
 {/* Controllo dello spotted in corso: evita invii ripetuti. */}
@@ -9304,38 +10314,43 @@ setRicercaSpotted(e.target.value)
   </div>
 )}
 
+{/* Chat di un gruppo permanente aperta dai dettagli del gruppo. */}
+{gruppoChatAperto && (
+  <GroupChat
+    group={{
+      id: gruppoChatAperto.id,
+      name: gruppoChatAperto.name || "Gruppo",
+      photo: gruppoChatAperto.photo || ""
+    }}
+    user={user}
+    nickname={savedNickname}
+    onClose={() => setGruppoChatAperto(null)}
+    puoEntrare
+    isAdmin={isAdmin}
+    puoModerare={puoModerare}
+    permanente
+    retentionGiorni={retentionGruppo(gruppoChatAperto)}
+  />
+)}
+
 {/* La chat temporanea completa, a tutto schermo sopra il Direct. */}
 {chatTemporaneaAperta && schermataDirect && (
   <div
-    className="pannello-sfondo chat-temporanea-sfondo"
+    className="chat-temporanea-sfondo"
     role="presentation"
-    onClick={() => setChatTemporaneaAperta(false)}
   >
     <div
       className="chat-temporanea-popup"
       role="dialog"
       aria-modal="true"
       aria-label="Chat temporanea"
-      onClick={(evento) => evento.stopPropagation()}
     >
-      <div className="chat-temporanea-popup-testa">
-        <span>🛰️ Chat temporanea</span>
-
-        <button
-          type="button"
-          className="pannello-chiudi"
-          aria-label="Chiudi la chat temporanea"
-          onClick={() => setChatTemporaneaAperta(false)}
-        >
-          ×
-        </button>
-      </div>
-
       <div className="chat-temporanea-popup-corpo">
         <RiverChat
           user={user}
           isAdmin={isAdmin}
           espansa
+          onChiudi={() => setChatTemporaneaAperta(false)}
         />
       </div>
     </div>
@@ -9344,48 +10359,46 @@ setRicercaSpotted(e.target.value)
 
 {mostraAvvisoDirect && !schermataDirect && !paginaEventiAperta && (
   <div
-    className="direct-avviso"
+    className={`direct-avviso${user ? "" : " is-ospite"}`}
     role="dialog"
     aria-label={
-      user ? "Swipe per aprire le chat" : "Swipe per aprire gli eventi"
+      user
+        ? "Suggerimento per lo swipe"
+        : "Swipe per aprire gli eventi"
     }
   >
-    <button
-      type="button"
-      className="direct-avviso-chiudi"
-      aria-label="Chiudi l'avviso"
-      onClick={() => chiudiAvvisoDirect(false)}
-    >
-      ×
-    </button>
+    <img
+      className="direct-avviso-immagine"
+      src={`${process.env.PUBLIC_URL || ""}/swipe-sinistra.svg`}
+      alt="Mano che scorre verso sinistra"
+    />
 
-    <span
-      className="direct-avviso-freccia"
-      aria-hidden="true"
-    >
-      ⟵
-    </span>
+    <div className="direct-avviso-contenuto">
+      <div className="direct-avviso-testi">
+        <div className="direct-avviso-titolo-riga">
+          <strong>
+            {user
+              ? "Fai lo swipe a sinistra"
+              : "Swipe a sinistra per gli eventi"}
+          </strong>
 
-    <div className="direct-avviso-testi">
-      <strong>
-        {user
-          ? "Swipe a sinistra per le chat"
-          : "Swipe a sinistra per gli eventi"}
-      </strong>
-      <p>
-        {user
-          ? "Il Direct raccoglie le chat dei gruppi e la chat temporanea."
-          : "Il Centro eventi raccoglie gli eventi di Bologna."}
-      </p>
+          {!user && (
+            <span
+              className="direct-avviso-countdown"
+              aria-label={`Scompare tra ${secondiAvvisoDirect} secondi`}
+            >
+              {secondiAvvisoDirect}s
+            </span>
+          )}
+        </div>
+
+        <p>
+          {user
+            ? "Apri il Direct. Dal Direct, fai un altro swipe a sinistra per il Centro eventi."
+            : "Apri il Centro eventi: tra pochi secondi questo avviso sparisce."}
+        </p>
+      </div>
     </div>
-
-    <button
-      type="button"
-      className="direct-avviso-non-piu"
-      onClick={() => chiudiAvvisoDirect(true)}
-    >
-      Non mostrare più
-    </button>
   </div>
 )}
 

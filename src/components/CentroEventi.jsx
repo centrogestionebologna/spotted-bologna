@@ -12,6 +12,7 @@ import { auth, db } from "../firebase";
 import { addDoc, collection } from "../datiSql";
 import { notificaPropostaGruppo } from "../services/pushSender";
 import MappaEventi from "./MappaEventi";
+import ImmaginiEventi from "./ImmaginiEventi";
 import {
   CATEGORIE_PREDEFINITE,
   dataDaIso,
@@ -23,6 +24,7 @@ import {
   nuovaRipetizione,
   oggiIso,
   prossimeOccorrenze,
+  raggruppaEventiPerPosto,
   slugCategoria
 } from "../utils/eventi";
 
@@ -207,6 +209,7 @@ const eventoVuoto = (categoria) => ({
   data: oggiIso(),
   ora: "",
   oraFine: "",
+  prezzo: "",
   luogo: "",
   luogoLat: null,
   luogoLon: null,
@@ -955,7 +958,8 @@ function CentroEventi({
   ruolo = "admin",
   utente = {},
   onRichiediAccesso = null,
-  onPropostaCreata = null
+  onPropostaCreata = null,
+  navDesktop = null
 }) {
   const isAdmin = ruolo === "admin";
   const puoApprovare = isAdmin || ruolo === "moderatore";
@@ -981,9 +985,11 @@ function CentroEventi({
     : "utente";
 
   const [eventi, setEventi] = useState([]);
+  const [proposteCommunity, setProposteCommunity] = useState([]);
   const [categorieCustom, setCategorieCustom] = useState([]);
   const [categorieEliminate, setCategorieEliminate] = useState([]);
   const [caricamento, setCaricamento] = useState(true);
+  const [mappaPronta, setMappaPronta] = useState(false);
   const [errore, setErrore] = useState("");
 
   const [importando, setImportando] = useState(false);
@@ -1066,7 +1072,6 @@ function CentroEventi({
   const [salvandoApprovazione, setSalvandoApprovazione] =
     useState("");
   const [erroreApprovazione, setErroreApprovazione] = useState("");
-  const [avvisoInformativo, setAvvisoInformativo] = useState(true);
   const [segnalazioneEvento, setSegnalazioneEvento] =
     useState(null);
   const [salvandoSegnalazione, setSalvandoSegnalazione] =
@@ -1078,6 +1083,7 @@ function CentroEventi({
   const [propostaLike, setPropostaLike] = useState(10);
   const [propostaInCorso, setPropostaInCorso] = useState(false);
   const [propostaErrore, setPropostaErrore] = useState("");
+  const [immaginiAperte, setImmaginiAperte] = useState(false);
   const [popupRegistrazione, setPopupRegistrazione] =
     useState(false);
 
@@ -1110,16 +1116,39 @@ function CentroEventi({
     if (!lista) return;
 
     const idEvento = String(evento.id);
-    const scheda = Array.from(lista.children).find(
-      (figlio) => figlio.dataset?.eventoId === idEvento
-    );
+    const scheda = Array.from(
+      lista.querySelectorAll("[data-evento-id]")
+    ).find((nodo) => nodo.dataset?.eventoId === idEvento);
 
     if (!scheda) return;
 
+    const elencoGruppo = scheda.closest(".evento-gruppo-lista");
+
+    if (elencoGruppo) {
+      elencoGruppo.scrollTo({
+        top: Math.max(
+          0,
+          scheda.offsetTop -
+            Math.max(
+              0,
+              (elencoGruppo.clientHeight -
+                scheda.offsetHeight) /
+                2
+            )
+        ),
+        behavior: "smooth"
+      });
+    }
+
+    const schedaEsterna =
+      scheda.closest(".evento-card-gruppo") || scheda;
     const sinistra = Math.max(
       0,
-      scheda.offsetLeft -
-        Math.max(0, (lista.clientWidth - scheda.offsetWidth) / 2)
+      schedaEsterna.offsetLeft -
+        Math.max(
+          0,
+          (lista.clientWidth - schedaEsterna.offsetWidth) / 2
+        )
     );
 
     lista.scrollTo({ left: sinistra, behavior: "smooth" });
@@ -1170,6 +1199,30 @@ function CentroEventi({
       );
       setCategorieCustom(listaCategorie);
       setEventi(listaEventi);
+      setProposteCommunity(
+        (Array.isArray(dati.proposteCommunity)
+          ? dati.proposteCommunity
+          : []
+        )
+          .map((proposta) => ({
+            id: String(proposta?.id || ""),
+            titolo: String(
+              proposta?.titolo || "Proposta gruppo"
+            ),
+            descrizione: String(proposta?.descrizione || ""),
+            luogo: String(proposta?.luogo || ""),
+            luogoLat: numeroCoordinate(proposta?.luogoLat),
+            luogoLon: numeroCoordinate(proposta?.luogoLon),
+            community: true
+          }))
+          .filter(
+            (proposta) =>
+              proposta.id &&
+              proposta.luogo &&
+              proposta.luogoLat !== null &&
+              proposta.luogoLon !== null
+          )
+      );
       setCollaboratori(
         Array.isArray(dati.collaboratori)
           ? dati.collaboratori
@@ -1318,16 +1371,6 @@ function CentroEventi({
 
     return () => window.clearInterval(timer);
   }, [caricaDati]);
-
-  /* Avviso informativo al centro della pagina per 4 secondi. */
-  useEffect(() => {
-    const timer = window.setTimeout(
-      () => setAvvisoInformativo(false),
-      4000
-    );
-
-    return () => window.clearTimeout(timer);
-  }, []);
 
   const caricaConfigGmail = useCallback(async () => {
     try {
@@ -1555,36 +1598,46 @@ function CentroEventi({
   const testoRicercaEventi = ricercaEventi.trim().toLowerCase();
 
   const eventiFiltrati = useMemo(() => {
-    const base = testoRicercaEventi
-      ? eventi.filter((evento) => {
-          const testo = [
-            evento.titolo,
-            evento.luogo,
-            descrizioneConFonte(evento, isAdmin),
-            ...categorieDiEvento(evento).map((id) =>
-              nomeCategoria(id)
-            )
-          ]
-            .join(" ")
-            .toLowerCase();
+    /*
+     * Giorno, categoria e ricerca valgono sempre insieme: anche con
+     * una ricerca scritta, la mappa mostra solo gli eventi del giorno
+     * scelto e della categoria scelta.
+     */
+    const base = eventi.filter((evento) => {
+      if (
+        categoriaAttiva !== "tutte" &&
+        !categorieDiEvento(evento).includes(categoriaAttiva)
+      ) {
+        return false;
+      }
 
-          return testo.includes(testoRicercaEventi);
-        })
-      : eventi.filter(
-          (evento) =>
-            (categoriaAttiva === "tutte" ||
-              categorieDiEvento(evento).includes(
-                categoriaAttiva
-              )) &&
-            eventoNelGiorno(evento, giornoAttivo)
-        );
+      if (!eventoNelGiorno(evento, giornoAttivo)) {
+        return false;
+      }
+
+      if (!testoRicercaEventi) return true;
+
+      const testo = [
+        evento.titolo,
+        evento.luogo,
+        descrizioneConFonte(evento, isAdmin),
+        ...categorieDiEvento(evento).map((id) =>
+          nomeCategoria(id)
+        )
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      return testo.includes(testoRicercaEventi);
+    });
 
     return base
       .map((evento) => ({
         ...evento,
+        /* Le date partono dal giorno scelto, non da oggi. */
         prossime: prossimeOccorrenze(
           evento,
-          oggiCorrente,
+          giornoAttivo,
           6
         )
       }))
@@ -1608,19 +1661,77 @@ function CentroEventi({
     eventi,
     categoriaAttiva,
     giornoAttivo,
-    oggiCorrente,
     testoRicercaEventi,
     isAdmin,
     nomeCategoria
   ]);
 
+  /*
+   * Lista raggruppata per posto: gli eventi con le stesse coordinate
+   * stanno in un'unica scheda con elenco scorrevole, cosi' una lista
+   * lunga resta leggibile.
+   */
+  const gruppiListaEventi = useMemo(() => {
+    const conPosizione = eventiFiltrati
+      .map((evento) => {
+        const lat = numeroCoordinate(evento.luogoLat);
+        const lon = numeroCoordinate(evento.luogoLon);
+
+        return lat !== null && lon !== null
+          ? { evento, posizione: { lat, lon } }
+          : null;
+      })
+      .filter(Boolean);
+    const perPosto = raggruppaEventiPerPosto(conPosizione);
+    const gruppoDiEvento = new Map();
+
+    perPosto.forEach((gruppo) => {
+      gruppo.eventi.forEach((evento) => {
+        gruppoDiEvento.set(evento.id, gruppo);
+      });
+    });
+
+    const risultati = [];
+    const gruppiGiaAggiunti = new Set();
+
+    eventiFiltrati.forEach((evento) => {
+      const gruppo = gruppoDiEvento.get(evento.id);
+
+      if (!gruppo || gruppo.eventi.length < 2) {
+        risultati.push({
+          chiave: `singolo:${evento.id}`,
+          eventi: [evento]
+        });
+        return;
+      }
+
+      if (gruppiGiaAggiunti.has(gruppo.chiave)) return;
+
+      gruppiGiaAggiunti.add(gruppo.chiave);
+      risultati.push({
+        chiave: gruppo.chiave,
+        eventi: gruppo.eventi
+      });
+    });
+
+    return risultati;
+  }, [eventiFiltrati]);
+
   const eventiPerMappa = useMemo(
-    () =>
-      eventiFiltrati.map((evento) => ({
+    () => [
+      ...eventiFiltrati.map((evento) => ({
         ...evento,
+        /*
+         * Sulla mappa l'evento mostra solo il giorno scelto dal
+         * filtro: niente date di altri giorni nel popup dello stesso
+         * posto.
+         */
+        prossime: [giornoAttivo],
         descrizione: descrizioneConFonte(evento, isAdmin)
       })),
-    [eventiFiltrati, isAdmin]
+      ...proposteCommunity
+    ],
+    [eventiFiltrati, giornoAttivo, isAdmin, proposteCommunity]
   );
 
   const eventiInAttesa = useMemo(
@@ -1672,6 +1783,7 @@ function CentroEventi({
       data: evento.data || oggiIso(),
       ora: evento.ora || "",
       oraFine: evento.oraFine || "",
+      prezzo: evento.prezzo || "",
       luogo: evento.luogo || "",
       luogoLat,
       luogoLon,
@@ -1861,6 +1973,7 @@ function CentroEventi({
       data: form.data,
       ora: form.ora || "",
       oraFine: form.oraFine || "",
+      prezzo: String(form.prezzo || "").trim().slice(0, 60),
       luogo: form.luogo.trim(),
       luogoLat: form.luogoLat,
       luogoLon: form.luogoLon,
@@ -2855,6 +2968,345 @@ function CentroEventi({
         ).trim()
       : "";
 
+  const scorriElencoGruppo = (clickEvent, direzione) => {
+    const scheda = clickEvent.currentTarget.closest(
+      ".evento-card-gruppo"
+    );
+    const elenco = scheda?.querySelector(".evento-gruppo-lista");
+
+    if (!elenco) return;
+
+    elenco.scrollBy({
+      top:
+        direzione *
+        Math.max(140, Math.round(elenco.clientHeight * 0.75)),
+      behavior: "smooth"
+    });
+  };
+
+  /* Crea e scarica un file .ics per il calendario del telefono. */
+  const scaricaCalendarioEvento = (evento) => {
+    const dataIso = evento?.prossime?.[0];
+
+    if (!dataIso) return;
+
+    const [anno, mese, giorno] = dataIso.split("-").map(Number);
+    const leggiOra = (valore, predefinita) => {
+      const parti = String(valore || "")
+        .split(":")
+        .map(Number);
+
+      if (
+        parti.length >= 2 &&
+        Number.isFinite(parti[0]) &&
+        Number.isFinite(parti[1])
+      ) {
+        return [parti[0], parti[1]];
+      }
+
+      return predefinita;
+    };
+    const [oraInizio, minInizio] = leggiOra(evento.ora, [19, 0]);
+    const [oraFine, minFine] = evento.oraFine
+      ? leggiOra(evento.oraFine, [oraInizio + 1, minInizio])
+      : [oraInizio + 1, minInizio];
+    const due = (valore) => String(valore).padStart(2, "0");
+    const dataOra = (ore, minuti) =>
+      `${anno}${due(mese)}${due(giorno)}T${due(ore)}${due(
+        minuti
+      )}00`;
+    const pulisci = (testo) =>
+      String(testo || "")
+        .replace(/\\/g, "\\\\")
+        .replace(/\n/g, "\\n")
+        .replace(/,/g, "\\,")
+        .replace(/;/g, "\\;");
+    const righe = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Spotted Bologna//Eventi//IT",
+      "CALSCALE:GREGORIAN",
+      "BEGIN:VEVENT",
+      `UID:${evento.id || Date.now()}@spottedbologna`,
+      `DTSTAMP:${new Date()
+        .toISOString()
+        .replace(/[-:]/g, "")
+        .replace(/\.\d+Z$/, "Z")}`,
+      `DTSTART;TZID=Europe/Rome:${dataOra(
+        oraInizio,
+        minInizio
+      )}`,
+      `DTEND;TZID=Europe/Rome:${dataOra(oraFine, minFine)}`,
+      `SUMMARY:${pulisci(evento.titolo || "Evento")}`,
+      evento.luogo
+        ? `LOCATION:${pulisci(evento.luogo)}`
+        : "",
+      evento.descrizione
+        ? `DESCRIPTION:${pulisci(evento.descrizione)}`
+        : "",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].filter(Boolean);
+    const blob = new Blob([righe.join("\r\n")], {
+      type: "text/calendar;charset=utf-8"
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const nomeFile =
+      String(evento.titolo || "evento")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 60) || "evento";
+
+    link.href = url;
+    link.download = `spotted-bologna-${nomeFile}.ics`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  const contenutoSchedaEvento = (evento, inGruppo = false) => (
+    <>
+              <div className="evento-card-testa">
+                <div className="evento-card-etichette">
+                  {(categorieDiEvento(evento).length > 0
+                    ? categorieDiEvento(evento)
+                    : [""]
+                  ).map((id) => (
+                    <span
+                      key={id || "nessuna"}
+                      className="evento-card-categoria"
+                    >
+                      {nomeCategoria(id)}
+                    </span>
+                  ))}
+
+                  {evento.stato === "inAttesa" && (
+                    <span className="evento-card-attesa">
+                      Da controllare
+                    </span>
+                  )}
+                </div>
+
+                <div className="evento-card-azioni">
+                  {evento.stato === "inAttesa" &&
+                    puoApprovare && (
+                    <button
+                      type="button"
+                      title="Approva"
+                      aria-label={`Approva ${evento.titolo}`}
+                      onClick={() => approvaEvento(evento)}
+                    >
+                      ✓
+                    </button>
+                  )}
+
+                  {puoModificareEvento(evento) && (
+                    <button
+                      type="button"
+                      title="Modifica"
+                      aria-label={`Modifica ${evento.titolo}`}
+                      onClick={() => apriModifica(evento)}
+                    >
+                      ✏️
+                    </button>
+                  )}
+
+                  {puoEliminareEvento(evento) && (
+                    <button
+                      type="button"
+                      title="Elimina"
+                      aria-label={`Elimina ${evento.titolo}`}
+                      onClick={() => eliminaEvento(evento)}
+                    >
+                      🗑
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <h3>{evento.titolo}</h3>
+
+              {evento.luogo && !inGruppo && (
+                <p className="evento-card-luogo">
+                  📍 {evento.luogo}
+                </p>
+              )}
+
+              {descrizioneConFonte(evento, isAdmin) && (
+                <p>{descrizioneConFonte(evento, isAdmin)}</p>
+              )}
+
+              <p className="evento-card-date">
+                <strong>Prossime date:</strong>{" "}
+                {evento.prossime.length > 0
+                  ? evento.prossime
+                      .map(
+                        (iso) =>
+                          formattaDataIso(iso, true) +
+                          (evento.ora
+                            ? ` · ${evento.ora}${
+                                evento.oraFine
+                                  ? `–${evento.oraFine}`
+                                  : ""
+                              }`
+                            : "")
+                      )
+                      .join(" · ")
+                  : "Nessuna data futura"}
+              </p>
+
+              {Array.isArray(evento.ripetizioni) &&
+                evento.ripetizioni.length > 0 && (
+                  <p className="evento-card-ripetizioni">
+                    🔁{" "}
+                    {evento.ripetizioni
+                      .map(descriviRipetizione)
+                      .join(" / ")}
+                  </p>
+                )}
+
+                <div className="evento-card-reazioni">
+                  <button
+                    type="button"
+                    className={`evento-reazione${
+                      evento.mioLike
+                        ? " is-attiva is-like"
+                        : ""
+                    }`}
+                    title="Like"
+                    aria-label={`Like ${evento.titolo}`}
+                    aria-pressed={Boolean(evento.mioLike)}
+                    disabled={reazioneInCorso === evento.id}
+                    onClick={() =>
+                      reagisciEvento(evento, "like")
+                    }
+                  >
+                    👍 <span>Like</span>
+                    <strong>{evento.like || 0}</strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`evento-reazione${
+                      evento.mioDislike
+                        ? " is-attiva is-dislike"
+                        : ""
+                    }`}
+                    title="Dislike"
+                    aria-label={`Dislike ${evento.titolo}`}
+                    aria-pressed={Boolean(
+                      evento.mioDislike
+                    )}
+                    disabled={reazioneInCorso === evento.id}
+                    onClick={() =>
+                      reagisciEvento(evento, "dislike")
+                    }
+                  >
+                    👎 <span>Dislike</span>
+                    <strong>{evento.dislike || 0}</strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`evento-reazione is-segnala${
+                      evento.miaSegnalazione
+                        ? " is-attiva"
+                        : ""
+                    }`}
+                    title={
+                      evento.miaSegnalazione
+                        ? "Segnalato: modifica la segnalazione"
+                        : "Segnala"
+                    }
+                    aria-label={`Segnala ${evento.titolo}`}
+                    aria-pressed={Boolean(
+                      evento.miaSegnalazione
+                    )}
+                    disabled={reazioneInCorso === evento.id}
+                    onClick={() => apriSegnalazione(evento)}
+                  >
+                    🚩{" "}
+                    <span>
+                      {evento.miaSegnalazione
+                        ? "Segnalato"
+                        : "Segnala"}
+                    </span>
+                    {(evento.segnalazioni || 0) > 0 && (
+                      <strong>{evento.segnalazioni}</strong>
+                    )}
+                  </button>
+
+                  {Array.isArray(evento.prossime) &&
+                    evento.prossime.length > 0 && (
+                    <button
+                      type="button"
+                      className="evento-reazione is-calendario"
+                      title="Aggiungi al calendario"
+                      aria-label={`Aggiungi ${evento.titolo} al calendario`}
+                      onClick={() =>
+                        scaricaCalendarioEvento(evento)
+                      }
+                    >
+                      📅 <span>Calendario</span>
+                    </button>
+                  )}
+
+                  {evento.stato !== "inAttesa" && (
+                    <button
+                      type="button"
+                      className={`evento-reazione is-proponi${
+                        ospite ? " is-bloccata" : ""
+                      }`}
+                      title={
+                        ospite
+                          ? "Solo per utenti registrati"
+                          : "Proponi gruppo"
+                      }
+                      aria-label={`Proponi gruppo per ${evento.titolo}`}
+                      onClick={() => apriPropostaGruppo(evento)}
+                    >
+                      {ospite ? "🔒" : "👥"}{" "}
+                      <span>Proponi gruppo</span>
+                    </button>
+                  )}
+                </div>
+
+                {Array.isArray(evento.segnalazioniDettagli) &&
+                  evento.segnalazioniDettagli.length > 0 && (
+                    <div className="evento-segnalazioni">
+                      <strong>🚩 Segnalazioni</strong>
+                      <ul>
+                        {evento.segnalazioniDettagli.map(
+                          (segnalazione, indice) => (
+                            <li
+                              key={`${segnalazione.quando}-${indice}`}
+                            >
+                              <span>
+                                «{segnalazione.motivo}»
+                              </span>
+                              <small>
+                                {segnalazione.autore
+                                  ? `${segnalazione.autore} · `
+                                  : ""}
+                                {formattaSegnalazione(
+                                  segnalazione.quando
+                                )}
+                                {segnalazione.mia ? " · tua" : ""}
+                              </small>
+                            </li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  )}
+    </>
+  );
+
   return (
     <div
       className="eventi-pagina"
@@ -2869,11 +3321,13 @@ function CentroEventi({
           </span>
           <h1>Centro eventi</h1>
         </div>
-        <span className="eventi-testa-swipe">
+        <span className="eventi-testa-swipe solo-touch">
           {ospite
             ? "Swipe a destra per tornare indietro"
             : "Swipe a destra per tornare alle chat"}
         </span>
+
+        {navDesktop}
       </div>
 
       <div className="eventi-scena">
@@ -2884,6 +3338,8 @@ function CentroEventi({
             emojiCategoria={emojiPerCategoria}
             eventoDaMostrare={eventoDaMostrareSullaMappa}
             chiaveVista={`${categoriaAttiva}|${giornoAttivo}`}
+            caricamentoEventi={caricamento}
+            onMappaPronta={setMappaPronta}
             onEventoSelezionato={scorriListaAllEvento}
           />
         </div>
@@ -2945,6 +3401,7 @@ function CentroEventi({
           </div>
         )}
 
+        {mappaPronta && (
         <div className="eventi-sovrapposta is-alta">
           <details className="eventi-ruolo">
             <summary className="eventi-ruolo-barra">
@@ -2973,6 +3430,14 @@ function CentroEventi({
                         + Nuovo evento
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      className="eventi-btn"
+                      onClick={() => setImmaginiAperte(true)}
+                    >
+                      🖼️ Immagini eventi
+                    </button>
 
                     {puoApprovare && eventiInAttesa.length > 0 && (
                       <>
@@ -3742,7 +4207,9 @@ function CentroEventi({
             </p>
           )}
         </div>
+        )}
 
+        {mappaPronta && (
         <div className="eventi-sovrapposta is-bassa">
           <div className="eventi-lista-testa">
             <h2>
@@ -3932,6 +4399,19 @@ function CentroEventi({
                       evento.target.value
                     )
                   }
+                />
+              </label>
+
+              <label className="eventi-campo">
+                Prezzo (facoltativo)
+                <input
+                  type="text"
+                  value={form.prezzo || ""}
+                  onChange={(evento) =>
+                    cambiaCampo("prezzo", evento.target.value)
+                  }
+                  placeholder="es. 10 € oppure Gratuito"
+                  maxLength={60}
                 />
               </label>
 
@@ -4232,258 +4712,179 @@ function CentroEventi({
 
         {!caricamento && eventiFiltrati.length > 0 && (
           <FilaScorrevole className="eventi-lista">
-            {eventiFiltrati.map((evento) => (
-              <article
-                key={evento.id}
-                data-evento-id={evento.id}
-                className={`evento-card${
-                  evento.prossime.length === 0
-                    ? " is-concluso"
-                    : ""
-                }${
-                  evento.stato === "inAttesa"
-                    ? " is-in-attesa"
-                    : ""
-                } is-selezionabile`}
-                onClick={(clickEvent) => {
-                  if (
-                    clickEvent.target instanceof Element &&
-                    clickEvent.target.closest("a, button")
-                  ) {
-                    return;
-                  }
+            {gruppiListaEventi.map((gruppo) => {
+              if (gruppo.eventi.length === 1) {
+                const evento = gruppo.eventi[0];
 
-                  mostraEventoSullaMappa(evento);
-                }}
-              >
-              <div className="evento-card-testa">
-                <div className="evento-card-etichette">
-                  {(categorieDiEvento(evento).length > 0
-                    ? categorieDiEvento(evento)
-                    : [""]
-                  ).map((id) => (
-                    <span
-                      key={id || "nessuna"}
-                      className="evento-card-categoria"
-                    >
-                      {nomeCategoria(id)}
-                    </span>
-                  ))}
-
-                  {evento.stato === "inAttesa" && (
-                    <span className="evento-card-attesa">
-                      Da controllare
-                    </span>
-                  )}
-                </div>
-
-                <div className="evento-card-azioni">
-                  {evento.stato === "inAttesa" &&
-                    puoApprovare && (
-                    <button
-                      type="button"
-                      title="Approva"
-                      aria-label={`Approva ${evento.titolo}`}
-                      onClick={() => approvaEvento(evento)}
-                    >
-                      ✓
-                    </button>
-                  )}
-
-                  {puoModificareEvento(evento) && (
-                    <button
-                      type="button"
-                      title="Modifica"
-                      aria-label={`Modifica ${evento.titolo}`}
-                      onClick={() => apriModifica(evento)}
-                    >
-                      ✏️
-                    </button>
-                  )}
-
-                  {puoEliminareEvento(evento) && (
-                    <button
-                      type="button"
-                      title="Elimina"
-                      aria-label={`Elimina ${evento.titolo}`}
-                      onClick={() => eliminaEvento(evento)}
-                    >
-                      🗑
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <h3>{evento.titolo}</h3>
-
-              {evento.luogo && (
-                <p className="evento-card-luogo">
-                  📍 {evento.luogo}
-                </p>
-              )}
-
-              {descrizioneConFonte(evento, isAdmin) && (
-                <p>{descrizioneConFonte(evento, isAdmin)}</p>
-              )}
-
-              <p className="evento-card-date">
-                <strong>Prossime date:</strong>{" "}
-                {evento.prossime.length > 0
-                  ? evento.prossime
-                      .map(
-                        (iso) =>
-                          formattaDataIso(iso, true) +
-                          (evento.ora
-                            ? ` · ${evento.ora}${
-                                evento.oraFine
-                                  ? `–${evento.oraFine}`
-                                  : ""
-                              }`
-                            : "")
-                      )
-                      .join(" · ")
-                  : "Nessuna data futura"}
-              </p>
-
-              {Array.isArray(evento.ripetizioni) &&
-                evento.ripetizioni.length > 0 && (
-                  <p className="evento-card-ripetizioni">
-                    🔁{" "}
-                    {evento.ripetizioni
-                      .map(descriviRipetizione)
-                      .join(" / ")}
-                  </p>
-                )}
-
-                <div className="evento-card-reazioni">
-                  <button
-                    type="button"
-                    className={`evento-reazione${
-                      evento.mioLike
-                        ? " is-attiva is-like"
+                return (
+                  <article
+                    key={gruppo.chiave}
+                    data-evento-id={evento.id}
+                    className={`evento-card${
+                      evento.prossime.length === 0
+                        ? " is-concluso"
                         : ""
-                    }`}
-                    aria-pressed={Boolean(evento.mioLike)}
-                    disabled={reazioneInCorso === evento.id}
-                    onClick={() =>
-                      reagisciEvento(evento, "like")
-                    }
-                  >
-                    👍 <span>Like</span>
-                    <strong>{evento.like || 0}</strong>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`evento-reazione${
-                      evento.mioDislike
-                        ? " is-attiva is-dislike"
+                    }${
+                      evento.stato === "inAttesa"
+                        ? " is-in-attesa"
                         : ""
-                    }`}
-                    aria-pressed={Boolean(
-                      evento.mioDislike
-                    )}
-                    disabled={reazioneInCorso === evento.id}
-                    onClick={() =>
-                      reagisciEvento(evento, "dislike")
-                    }
-                  >
-                    👎 <span>Dislike</span>
-                    <strong>{evento.dislike || 0}</strong>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`evento-reazione is-segnala${
-                      evento.miaSegnalazione
-                        ? " is-attiva"
-                        : ""
-                    }`}
-                    aria-pressed={Boolean(
-                      evento.miaSegnalazione
-                    )}
-                    disabled={reazioneInCorso === evento.id}
-                    onClick={() => apriSegnalazione(evento)}
-                  >
-                    🚩{" "}
-                    <span>
-                      {evento.miaSegnalazione
-                        ? "Segnalato"
-                        : "Segnala"}
-                    </span>
-                    {(evento.segnalazioni || 0) > 0 && (
-                      <strong>{evento.segnalazioni}</strong>
-                    )}
-                  </button>
-
-                  {evento.stato !== "inAttesa" && (
-                    <button
-                      type="button"
-                      className={`evento-reazione is-proponi${
-                        ospite ? " is-bloccata" : ""
-                      }`}
-                      title={
-                        ospite
-                          ? "Solo per utenti registrati"
-                          : undefined
+                    } is-selezionabile`}
+                    onClick={(clickEvent) => {
+                      if (
+                        clickEvent.target instanceof Element &&
+                        clickEvent.target.closest("a, button")
+                      ) {
+                        return;
                       }
-                      onClick={() => apriPropostaGruppo(evento)}
-                    >
-                      {ospite ? "🔒" : "👥"}{" "}
-                      <span>Proponi gruppo</span>
-                    </button>
-                  )}
-                </div>
 
-                {Array.isArray(evento.segnalazioniDettagli) &&
-                  evento.segnalazioniDettagli.length > 0 && (
-                    <div className="evento-segnalazioni">
-                      <strong>🚩 Segnalazioni</strong>
-                      <ul>
-                        {evento.segnalazioniDettagli.map(
-                          (segnalazione, indice) => (
-                            <li
-                              key={`${segnalazione.quando}-${indice}`}
-                            >
-                              <span>
-                                «{segnalazione.motivo}»
-                              </span>
-                              <small>
-                                {segnalazione.autore
-                                  ? `${segnalazione.autore} · `
-                                  : ""}
-                                {formattaSegnalazione(
-                                  segnalazione.quando
-                                )}
-                                {segnalazione.mia ? " · tua" : ""}
-                              </small>
-                            </li>
-                          )
-                        )}
-                      </ul>
+                      mostraEventoSullaMappa(evento);
+                    }}
+                  >
+                    {contenutoSchedaEvento(evento)}
+                  </article>
+                );
+              }
+
+              const luogoGruppo =
+                gruppo.eventi
+                  .map((evento) => evento.luogo)
+                  .find((valore) => Boolean(valore)) || "";
+
+              return (
+                <article
+                  key={gruppo.chiave}
+                  className="evento-card evento-card-gruppo"
+                  data-evento-ids={gruppo.eventi
+                    .map((evento) => evento.id)
+                    .join(" ")}
+                  aria-label={`${gruppo.eventi.length} eventi in questo posto${
+                    luogoGruppo ? `: ${luogoGruppo}` : ""
+                  }`}
+                >
+                  <div className="evento-gruppo-testa">
+                    <div className="evento-gruppo-titoli">
+                      <span className="evento-gruppo-occhiello">
+                        📍 Stesso posto
+                      </span>
+                      <h3>
+                        {luogoGruppo ||
+                          "Eventi nello stesso luogo"}
+                      </h3>
                     </div>
-                  )}
-              </article>
-            ))}
+
+                    <span className="evento-gruppo-conteggio">
+                      {gruppo.eventi.length} eventi
+                    </span>
+                  </div>
+
+                  <p className="evento-gruppo-nota">
+                    Scorri l&apos;elenco per leggere tutti gli
+                    eventi.
+                  </p>
+
+                  <div
+                    className="evento-gruppo-lista"
+                    tabIndex={0}
+                    role="group"
+                    aria-label={`Elenco di ${gruppo.eventi.length} eventi in questo posto`}
+                  >
+                    {gruppo.eventi.map((evento, indice) => (
+                      <div
+                        key={evento.id}
+                        data-evento-id={evento.id}
+                        className={`evento-gruppo-voce${
+                          evento.prossime.length === 0
+                            ? " is-concluso"
+                            : ""
+                        }${
+                          evento.stato === "inAttesa"
+                            ? " is-in-attesa"
+                            : ""
+                        }`}
+                        onClick={(clickEvent) => {
+                          if (
+                            clickEvent.target instanceof
+                              Element &&
+                            clickEvent.target.closest(
+                              "a, button"
+                            )
+                          ) {
+                            return;
+                          }
+
+                          mostraEventoSullaMappa(evento);
+                        }}
+                      >
+                        <span
+                          className="evento-gruppo-numero"
+                          aria-hidden="true"
+                        >
+                          {indice + 1}
+                        </span>
+
+                        <div className="evento-gruppo-voce-testi">
+                          {contenutoSchedaEvento(evento, true)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="evento-gruppo-piede">
+                    <button
+                      type="button"
+                      className="evento-gruppo-freccia"
+                      aria-label="Eventi precedenti nell'elenco"
+                      title="Eventi precedenti"
+                      onClick={(clickEvent) =>
+                        scorriElencoGruppo(clickEvent, -1)
+                      }
+                    >
+                      ▲
+                    </button>
+
+                    <span>Scorri l&apos;elenco</span>
+
+                    <button
+                      type="button"
+                      className="evento-gruppo-freccia"
+                      aria-label="Altri eventi nell'elenco"
+                      title="Altri eventi"
+                      onClick={(clickEvent) =>
+                        scorriElencoGruppo(clickEvent, 1)
+                      }
+                    >
+                      ▼
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
           </FilaScorrevole>
         )}
         </div>
+        )}
       </div>
-      {avvisoInformativo &&
+      {immaginiAperte &&
         createPortal(
           <div
-            className="eventi-avviso-informativo"
-            role="status"
-            aria-live="polite"
+            className="eventi-modale-sfondo"
+            onMouseDown={(evento) => {
+              if (evento.target === evento.currentTarget) {
+                setImmaginiAperte(false);
+              }
+            }}
           >
-            <strong>
-              ⚠️ Controlla sempre i siti ufficiali
-            </strong>
-            <p>
-              Questa pagina è solo a scopo informativo. Verifica
-              sempre orari, luoghi e date sui siti ufficiali degli
-              organizzatori.
-            </p>
+            <div
+              className="eventi-form eventi-modale immagini-eventi-modale"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Immagini eventi"
+            >
+              <ImmaginiEventi
+                eventi={eventi}
+                onClose={() => setImmaginiAperte(false)}
+              />
+            </div>
           </div>,
           document.body
         )}

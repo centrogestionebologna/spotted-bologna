@@ -425,3 +425,36 @@ export const descriviRipetizione = (regola) => {
 
   return parti.join(" · ");
 };
+
+/*
+ * Eventi nello stesso posto: due eventi con le stesse coordinate
+ * (arrotondate a 5 decimali, circa un metro) finiscono nello stesso
+ * gruppo. Serve alla mappa e alla lista del Centro eventi.
+ */
+export const raggruppaEventiPerPosto = (eventiConPosizione) => {
+  const gruppi = new Map();
+
+  (Array.isArray(eventiConPosizione) ? eventiConPosizione : []).forEach(
+    ({ evento, posizione }) => {
+      if (!evento || !posizione) return;
+
+      const chiave = `${posizione.lat.toFixed(
+        5
+      )},${posizione.lon.toFixed(5)}`;
+      const esistente = gruppi.get(chiave);
+
+      if (esistente) {
+        esistente.eventi.push(evento);
+        return;
+      }
+
+      gruppi.set(chiave, {
+        chiave,
+        posizione,
+        eventi: [evento]
+      });
+    }
+  );
+
+  return Array.from(gruppi.values());
+};
