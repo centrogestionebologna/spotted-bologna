@@ -452,6 +452,31 @@ export const approvaCambioNickname = async ({
   );
 };
 
+/*
+ * Attiva un promemoria push per un evento: il Worker lo salva e il
+ * cron orario manda la notifica quando arriva il momento.
+ */
+export const salvaPromemoriaEvento = async ({
+  eventoId,
+  data,
+  ora = ""
+}) => {
+  if (
+    !eventoId ||
+    typeof eventoId !== "string" ||
+    !data ||
+    typeof data !== "string"
+  ) {
+    throw new Error("Evento o data mancanti.");
+  }
+
+  return eseguiRichiestaWorker("/eventi/promemoria", {
+    eventoId: eventoId.trim(),
+    data: data.trim(),
+    ora: String(ora || "").trim()
+  });
+};
+
 export const inviaPushAUtente = async ({
   recipientUserId,
   title,

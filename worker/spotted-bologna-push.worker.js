@@ -12225,6 +12225,157 @@ function campiRipetizioniFirestore(ripetizioni) {
  * account. Cosi' admin, moderatori e collaboratori hanno gli stessi
  * permessi decisi qui, senza toccare le regole Firestore.
  */
+const ANTICIPO_PROMEMORIA_EVENTO_MS = 60 * 60 * 1000;
+
+/*
+ * Converte data e ora italiane in un istante UTC. Serve per i
+ * promemoria push degli eventi, che devono partire all'ora giusta
+ * anche con l'ora legale.
+ */
+function istanteEventoItalia(dataIso, oraTesto) {
+  const partiData = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dataIso || ""));
+  const partiOra = /^(\d{1,2}):(\d{2})$/.exec(String(oraTesto || ""));
+
+  if (!partiData || !partiOra) return null;
+
+  const anno = Number(partiData[1]);
+  const mese = Number(partiData[2]);
+  const giorno = Number(partiData[3]);
+  const ore = Number(partiOra[1]);
+  const minuti = Number(partiOra[2]);
+
+  if (ore > 23 || minuti > 59) return null;
+
+  const utc = Date.UTC(anno, mese - 1, giorno, ore, minuti, 0);
+  const formato = new Intl.DateTimeFormat("en-US", {
+    timeZone: FUSO_ITALIA,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23"
+  });
+  const leggiParti = (data) =>
+    Object.fromEntries(
+      formato
+        .formatToParts(data)
+        .filter((parte) => parte.type !== "literal")
+        .map((parte) => [parte.type, Number(parte.value)])
+    );
+  const parti1 = leggiParti(new Date(utc));
+  const offset1 =
+    Date.UTC(
+      parti1.year,
+      parti1.month - 1,
+      parti1.day,
+      parti1.hour,
+      parti1.minute,
+      parti1.second
+    ) - utc;
+  let risultato = utc - offset1;
+  const parti2 = leggiParti(new Date(risultato));
+  const offset2 =
+    Date.UTC(
+      parti2.year,
+      parti2.month - 1,
+      parti2.day,
+      parti2.hour,
+      parti2.minute,
+      parti2.second
+    ) - risultato;
+
+  risultato = utc - offset2;
+
+  const controllo = leggiParti(new Date(risultato));
+
+  if (
+    controllo.year !== anno ||
+    controllo.month !== mese ||
+    controllo.day !== giorno ||
+    controllo.hour !== ore ||
+    controllo.minute !== minuti
+  ) {
+    return null;
+  }
+
+  return new Date(risultato);
+}
+
+/*
+ * Decide quando inviare il promemoria: un'ora prima se l'evento ha
+ * un orario, altrimenti alle 9:00 del giorno dell'evento. Se manca
+ * meno di un'ora all'inizio, parte al primo controllo del cron.
+ */
+function calcolaQuandoPromemoriaEvento({ data, ora, adesso = new Date() }) {
+  const testoOra = String(ora || "").trim();
+  const haOra = Boolean(testoOra);
+
+  if (haOra && !/^\d{1,2}:\d{2}$/.test(testoOra)) {
+    return { errore: "Orario dell'evento non valido." };
+  }
+
+  if (haOra) {
+    const inizio = istanteEventoItalia(data, testoOra);
+
+    if (!inizio) {
+      return { errore: "Data o orario dell'evento non validi." };
+    }
+
+    if (inizio.getTime() <= adesso.getTime()) {
+      return {
+        errore:
+          "Questo evento è già iniziato: non è più possibile attivare la notifica."
+      };
+    }
+
+    let quando = new Date(
+      inizio.getTime() - ANTICIPO_PROMEMORIA_EVENTO_MS
+    );
+
+    if (quando.getTime() <= adesso.getTime()) {
+      quando = new Date(adesso.getTime());
+    }
+
+    return { quando, inizio, haOra };
+  }
+
+  const inizioGiorno = istanteEventoItalia(data, "00:00");
+
+  if (!inizioGiorno) {
+    return { errore: "Data dell'evento non valida." };
+  }
+
+  if (
+    adesso.getTime() >=
+    inizioGiorno.getTime() + 24 * 60 * 60 * 1000
+  ) {
+    return {
+      errore:
+        "Questo evento è già passato: non è più possibile attivare la notifica."
+    };
+  }
+
+  let quando = istanteEventoItalia(data, "09:00");
+
+  if (!quando) {
+    return { errore: "Data dell'evento non valida." };
+  }
+
+  if (quando.getTime() <= adesso.getTime()) {
+    quando = new Date(adesso.getTime());
+  }
+
+  return { quando, inizio: inizioGiorno, haOra };
+}
+
+function idPromemoriaEvento(uid, eventoId, dataIso) {
+  return `${uid}_${eventoId}_${dataIso}`
+    .replace(/[^A-Za-z0-9_-]/g, "_")
+    .slice(0, 500);
+}
+
 function eventiDatiDaDocumento(documento) {
   const dati = {};
 
@@ -19167,6 +19318,137 @@ async function geocodificaEventiMancantiAutomatica(env) {
   }
 }
 
+/*
+ * Promemoria push degli eventi: legge solo i promemoria scaduti
+ * (query su un campo, quindi nessun indice composto da creare) e
+ * manda la notifica al proprietario. Dopo l'invio il promemoria
+ * viene eliminato, cosi' non parte due volte.
+ */
+async function inviaPromemoriaEventiAutomatici(env) {
+  try {
+    const serviceAccount = JSON.parse(
+      env.FIREBASE_SERVICE_ACCOUNT
+    );
+    const accessToken = await ottieniAccessToken(
+      serviceAccount
+    );
+    const adesso = new Date().toISOString();
+    const endpoint =
+      `https://firestore.googleapis.com/v1/projects/` +
+      `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+      `documents:runQuery`;
+    const risposta = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [
+            {
+              collectionId: "eventiPromemoria",
+              allDescendants: false
+            }
+          ],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "quando" },
+              op: "LESS_THAN_OR_EQUAL",
+              value: { stringValue: adesso }
+            }
+          },
+          limit: 5
+        }
+      })
+    });
+    const risultato = await risposta
+      .json()
+      .catch(() => null);
+
+    if (!risposta.ok || !Array.isArray(risultato)) {
+      console.error(
+        "Errore lettura promemoria eventi:",
+        risultato
+      );
+      return;
+    }
+
+    const promemoria = risultato
+      .filter((elemento) => elemento?.document)
+      .map((elemento) => ({
+        percorso: String(
+          elemento.document.name || ""
+        )
+          .split("/documents/")
+          .pop(),
+        dati: eventiDatiDaDocumento(elemento.document)
+      }))
+      .filter((voce) => voce.percorso);
+
+    for (const voce of promemoria) {
+      const uid = String(voce.dati.userId || "");
+      const titoloEvento = String(
+        voce.dati.titolo || "Evento"
+      )
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 100);
+      const luogo = String(voce.dati.luogo || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 120);
+      const oraEvento = String(voce.dati.oraEvento || "");
+      const dataEvento = String(voce.dati.dataEvento || "");
+      const eventoId = String(voce.dati.eventoId || "promemoria");
+
+      if (uid) {
+        try {
+          const corpo = `${titoloEvento}${
+            oraEvento ? ` alle ${oraEvento}` : ""
+          }${luogo ? ` · ${luogo}` : ""}`.slice(0, 450);
+          const esito = await inviaPushAUtente({
+            env,
+            accessToken,
+            recipientUserId: uid,
+            title: "📅 Promemoria evento",
+            body: corpo,
+            url: "/",
+            notificationId: `evento-${eventoId}-${dataEvento}`
+          });
+
+          console.log(
+            `Promemoria evento ${eventoId}: ${esito.sent || 0} push inviate.`
+          );
+        } catch (errore) {
+          console.error(
+            "Errore invio promemoria evento:",
+            errore
+          );
+        }
+      }
+
+      try {
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: voce.percorso
+        });
+      } catch (errore) {
+        console.error(
+          "Errore eliminazione promemoria evento:",
+          errore
+        );
+      }
+    }
+  } catch (errore) {
+    console.error(
+      "Errore promemoria eventi automatici:",
+      errore
+    );
+  }
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -19308,12 +19590,27 @@ export default {
      * Chat: tutte le foto spariscono dopo 7 giorni.
      */
     const puliziaFotoChat =
-      pulisciFotoChatScadute(env).catch((errore) => {
-        console.error(
-          "Errore pulizia foto chat:",
-          errore
-        );
-      });
+      pulisciFotoChatScadute(env).catch(
+        (errore) => {
+          console.error(
+            "Errore pulizia foto chat:",
+            errore
+          );
+        }
+      );
+
+    /*
+     * Promemoria push degli eventi: manda le notifiche scadute.
+     */
+    const promemoriaEventi =
+      inviaPromemoriaEventiAutomatici(env).catch(
+        (errore) => {
+          console.error(
+            "Errore promemoria eventi:",
+            errore
+          );
+        }
+      );
 
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
@@ -19327,6 +19624,7 @@ export default {
       ctx.waitUntil(avvisiConsumi);
       ctx.waitUntil(puliziaMessaggiGruppi);
       ctx.waitUntil(puliziaFotoChat);
+      ctx.waitUntil(promemoriaEventi);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
@@ -19339,6 +19637,7 @@ export default {
       await avvisiConsumi;
       await puliziaMessaggiGruppi;
       await puliziaFotoChat;
+      await promemoriaEventi;
     }
   },
 
@@ -20068,6 +20367,180 @@ export default {
             error:
               errore.message ||
               "Non è stato possibile leggere gli eventi."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Promemoria push di un evento: lo attiva un utente registrato
+     * dal popup del tasto Calendario. Il cron orario manda la push
+     * quando arriva il momento.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/promemoria"
+    ) {
+      try {
+        const controllo = await verificaUtenteRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const eventoId = String(corpo.eventoId || "")
+          .trim()
+          .slice(0, 128);
+        const dataEvento = String(corpo.data || "").trim();
+        const oraEvento = String(corpo.ora || "").trim();
+
+        if (
+          !eventoId ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(dataEvento) ||
+          (oraEvento && !/^\d{1,2}:\d{2}$/.test(oraEvento))
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Evento, data o orario non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const adesso = new Date();
+        const calcolo = calcolaQuandoPromemoriaEvento({
+          data: dataEvento,
+          ora: oraEvento,
+          adesso
+        });
+
+        if (calcolo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: calcolo.errore
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documentoEvento =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso: `eventi/${encodeURIComponent(eventoId)}`
+          });
+
+        if (!documentoEvento) {
+          return rispostaJson(
+            { success: false, error: "Evento non trovato." },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const datiEvento = eventiDatiDaDocumento(documentoEvento);
+        const titolo = String(
+          datiEvento.titolo || corpo.titolo || "Evento"
+        )
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 120);
+        const luogo = String(
+          datiEvento.luogo || corpo.luogo || ""
+        )
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 140);
+        const percorso =
+          "eventiPromemoria/" +
+          encodeURIComponent(
+            idPromemoriaEvento(
+              controllo.uid,
+              eventoId,
+              dataEvento
+            )
+          );
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso,
+          fields: {
+            userId: { stringValue: controllo.uid },
+            eventoId: { stringValue: eventoId },
+            titolo: { stringValue: titolo },
+            luogo: { stringValue: luogo },
+            dataEvento: { stringValue: dataEvento },
+            oraEvento: { stringValue: oraEvento },
+            quando: {
+              stringValue: calcolo.quando.toISOString()
+            },
+            creatoIl: {
+              stringValue: adesso.toISOString()
+            }
+          }
+        });
+
+        const quandoItalia = new Intl.DateTimeFormat(
+          "it-IT",
+          {
+            timeZone: FUSO_ITALIA,
+            day: "2-digit",
+            month: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit"
+          }
+        ).format(calcolo.quando);
+
+        return rispostaJson(
+          {
+            success: true,
+            quando: calcolo.quando.toISOString(),
+            messaggio: `Notifica push attivata: ti avvisiamo il ${quandoItalia}.`
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/promemoria:",
+          errore
+        );
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile attivare la notifica."
           },
           500,
           origin,

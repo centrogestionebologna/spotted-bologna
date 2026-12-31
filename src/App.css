@@ -15961,16 +15961,22 @@ details summary {
   white-space: pre-line;
 }
 
-/* Nella fascia eventi sulla mappa il pulsante Proponi gruppo va a capo. */
-
-/* Nella fascia eventi sulla mappa i pulsanti stanno su una riga sola. */
+/* Nella fascia eventi i pulsanti restano dentro la scheda: vanno a capo. */
 .eventi-sovrapposta .evento-card-reazioni {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
+}
+
+.eventi-sovrapposta .evento-card-reazioni .evento-reazione {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
 }
 
 .eventi-sovrapposta .evento-reazione.is-proponi {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   justify-content: center;
 }
 
@@ -16724,7 +16730,7 @@ details summary {
 }
 
 .eventi-sovrapposta .evento-card-gruppo .evento-gruppo-voce .evento-card-reazioni {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 3px;
   margin-top: 3px;
   padding-top: 3px;
@@ -19001,6 +19007,104 @@ details summary {
 
 .evento-reazione.is-calendario:hover {
   border-color: rgba(56, 189, 248, 0.7);
+}
+
+/* Popup del tasto Calendario: notifica push oppure file .ics. */
+.eventi-modale-calendario {
+  max-width: 440px;
+}
+
+.evento-calendario-riepilogo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(244, 197, 66, 0.28);
+  border-radius: 12px;
+  background: rgba(244, 197, 66, 0.07);
+}
+
+.evento-calendario-riepilogo strong {
+  color: #f7f7fa;
+  font-size: 14px;
+}
+
+.evento-calendario-riepilogo span {
+  color: #c9c9d4;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.evento-calendario-scelte {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.evento-calendario-scelta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid #2f2f38;
+  border-radius: 12px;
+  background: #17171d;
+  color: #e7e7ee;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.evento-calendario-scelta:hover:not(:disabled) {
+  border-color: rgba(244, 197, 66, 0.6);
+  background: #20202a;
+}
+
+.evento-calendario-scelta:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.evento-calendario-icona {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: rgba(244, 197, 66, 0.14);
+  font-size: 19px;
+  line-height: 1;
+}
+
+.evento-calendario-scelta > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.evento-calendario-scelta strong {
+  color: #f7f7fa;
+  font-size: 13.5px;
+}
+
+.evento-calendario-scelta small {
+  color: #a9a9b4;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.evento-calendario-esito {
+  margin: 8px 0 0;
+  color: #a8e6b0;
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
 /* ------------------------------------------------------------------

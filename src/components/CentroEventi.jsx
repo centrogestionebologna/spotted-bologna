@@ -10,7 +10,11 @@ import { createPortal } from "react-dom";
 
 import { auth, db } from "../firebase";
 import { addDoc, collection } from "../datiSql";
-import { notificaPropostaGruppo } from "../services/pushSender";
+import { attivaNotifichePush } from "../services/pushNotifications";
+import {
+  notificaPropostaGruppo,
+  salvaPromemoriaEvento
+} from "../services/pushSender";
 import MappaEventi from "./MappaEventi";
 import ImmaginiEventi from "./ImmaginiEventi";
 import {
@@ -1086,6 +1090,14 @@ function CentroEventi({
   const [immaginiAperte, setImmaginiAperte] = useState(false);
   const [popupRegistrazione, setPopupRegistrazione] =
     useState(false);
+  const [eventoCalendario, setEventoCalendario] =
+    useState(null);
+  const [calendarioInCorso, setCalendarioInCorso] =
+    useState("");
+  const [calendarioErrore, setCalendarioErrore] =
+    useState("");
+  const [calendarioEsito, setCalendarioEsito] =
+    useState("");
 
   /* Dopo l'accesso il popup di registrazione non serve piu'. */
   useEffect(() => {
@@ -3069,6 +3081,77 @@ function CentroEventi({
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
+  const apriCalendarioEvento = (evento) => {
+    if (!evento?.prossime?.length) return;
+
+    setEventoCalendario(evento);
+    setCalendarioInCorso("");
+    setCalendarioErrore("");
+    setCalendarioEsito("");
+  };
+
+  const chiudiCalendarioEvento = () => {
+    if (calendarioInCorso) return;
+
+    setEventoCalendario(null);
+    setCalendarioErrore("");
+    setCalendarioEsito("");
+  };
+
+  const aggiungiEventoAlCalendario = () => {
+    if (!eventoCalendario) return;
+
+    scaricaCalendarioEvento(eventoCalendario);
+    setEventoCalendario(null);
+  };
+
+  const attivaNotificaPushEvento = async () => {
+    const evento = eventoCalendario;
+
+    if (!evento?.prossime?.length) return;
+
+    setCalendarioErrore("");
+    setCalendarioEsito("");
+
+    if (ospite) {
+      setCalendarioErrore(
+        "Per ricevere la notifica push dal sito devi accedere o registrarti."
+      );
+      return;
+    }
+
+    if (!evento.id) {
+      setCalendarioErrore(
+        "Evento senza identificativo: non è possibile attivare la notifica."
+      );
+      return;
+    }
+
+    setCalendarioInCorso("push");
+
+    try {
+      await attivaNotifichePush();
+
+      const esito = await salvaPromemoriaEvento({
+        eventoId: evento.id,
+        data: evento.prossime[0],
+        ora: evento.ora || ""
+      });
+
+      setCalendarioEsito(
+        esito?.messaggio ||
+          "Notifica push attivata. Ti avvisiamo prima dell'evento."
+      );
+    } catch (errore) {
+      setCalendarioErrore(
+        errore?.message ||
+          "Non è stato possibile attivare la notifica push."
+      );
+    } finally {
+      setCalendarioInCorso("");
+    }
+  };
+
   const contenutoSchedaEvento = (evento, inGruppo = false) => (
     <>
               <div className="evento-card-testa">
@@ -3246,10 +3329,10 @@ function CentroEventi({
                     <button
                       type="button"
                       className="evento-reazione is-calendario"
-                      title="Aggiungi al calendario"
-                      aria-label={`Aggiungi ${evento.titolo} al calendario`}
+                      title="Salva evento: notifica push o calendario"
+                      aria-label={`Salva ${evento.titolo}: notifica push o calendario`}
                       onClick={() =>
-                        scaricaCalendarioEvento(evento)
+                        apriCalendarioEvento(evento)
                       }
                     >
                       📅 <span>Calendario</span>
@@ -5009,6 +5092,164 @@ function CentroEventi({
                 </button>
               </div>
             </form>
+          </div>,
+          document.body
+        )}
+
+      {eventoCalendario &&
+        createPortal(
+          <div
+            className="eventi-modale-sfondo"
+            onMouseDown={(eventoClick) => {
+              if (
+                eventoClick.target === eventoClick.currentTarget &&
+                !calendarioInCorso
+              ) {
+                chiudiCalendarioEvento();
+              }
+            }}
+          >
+            <div
+              className="eventi-form eventi-modale eventi-modale-calendario"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Salva evento: notifica push o calendario"
+            >
+              <div className="eventi-modale-testa">
+                <h3>📅 Salva questo evento</h3>
+
+                <button
+                  type="button"
+                  className="eventi-modale-chiudi"
+                  aria-label="Chiudi"
+                  onClick={chiudiCalendarioEvento}
+                  disabled={Boolean(calendarioInCorso)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="evento-calendario-riepilogo">
+                <strong>{eventoCalendario.titolo}</strong>
+                <span>
+                  {formattaDataIso(
+                    eventoCalendario.prossime?.[0],
+                    true
+                  )}
+                  {eventoCalendario.ora
+                    ? ` · ${eventoCalendario.ora}${
+                        eventoCalendario.oraFine
+                          ? `–${eventoCalendario.oraFine}`
+                          : ""
+                      }`
+                    : ""}
+                  {eventoCalendario.luogo
+                    ? ` · 📍 ${eventoCalendario.luogo}`
+                    : ""}
+                </span>
+              </div>
+
+              <p className="eventi-aiuto">
+                Come vuoi salvare questo evento?
+              </p>
+
+              <div className="evento-calendario-scelte">
+                <button
+                  type="button"
+                  className="evento-calendario-scelta"
+                  onClick={attivaNotificaPushEvento}
+                  disabled={Boolean(calendarioInCorso)}
+                >
+                  <span
+                    className="evento-calendario-icona"
+                    aria-hidden="true"
+                  >
+                    🔔
+                  </span>
+                  <span>
+                    <strong>
+                      {calendarioInCorso === "push"
+                        ? "Attivazione..."
+                        : "Notifica push dal sito"}
+                    </strong>
+                    <small>
+                      {eventoCalendario.ora
+                        ? "Ti avvisiamo con una notifica push dal sito 1 ora prima dell'evento."
+                        : "Ti avvisiamo con una notifica push dal sito alle 9:00 del giorno dell'evento."}
+                    </small>
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  className="evento-calendario-scelta"
+                  onClick={aggiungiEventoAlCalendario}
+                  disabled={Boolean(calendarioInCorso)}
+                >
+                  <span
+                    className="evento-calendario-icona"
+                    aria-hidden="true"
+                  >
+                    📆
+                  </span>
+                  <span>
+                    <strong>Aggiungi al calendario</strong>
+                    <small>
+                      Scarica l'evento e aprilo nel calendario del telefono.
+                    </small>
+                  </span>
+                </button>
+              </div>
+
+              {calendarioEsito && (
+                <p
+                  className="evento-calendario-esito"
+                  role="status"
+                >
+                  ✅ {calendarioEsito}
+                </p>
+              )}
+
+              {calendarioErrore && (
+                <p className="eventi-errore" role="alert">
+                  {calendarioErrore}
+                </p>
+              )}
+
+              {ospite && !calendarioEsito && (
+                <p className="eventi-aiuto">
+                  La notifica push è solo per gli utenti
+                  registrati. L&apos;aggiunta al calendario è
+                  libera per tutti.
+                  {typeof onRichiediAccesso === "function" && (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        className="eventi-btn"
+                        onClick={() => {
+                          setEventoCalendario(null);
+                          onRichiediAccesso();
+                        }}
+                      >
+                        Accedi o registrati
+                      </button>
+                    </>
+                  )}
+                </p>
+              )}
+
+              <div className="eventi-form-azioni">
+                <button
+                  type="button"
+                  className="eventi-btn"
+                  onClick={chiudiCalendarioEvento}
+                  disabled={Boolean(calendarioInCorso)}
+                >
+                  Chiudi
+                </button>
+              </div>
+            </div>
           </div>,
           document.body
         )}
