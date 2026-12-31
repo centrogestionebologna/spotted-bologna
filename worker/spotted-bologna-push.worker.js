@@ -26036,6 +26036,153 @@ if (
     }
 
     /*
+     * Chat dei gruppi: solo gli admin fissano e tolgono il fissaggio
+     * a un messaggio. Il segno del fissaggio sta sul documento del
+     * messaggio, così tutti i membri lo vedono in tempo reale.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/group-chat/fissa"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin"],
+          "Solo gli amministratori possono fissare i messaggi."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const groupId = idSicuroChat(corpo.groupId);
+        const messageId = idSicuroChat(corpo.messageId);
+        const fissato = corpo.fissato !== false;
+
+        if (!groupId || !messageId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Gruppo o messaggio non validi."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const percorso =
+          `groupChats/${encodeURIComponent(groupId)}` +
+          `/messages/${encodeURIComponent(messageId)}`;
+        const documento = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso
+        }).catch(() => null);
+
+        if (!documento) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Messaggio non trovato."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        if (
+          valoreFirestore(documento.fields?.type) === "system"
+        ) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "I messaggi di sistema non si possono fissare."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const adesso = new Date().toISOString();
+        const fields = fissato
+          ? {
+              pinnedAt: { stringValue: adesso },
+              pinnedBy: { stringValue: controllo.uid },
+              pinnedByNickname: {
+                stringValue: String(
+                  controllo.profilo?.nickname || ""
+                ).slice(0, 60)
+              }
+            }
+          : {
+              pinnedAt: { stringValue: "" },
+              pinnedBy: { stringValue: "" },
+              pinnedByNickname: { stringValue: "" }
+            };
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso,
+          fields,
+          campiAggiornati: [
+            "pinnedAt",
+            "pinnedBy",
+            "pinnedByNickname"
+          ]
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            fissato,
+            pinnedAt: fissato ? adesso : ""
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /group-chat/fissa:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante il fissaggio del messaggio."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Chat dei gruppi: admin e moderatori eliminano anche i messaggi
      * degli altri. Serve il Worker perché le regole Firestore non
      * lasciano a un moderatore cancellare i messaggi altrui.

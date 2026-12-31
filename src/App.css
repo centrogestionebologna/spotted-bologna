@@ -19093,3 +19093,102 @@ details summary {
 .eventi-sovrapposta.is-bassa {
   padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }
+
+/* Barra del messaggio fissato nelle chat dei gruppi (solo admin). */
+.chat-fissato-barra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--chat-bordo, rgba(255, 255, 255, 0.14));
+  background: var(--chat-pannello, #0e1a16);
+  color: var(--chat-testo, #f4f7f6);
+}
+
+.chat-fissato-contenuto {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-fissato-icona {
+  flex: 0 0 auto;
+  font-size: 16px;
+}
+
+.chat-fissato-testi {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 3px solid var(--chat-accent, #25d366);
+}
+
+.chat-fissato-autore {
+  overflow: hidden;
+  color: var(--chat-accent, #25d366);
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-fissato-anteprima {
+  overflow: hidden;
+  color: var(--chat-testo-2, #b6c6bf);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-fissato-azioni {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.chat-fissato-freccia,
+.chat-fissato-rimuovi {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--chat-testo, #f4f7f6);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chat-fissato-freccia:hover,
+.chat-fissato-rimuovi:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.chat-fissato-rimuovi:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chat-fissato-contatore {
+  color: var(--chat-testo-2, #b6c6bf);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chat-riga-evidenziata .chat-bolla {
+  outline: 2px solid var(--chat-accent, #25d366);
+  outline-offset: 2px;
+}

@@ -585,6 +585,19 @@ export const eliminaMessaggioGruppoChat = async ({
   );
 };
 
+/* Solo gli admin fissano o tolgono il fissaggio a un messaggio. */
+export const fissaMessaggioGruppoChat = async ({
+  groupId,
+  messageId,
+  fissato = true
+}) => {
+  return eseguiRichiestaWorker("/group-chat/fissa", {
+    groupId: String(groupId || ""),
+    messageId: String(messageId || ""),
+    fissato: Boolean(fissato)
+  });
+};
+
 /*
  * Ingresso in un gruppo (permanente o interno): il Worker crea il
  * documento da membro e, la prima volta, il messaggio di sistema.

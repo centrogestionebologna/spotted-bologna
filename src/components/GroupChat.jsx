@@ -24,6 +24,7 @@ import { db } from "../firebase";
 import {
   eliminaMessaggioGruppoChat,
   entraGruppoChat,
+  fissaMessaggioGruppoChat,
   inviaMessaggioGruppoChat,
   notificaMessaggioGruppo,
   segnaFotoVistaGruppoChat,
@@ -127,7 +128,10 @@ function GroupChat({
   const [fotoDaInviare, setFotoDaInviare] = useState(null);
   const [fotoInInvio, setFotoInInvio] = useState(false);
   const [fotoAperta, setFotoAperta] = useState(null);
+  const [pinInCorso, setPinInCorso] = useState("");
+  const [pinIndice, setPinIndice] = useState(0);
   const fotoInputRef = useRef(null);
+  const righeRef = useRef({});
 
   /*
    * Impostazioni del gruppo: le vede e le modifica solo l'admin.
@@ -533,6 +537,33 @@ function GroupChat({
     );
   }, [messaggi, ottimistici, giorniConservati]);
 
+  /* Messaggi fissati dagli admin, dal più recente. */
+  const messaggiFissati = useMemo(
+    () =>
+      messaggiVisibili
+        .filter(
+          (messaggio) =>
+            Boolean(messaggio.pinnedAt) &&
+            messaggio.type !== "system"
+        )
+        .sort(
+          (prima, seconda) =>
+            new Date(seconda.pinnedAt || 0).getTime() -
+            new Date(prima.pinnedAt || 0).getTime()
+        ),
+    [messaggiVisibili]
+  );
+  const indicePinSicuro = Math.min(
+    pinIndice,
+    Math.max(0, messaggiFissati.length - 1)
+  );
+  const pinMostrato = messaggiFissati[indicePinSicuro] || null;
+
+  useEffect(() => {
+    setPinIndice(0);
+    setAzioneId(null);
+  }, [group.id]);
+
   /* Appena scade la sospensione, il composer torna attivo. */
   useEffect(() => {
     const quando = membro?.sospesoFinoA
@@ -925,6 +956,68 @@ function GroupChat({
     }
   };
 
+  /*
+   * Solo gli admin fissano o tolgono il fissaggio. Il messaggio
+   * fissato resta in cima alla chat per tutti i membri.
+   */
+  const alternaFissaggio = async (messaggio) => {
+    if (!isAdmin || pinInCorso) {
+      return;
+    }
+
+    const fissato = !messaggio.pinnedAt;
+
+    setPinInCorso(messaggio.id);
+    setErrore("");
+
+    try {
+      await fissaMessaggioGruppoChat({
+        groupId: group.id,
+        messageId: messaggio.id,
+        fissato
+      });
+
+      setAzioneId(null);
+
+      if (fissato) {
+        setPinIndice(0);
+      }
+    } catch (errorePin) {
+      console.error(
+        "Messaggio non fissato:",
+        errorePin
+      );
+
+      setErrore(
+        fissato
+          ? "Non è stato possibile fissare il messaggio."
+          : "Non è stato possibile togliere il fissaggio."
+      );
+    } finally {
+      setPinInCorso("");
+    }
+  };
+
+  const vaiAlMessaggioFissato = (messaggio) => {
+    if (!messaggio) return;
+
+    const elemento = righeRef.current[messaggio.id];
+
+    if (!elemento) return;
+
+    elemento.scrollIntoView({
+      behavior: "smooth",
+      block: "center"
+    });
+    elemento.classList.add("chat-riga-evidenziata");
+
+    window.setTimeout(() => {
+      elemento.classList.remove(
+        "chat-riga-evidenziata"
+      );
+    }, 1800);
+  };
+
   /* Nessuno segnala i propri messaggi. */
   const segnalaMessaggio = async (messaggio) => {
     if (eMio(messaggio) || segnalatoDaMe(messaggio)) {
@@ -1258,6 +1351,95 @@ function GroupChat({
 
         </div>
 
+        {dentro && pinMostrato && (
+          <div
+            className="chat-fissato-barra"
+            role="status"
+            aria-label="Messaggio fissato"
+          >
+            <button
+              type="button"
+              className="chat-fissato-contenuto"
+              onClick={() => vaiAlMessaggioFissato(pinMostrato)}
+              title="Vai al messaggio fissato"
+            >
+              <span
+                className="chat-fissato-icona"
+                aria-hidden="true"
+              >
+                📌
+              </span>
+              <span className="chat-fissato-testi">
+                <strong className="chat-fissato-autore">
+                  {pinMostrato.nickname || "Messaggio"}
+                </strong>
+                <span className="chat-fissato-anteprima">
+                  {pinMostrato.text ||
+                    (pinMostrato.photo
+                      ? "📷 Foto"
+                      : "Messaggio fissato")}
+                </span>
+              </span>
+            </button>
+
+            <div className="chat-fissato-azioni">
+              {messaggiFissati.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    className="chat-fissato-freccia"
+                    aria-label="Messaggio fissato precedente"
+                    onClick={() =>
+                      setPinIndice(
+                        (indicePinSicuro -
+                          1 +
+                          messaggiFissati.length) %
+                          messaggiFissati.length
+                      )
+                    }
+                  >
+                    ‹
+                  </button>
+                  <span className="chat-fissato-contatore">
+                    {indicePinSicuro + 1}/
+                    {messaggiFissati.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="chat-fissato-freccia"
+                    aria-label="Messaggio fissato successivo"
+                    onClick={() =>
+                      setPinIndice(
+                        (indicePinSicuro + 1) %
+                          messaggiFissati.length
+                      )
+                    }
+                  >
+                    ›
+                  </button>
+                </>
+              )}
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="chat-fissato-rimuovi"
+                  aria-label="Togli il fissaggio"
+                  title="Togli il fissaggio"
+                  disabled={
+                    pinInCorso === pinMostrato.id
+                  }
+                  onClick={() =>
+                    alternaFissaggio(pinMostrato)
+                  }
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="chat-messaggi" ref={fondoRef}>
 
           {!dentro && (
@@ -1346,6 +1528,13 @@ function GroupChat({
             return (
               <div
                 key={messaggio.id}
+                ref={(elemento) => {
+                  if (elemento) {
+                    righeRef.current[messaggio.id] = elemento;
+                  } else {
+                    delete righeRef.current[messaggio.id];
+                  }
+                }}
                 className={`chat-riga ${
                   mio ? "is-mia" : "is-altrui"
                 }`}
@@ -1511,6 +1700,7 @@ function GroupChat({
                     {messaggio.editedAt ? "modificato · " : ""}
                     {oraMessaggio(messaggio.createdAt)}
                     {segnalato && " 🚩"}
+                    {messaggio.pinnedAt ? " 📌" : ""}
                   </span>
                 </div>
 
@@ -1548,6 +1738,28 @@ function GroupChat({
                         onClick={() => segnalaMessaggio(messaggio)}
                       >
                         🚩
+                      </button>
+                    )}
+
+                    {isAdmin && !inAttesa && (
+                      <button
+                        type="button"
+                        title={
+                          messaggio.pinnedAt
+                            ? "Togli il fissaggio"
+                            : "Fissa messaggio"
+                        }
+                        aria-label={
+                          messaggio.pinnedAt
+                            ? "Togli il fissaggio"
+                            : "Fissa messaggio"
+                        }
+                        disabled={pinInCorso === messaggio.id}
+                        onClick={() =>
+                          alternaFissaggio(messaggio)
+                        }
+                      >
+                        📌
                       </button>
                     )}
 
