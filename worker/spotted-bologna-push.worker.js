@@ -19828,6 +19828,130 @@ export default {
     }
 
     /*
+     * Approva o rifiuta un evento per la lista Instagram: admin e
+     * moderatori. Lo stato decide se l'evento compare nella sezione
+     * «📸 Instagram» della dashboard community.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/eventi/instagram"
+    ) {
+      try {
+        const controllo = await verificaRuoloRichiesta(
+          request,
+          env,
+          ["admin", "moderatore"],
+          "Solo admin e moderatori possono approvare o rifiutare gli eventi per Instagram."
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request
+          .json()
+          .catch(() => ({}));
+        const id = String(corpo.id || "").trim();
+        const azione = corpo.azione === "rifiuta" ? "rifiuta" : "approva";
+
+        if (!id) {
+          return rispostaJson(
+            { success: false, error: "Evento mancante." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const adesso = new Date().toISOString();
+        const da = String(
+          controllo.profilo?.nickname ||
+            controllo.profilo?.name ||
+            "Staff"
+        ).slice(0, 80);
+        const approvato = azione === "approva";
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`,
+          fields: {
+            instagramStato: {
+              stringValue: approvato ? "approvato" : "rifiutato"
+            },
+            instagramApprovatoIl: {
+              stringValue: approvato ? adesso : ""
+            },
+            instagramApprovatoDa: {
+              stringValue: approvato ? da : ""
+            },
+            instagramRifiutatoIl: {
+              stringValue: approvato ? "" : adesso
+            },
+            instagramRifiutatoDa: {
+              stringValue: approvato ? "" : da
+            },
+            updatedAt: { stringValue: adesso }
+          },
+          campiAggiornati: [
+            "instagramStato",
+            "instagramApprovatoIl",
+            "instagramApprovatoDa",
+            "instagramRifiutatoIl",
+            "instagramRifiutatoDa",
+            "updatedAt"
+          ]
+        });
+
+        return rispostaJson(
+          {
+            success: true,
+            id,
+            instagramStato: approvato ? "approvato" : "rifiutato",
+            instagramApprovatoIl: approvato ? adesso : "",
+            instagramApprovatoDa: approvato ? da : "",
+            instagramRifiutatoIl: approvato ? "" : adesso,
+            instagramRifiutatoDa: approvato ? "" : da
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /eventi/instagram:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Non è stato possibile aggiornare l'evento per Instagram."
+          },
+          errore.stato || 500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Like, dislike e segnala di un evento: li usano admin,
      * moderatori e collaboratori del Centro eventi. Si salvano gli
      * uid, cosi' la stessa persona puo' togliere il proprio voto.

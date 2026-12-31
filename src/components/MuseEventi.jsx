@@ -431,7 +431,7 @@ function MuseEventi({ user, logout = () => {} }) {
               <p>
                 Gli spotted approvati da admin e moderatori. Qui
                 compaiono appena vengono approvati dalla sezione
-                «📸 Pubblicati».
+                «📷 Da pubblicare su Instagram».
               </p>
 
               <button

@@ -18757,6 +18757,213 @@ details summary {
   overflow-wrap: anywhere;
 }
 
+/* ------------------------------------------------------------------ *
+ * Sezione 📸 Instagram (dashboard community) e 📷 Da pubblicare su
+ * Instagram (Centro di controllo).
+ * ------------------------------------------------------------------ */
+.community-instagram {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.community-instagram-tabs {
+  margin-bottom: 2px;
+}
+
+.community-instagram .community-eventi-immagini {
+  padding: 16px;
+}
+
+.community-instagram-posts {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.community-instagram-post {
+  padding: 12px;
+  border: 1px solid #263652;
+  border-radius: 16px;
+  background: #0d1626;
+}
+
+.community-instagram-post-testa {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin-bottom: 8px;
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+
+.community-instagram-post-testa strong {
+  color: #7dd3fc;
+  font-size: 12.5px;
+}
+
+.community-instagram-post .post-card {
+  margin-bottom: 0;
+}
+
+.instagram-impostazioni-tasti {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.instagram-impostazioni-tasti .community-switch-row {
+  width: 100%;
+  margin: 0;
+}
+
+.instagram-impostazioni-tasti .community-switch-row:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.instagram-impostazioni-filtro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.instagram-impostazioni-nota {
+  color: #f4d77a;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.community-secondary-btn.is-attivo {
+  border-color: rgba(244, 197, 66, 0.65);
+  background: rgba(244, 197, 66, 0.16);
+  color: #f4d77a;
+}
+
+.instagram-decisione {
+  padding: 12px;
+  border: 1px solid #263652;
+  border-radius: 14px;
+  background: #0d1626;
+}
+
+.instagram-decisione-testa {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.instagram-stato {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.instagram-stato.is-approvato {
+  border-color: rgba(34, 197, 94, 0.4);
+  background: rgba(34, 197, 94, 0.14);
+  color: #86efac;
+}
+
+.instagram-stato.is-automatico {
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+}
+
+.instagram-stato.is-rifiutato {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.instagram-stato.is-inAttesa {
+  border-color: rgba(244, 197, 66, 0.4);
+  background: rgba(244, 197, 66, 0.12);
+  color: #fde68a;
+}
+
+.instagram-decisione-azioni {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.instagram-approva-btn,
+.instagram-rifiuta-btn {
+  padding: 8px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.instagram-approva-btn {
+  border: 1px solid rgba(34, 197, 94, 0.5);
+  background: rgba(34, 197, 94, 0.14);
+  color: #bbf7d0;
+}
+
+.instagram-approva-btn:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.24);
+}
+
+.instagram-rifiuta-btn {
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+}
+
+.instagram-rifiuta-btn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.24);
+}
+
+.instagram-approva-btn:disabled,
+.instagram-rifiuta-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.instagram-evento {
+  margin-bottom: 12px;
+}
+
+.instagram-evento-titolo {
+  display: block;
+  margin-bottom: 4px;
+  color: #f8fafc;
+  font-size: 14px;
+}
+
+.instagram-evento-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.admin-hub-card .instagram-evento-descrizione {
+  margin: 6px 0 0;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 /* Anteprima dell'ultimo messaggio nella lista del Direct. */
 .direct-chat-anteprima {
   margin-top: 2px;

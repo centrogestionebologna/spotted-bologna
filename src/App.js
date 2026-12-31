@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import Header from "./components/Header";
 import Logo from "./components/Logo";
 import AdminPanel from "./components/AdminPanel";
+import DaPubblicareInstagram from "./components/DaPubblicareInstagram";
 import ManutenzionePage from "./components/ManutenzionePage";
 import { analizzaPubblicita } from "./utils/moderazione";
 import {
@@ -449,10 +450,6 @@ const [followRequestInProgress, setFollowRequestInProgress] = useState({});
   spottedVisitatoriVisibili,
   setSpottedVisitatoriVisibili
   ] = useState(5);
-  const [
-  postScreenshotVisibili,
-  setPostScreenshotVisibili
-  ] = useState(3); 
 
   const [paroleVietate, setParoleVietate] =
   useState([]);
@@ -1266,13 +1263,19 @@ const [
 ] = useState(true);
 
 /*
- * Instagram: con la pubblicazione automatica attiva l'admin deve
- * solo approvare lo spotted, mentre gli hashtag aggiuntivi vengono
- * uniti a quelli fissi nella descrizione.
+ * Instagram: la pubblicazione automatica mette spotted ed eventi
+ * nella lista «📸 Instagram» senza approvazione. Con quella manuale
+ * admin e moderatori approvano o rifiutano in «📷 Da pubblicare su
+ * Instagram». Gli hashtag si uniscono a quelli fissi.
  */
 const [
-  instagramAutoPublish,
-  setInstagramAutoPublish
+  instagramAutoSpotted,
+  setInstagramAutoSpotted
+] = useState(true);
+
+const [
+  instagramAutoEventi,
+  setInstagramAutoEventi
 ] = useState(true);
 
 const [
@@ -2347,8 +2350,14 @@ const caricaImpostazioni = async () => {
     snap.data().approvazioneAutomaticaEventiCollaboratori ?? false
   );
 
-  setInstagramAutoPublish(
-    snap.data().instagramAutoPublish ?? true
+  setInstagramAutoSpotted(
+    snap.data().instagramAutoSpotted ??
+      snap.data().instagramAutoPublish ??
+      true
+  );
+
+  setInstagramAutoEventi(
+    snap.data().instagramAutoEventi ?? true
   );
 
   setInstagramHashtags(
@@ -5101,34 +5110,61 @@ const approvaPost = async (post) => {
 };
 
 /*
- * Approvazione per l'accesso personalizzato Muse: lo spotted
- * pubblicato compare nella pagina di Muse. Possono approvare solo
- * admin e moderatori (anche il Worker controlla il ruolo).
+ * Approva o rifiuta uno spotted per la lista «📸 Instagram».
+ * L'approvazione lo rende visibile anche nella pagina di Muse.
+ * Possono farlo admin e moderatori.
  */
-const approvaSpottedMuse = async (post) => {
+const aggiornaSpottedInstagram = async (post, azione) => {
   if (!puoModerare || !post?.id) return;
 
-  const nuovoStato = !post.museApprovato;
+  const adesso = new Date().toISOString();
+  const da = savedNickname || user?.displayName || "Staff";
+  const approvato = azione === "approva";
 
+  const campi = {
+    instagramStato: approvato ? "approvato" : "rifiutato",
+    instagramApprovatoIl: approvato ? adesso : "",
+    instagramApprovatoDa: approvato ? da : "",
+    instagramRifiutatoIl: approvato ? "" : adesso,
+    instagramRifiutatoDa: approvato ? "" : da,
+    museApprovato: approvato,
+    museApprovatoIl: approvato ? adesso : "",
+    museApprovatoDa: approvato ? da : ""
+  };
+
+  await updateDoc(doc(db, "posts", post.id), campi);
+
+  setPosts((correnti) =>
+    correnti.map((voce) =>
+      voce.id === post.id ? { ...voce, ...campi } : voce
+    )
+  );
+};
+
+const approvaPostInstagram = async (post) => {
   try {
-    await updateDoc(doc(db, "posts", post.id), {
-      museApprovato: nuovoStato,
-      museApprovatoIl: nuovoStato
-        ? new Date().toISOString()
-        : "",
-      museApprovatoDa: nuovoStato
-        ? savedNickname || user?.displayName || "Staff"
-        : ""
-    });
-
-    caricaPost();
-  } catch (erroreMuse) {
+    await aggiornaSpottedInstagram(post, "approva");
+  } catch (erroreInstagram) {
     console.error(
-      "Approvazione spotted per Muse non riuscita:",
-      erroreMuse
+      "Approvazione spotted per Instagram non riuscita:",
+      erroreInstagram
     );
-    alert(
-      "Non è stato possibile aggiornare lo spotted. Riprova."
+    throw new Error(
+      "Non è stato possibile approvare lo spotted. Riprova."
+    );
+  }
+};
+
+const rifiutaPostInstagram = async (post) => {
+  try {
+    await aggiornaSpottedInstagram(post, "rifiuta");
+  } catch (erroreInstagram) {
+    console.error(
+      "Rifiuto spotted per Instagram non riuscito:",
+      erroreInstagram
+    );
+    throw new Error(
+      "Non è stato possibile rifiutare lo spotted. Riprova."
     );
   }
 };
@@ -5992,21 +6028,52 @@ const toggleApprovazioneEventiCollaboratori = async () => {
 
 };
 
-const toggleInstagramAutoPublish =
+const toggleInstagramAutoSpotted =
 async () => {
+  if (!isAdmin) return;
 
-  await updateDoc(
-    doc(db, "settings", "general"),
-    {
-      instagramAutoPublish:
-        !instagramAutoPublish
-    }
-  );
+  try {
+    await updateDoc(
+      doc(db, "settings", "general"),
+      {
+        instagramAutoSpotted: !instagramAutoSpotted
+      }
+    );
 
-  setInstagramAutoPublish(
-    !instagramAutoPublish
-  );
+    setInstagramAutoSpotted((valore) => !valore);
+  } catch (erroreToggle) {
+    console.error(
+      "Impostazione Instagram degli spotted non salvata:",
+      erroreToggle
+    );
+    alert(
+      "Non è stato possibile salvare l'impostazione. Riprova."
+    );
+  }
+};
 
+const toggleInstagramAutoEventi =
+async () => {
+  if (!isAdmin) return;
+
+  try {
+    await updateDoc(
+      doc(db, "settings", "general"),
+      {
+        instagramAutoEventi: !instagramAutoEventi
+      }
+    );
+
+    setInstagramAutoEventi((valore) => !valore);
+  } catch (erroreToggle) {
+    console.error(
+      "Impostazione Instagram degli eventi non salvata:",
+      erroreToggle
+    );
+    alert(
+      "Non è stato possibile salvare l'impostazione. Riprova."
+    );
+  }
 };
 
 const salvaInstagramHashtags = async (
@@ -9238,8 +9305,8 @@ return (
             setAdminHubSezione("pubblicati")
           }
         >
-          <span aria-hidden="true">📸</span>
-          Pubblicati
+          <span aria-hidden="true">📷</span>
+          Da pubblicare su Instagram
 
           <span className="admin-hub-badge">
             {posts.length}
@@ -9298,10 +9365,8 @@ return (
           descriviNewsletter={descriviNewsletter}
           descriviSiNo={descriviSiNo}
           altriDatiUtente={altriDatiUtente}
-          instagramAutoPublish={instagramAutoPublish}
-          toggleInstagramAutoPublish={
-            toggleInstagramAutoPublish
-          }
+          instagramAutoSpotted={instagramAutoSpotted}
+          instagramAutoEventi={instagramAutoEventi}
           instagramHashtags={instagramHashtags}
           salvaInstagramHashtags={
             salvaInstagramHashtags
@@ -9394,48 +9459,18 @@ return (
       )}
 
       {adminHubSezione === "pubblicati" && puoModerare && (
-        <section className="admin-hub-card">
-          {posts
-            .slice(0, postScreenshotVisibili)
-            .map((post) => (
-              <div key={post.id} className="admin-pubblicato-blocco">
-                <div className="admin-pubblicato-approva-riga">
-                  <button
-                    type="button"
-                    className={`admin-approva-muse-btn${
-                      post.museApprovato ? " is-approvato" : ""
-                    }`}
-                    onClick={() => approvaSpottedMuse(post)}
-                  >
-                    {post.museApprovato
-                      ? "✅ Approvato per Muse · tocca per rimuovere"
-                      : "✅ Approva per Muse"}
-                  </button>
-                </div>
-
-                <Post
-                  post={post}
-                  comments={comments}
-                  likes={likes}
-                  user={null}
-                  isAdmin={false}
-                  showDownloadImage
-                />
-              </div>
-            ))}
-
-          {posts.length > postScreenshotVisibili && (
-            <button
-              onClick={() =>
-                setPostScreenshotVisibili(
-                  postScreenshotVisibili + 3
-                )
-              }
-            >
-              Mostra altri
-            </button>
-          )}
-        </section>
+        <DaPubblicareInstagram
+          posts={posts}
+          comments={comments}
+          likes={likes}
+          isAdmin={isAdmin}
+          approvaPostInstagram={approvaPostInstagram}
+          rifiutaPostInstagram={rifiutaPostInstagram}
+          instagramAutoSpotted={instagramAutoSpotted}
+          instagramAutoEventi={instagramAutoEventi}
+          toggleInstagramAutoSpotted={toggleInstagramAutoSpotted}
+          toggleInstagramAutoEventi={toggleInstagramAutoEventi}
+        />
       )}
 
     </div>
