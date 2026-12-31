@@ -15,15 +15,18 @@ const infoPropostaGruppo = (post) => {
   }
 
   const nome = String(post.groupName || "").trim();
+  const likeRichiesti = Math.max(
+    3,
+    Math.floor(Number(post.requiredLikes ?? 10)) || 10
+  );
 
   return {
-    etichetta: nome
-      ? `PROPOSTA GRUPPO · ${nome}`.slice(0, 48)
-      : "PROPOSTA GRUPPO",
+    etichetta: "PROPOSTA GRUPPO",
+    nome: nome.slice(0, 70),
     invito:
       post.groupKind === "interno"
-        ? "Gruppo interno: chat su Spotted Bologna"
-        : "Metti like per sbloccare il link del gruppo",
+        ? `Gruppo interno · ${likeRichiesti} like per aprire la chat`
+        : `Link del gruppo · ${likeRichiesti} like per sbloccarlo`,
     parola: "GRUPPO"
   };
 };
@@ -196,21 +199,39 @@ const disegnaCuore = (
  */
 const disegnaBadgeGruppo = (
   context,
-  { centroX, y, testo, altezza = 52 }
+  {
+    centroX,
+    y,
+    etichetta = "PROPOSTA GRUPPO",
+    nome = "",
+    altezza = 56,
+    fontNome = "",
+    larghezzaMassima = 960
+  }
 ) => {
-  const font = `700 ${Math.round(altezza * 0.5)}px ${FONT_TESTO}`;
-  const traccia = 3;
+  const font = `700 ${Math.round(altezza * 0.52)}px ${FONT_TESTO}`;
+  const traccia = 2;
+  const paddingX = 30;
+  context.save();
+  context.font = font;
+
+  const etichettaMostrata =
+    misuraTracciato(context, etichetta, font, traccia) >
+    larghezzaMassima - paddingX * 2
+      ? troncaRiga(context, etichetta, larghezzaMassima - paddingX * 2)
+      : etichetta;
   const larghezzaTesto = misuraTracciato(
     context,
-    testo,
+    etichettaMostrata,
     font,
     traccia
   );
-  const paddingX = 28;
-  const larghezza = larghezzaTesto + paddingX * 2;
+  const larghezza = Math.min(
+    larghezzaMassima,
+    larghezzaTesto + paddingX * 2
+  );
   const sinistra = centroX - larghezza / 2;
 
-  context.save();
   context.beginPath();
   context.roundRect(
     sinistra,
@@ -221,19 +242,73 @@ const disegnaBadgeGruppo = (
   );
   context.fillStyle = "#f5d02b";
   context.fill();
+  context.lineWidth = 3;
+  context.strokeStyle = "rgba(20,16,24,0.55)";
+  context.stroke();
 
   context.textAlign = "left";
   context.textBaseline = "middle";
   context.fillStyle = "#141018";
   scriviTracciato(
     context,
-    testo,
+    etichettaMostrata,
     sinistra + paddingX,
     y + altezza / 2,
     font,
     traccia
   );
+
+  let fondo = y + altezza;
+
+  /* Sotto la pillola gialla, il nome del gruppo in chiaro. */
+  if (nome) {
+    const fontN =
+      fontNome ||
+      `700 ${Math.round(altezza * 0.56)}px ${FONT_TESTO}`;
+    context.font = fontN;
+
+    const maxNome = larghezzaMassima - 48;
+    const nomeMostrato =
+      context.measureText(nome).width > maxNome
+        ? troncaRiga(context, nome, maxNome)
+        : nome;
+    const altezzaNome = Math.round(altezza * 0.74);
+    const larghezzaNome = Math.min(
+      larghezzaMassima,
+      context.measureText(nomeMostrato).width + 48
+    );
+    const yNome = y + altezza + Math.round(altezza * 0.2);
+
+    context.beginPath();
+    context.roundRect(
+      centroX - larghezzaNome / 2,
+      yNome,
+      larghezzaNome,
+      altezzaNome,
+      altezzaNome / 2
+    );
+    context.fillStyle = "rgba(10,8,14,0.78)";
+    context.fill();
+    context.lineWidth = 2;
+    context.strokeStyle = "rgba(255,255,255,0.45)";
+    context.stroke();
+
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#ffffff";
+    context.font = fontN;
+    context.fillText(
+      nomeMostrato,
+      centroX,
+      yNome + altezzaNome / 2 + 1
+    );
+
+    fondo = yNome + altezzaNome;
+  }
+
   context.restore();
+
+  return fondo;
 };
 
 const scriviTracciato = (
@@ -1322,8 +1397,10 @@ async function creaImmagineSpottedVerticale(post) {
   if (gruppo) {
     disegnaBadgeGruppo(context, {
       centroX: width / 2,
-      y: 570,
-      testo: gruppo.etichetta
+      y: 508,
+      etichetta: gruppo.etichetta,
+      nome: gruppo.nome,
+      altezza: 58
     });
   }
 
@@ -1358,9 +1435,11 @@ async function creaImmagineSpottedVerticale(post) {
       padding: 52,
       testo,
       data,
-      fontTesto: `700 46px ${FONT_TESTO}`,
-      interlinea: 66,
-      massimoRighe: 3,
+      fontTesto: gruppo
+        ? `700 32px ${FONT_TESTO}`
+        : `700 46px ${FONT_TESTO}`,
+      interlinea: gruppo ? 42 : 66,
+      massimoRighe: gruppo ? 14 : 3,
       fontData: `400 33px ${FONT_TESTO}`,
       fontCta: `600 34px ${FONT_TESTO}`,
       invito: gruppo
@@ -1389,16 +1468,16 @@ async function creaImmagineSpottedVerticale(post) {
   const padding = 52;
   const textX = cardX + padding;
   const maxTextWidth = cardWidth - padding * 2;
-  const cardBottomMassimo = 1600;
+  const cardBottomMassimo = gruppo ? 1670 : 1600;
 
   const domanda = String(post.questionText || "").trim();
   const isQuestionAnswer =
     post.type === "questionAnswer" || Boolean(domanda);
 
-  let fontSize = 48;
-  let lineHeight = 72;
+  let fontSize = gruppo ? 44 : 48;
+  let lineHeight = gruppo ? 60 : 72;
   let righe = [];
-  let textStartY = cardY + 120;
+  let textStartY = cardY + (gruppo ? 98 : 120);
   let bloccoDomanda = null;
 
   if (isQuestionAnswer) {
@@ -1485,15 +1564,19 @@ async function creaImmagineSpottedVerticale(post) {
     };
   } else {
     const spazioRighe =
-      cardBottomMassimo - 120 - 90 - 110 - textStartY;
+      cardBottomMassimo -
+      (gruppo ? 96 : 120) -
+      (gruppo ? 70 : 90) -
+      (gruppo ? 88 : 110) -
+      textStartY;
 
     for (
-      let dimensione = 48;
-      dimensione >= 32;
+      let dimensione = gruppo ? 44 : 48;
+      dimensione >= (gruppo ? 20 : 32);
       dimensione -= 2
     ) {
       const interlinea = Math.round(
-        dimensione * 1.5
+        dimensione * (gruppo ? 1.32 : 1.5)
       );
 
       context.font = `700 ${dimensione}px ${FONT_TESTO}`;
@@ -1535,13 +1618,16 @@ async function creaImmagineSpottedVerticale(post) {
     textStartY +
     Math.max(0, righe.length - 1) * lineHeight;
   const dateY = Math.max(
-    cardY + 320,
-    ultimaRigaY + 120
+    cardY + (gruppo ? 240 : 320),
+    ultimaRigaY + (gruppo ? 96 : 120)
   );
-  const ctaY = dateY + 90;
+  const ctaY = dateY + (gruppo ? 70 : 90);
   const cardHeight = Math.max(
-    500,
-    Math.min(cardBottomMassimo, ctaY + 110) - cardY
+    gruppo ? 360 : 500,
+    Math.min(
+      cardBottomMassimo,
+      ctaY + (gruppo ? 88 : 110)
+    ) - cardY
   );
 
   disegnaCard(
@@ -1842,8 +1928,11 @@ async function creaImmagineSpottedInstagram(post) {
   if (gruppo) {
     disegnaBadgeGruppo(context, {
       centroX: width / 2,
-      y: 332,
-      testo: gruppo.etichetta
+      y: 282,
+      etichetta: gruppo.etichetta,
+      nome: gruppo.nome,
+      altezza: 46,
+      fontNome: `700 26px ${FONT_TESTO}`
     });
   }
 
@@ -1866,16 +1955,18 @@ async function creaImmagineSpottedInstagram(post) {
     disegnaCardConFoto(context, {
       foto,
       x: 85,
-      y: 420,
+      y: 410,
       larghezza: 910,
       altezza: 590,
       raggio: 52,
       padding: 48,
       testo,
       data,
-      fontTesto: `700 38px ${FONT_TESTO}`,
-      interlinea: 54,
-      massimoRighe: 2,
+      fontTesto: gruppo
+        ? `700 26px ${FONT_TESTO}`
+        : `700 38px ${FONT_TESTO}`,
+      interlinea: gruppo ? 34 : 54,
+      massimoRighe: gruppo ? 11 : 2,
       fontData: `400 28px ${FONT_TESTO}`,
       fontCta: `600 30px ${FONT_TESTO}`,
       invito: gruppo
@@ -1900,20 +1991,21 @@ async function creaImmagineSpottedInstagram(post) {
 
   const cardX = 85;
   const cardWidth = 910;
-  const cardY = 420;
+  const cardY = 410;
   const padding = 48;
   const textX = cardX + padding;
   const maxTextWidth = cardWidth - padding * 2;
-  const cardBottomMassimo = 1010;
+  const cardBottomMassimo = gruppo ? 1015 : 1010;
+
 
   const domanda = String(post.questionText || "").trim();
   const isQuestionAnswer =
     post.type === "questionAnswer" || Boolean(domanda);
 
-  let fontSize = 44;
-  let lineHeight = 60;
+  let fontSize = gruppo ? 38 : 44;
+  let lineHeight = gruppo ? 50 : 60;
   let righe = [];
-  let textStartY = cardY + 80;
+  let textStartY = cardY + (gruppo ? 70 : 80);
   let bloccoDomanda = null;
 
   if (isQuestionAnswer) {
@@ -2000,15 +2092,19 @@ async function creaImmagineSpottedInstagram(post) {
     };
   } else {
     const spazioRighe =
-      cardBottomMassimo - 90 - 62 - 100 - textStartY;
+      cardBottomMassimo -
+      (gruppo ? 64 : 90) -
+      (gruppo ? 46 : 62) -
+      (gruppo ? 62 : 100) -
+      textStartY;
 
     for (
-      let dimensione = 44;
-      dimensione >= 28;
+      let dimensione = gruppo ? 38 : 44;
+      dimensione >= (gruppo ? 20 : 28);
       dimensione -= 2
     ) {
       const interlinea = Math.round(
-        dimensione * 1.36
+        dimensione * (gruppo ? 1.3 : 1.36)
       );
 
       context.font = `700 ${dimensione}px ${FONT_TESTO}`;
@@ -2050,13 +2146,16 @@ async function creaImmagineSpottedInstagram(post) {
     textStartY +
     Math.max(0, righe.length - 1) * lineHeight;
   const dateY = Math.max(
-    cardY + 240,
-    ultimaRigaY + 90
+    cardY + (gruppo ? 170 : 240),
+    ultimaRigaY + (gruppo ? 64 : 90)
   );
-  const ctaY = dateY + 62;
+  const ctaY = dateY + (gruppo ? 46 : 62);
   const cardHeight = Math.max(
-    380,
-    Math.min(cardBottomMassimo, ctaY + 100) - cardY
+    gruppo ? 320 : 380,
+    Math.min(
+      cardBottomMassimo,
+      ctaY + (gruppo ? 62 : 100)
+    ) - cardY
   );
 
   disegnaCard(
@@ -2257,49 +2356,112 @@ async function creaImmagineSpottedFoto(post) {
   const textX = 60;
   const maxWidth = width - 120;
 
+  /* Senza foto la proposta gruppo ha il badge fisso sotto il logo. */
+  if (gruppo && !foto) {
+    disegnaBadgeGruppo(context, {
+      centroX: width / 2,
+      y: 396,
+      etichetta: gruppo.etichetta,
+      nome: gruppo.nome,
+      altezza: 54,
+      larghezzaMassima: maxWidth
+    });
+  }
+
   context.save();
   context.textAlign = "left";
   context.textBaseline = "alphabetic";
 
   if (testo) {
-    let dimensione = 44;
-    let interlinea = 56;
-    let righe = [];
+    /*
+     * Il testo si rimpicciolisce finché entra tutto nello spazio
+     * libero. Le proposte gruppo hanno piu' spazio perche' partono
+     * sotto il badge e possono usare caratteri piu' piccoli.
+     */
+    const limiteAlto = gruppo
+      ? foto
+        ? 640
+        : 585
+      : 1120;
+    let dimensioneTesto = gruppo ? 42 : 44;
+    let interlineaTesto = Math.round(
+      dimensioneTesto * (gruppo ? 1.26 : 1.3)
+    );
+    let righeTesto = [];
 
-    /* Nessun taglio: il testo si rimpicciolisce finché entra tutto. */
-    for (; dimensione >= 24; dimensione -= 2) {
-      interlinea = Math.round(dimensione * 1.3);
+    for (
+      let dimensione = gruppo ? 42 : 44;
+      dimensione >= (gruppo ? 18 : 24);
+      dimensione -= 2
+    ) {
+      const interlinea = Math.round(
+        dimensione * (gruppo ? 1.26 : 1.3)
+      );
       context.font = `700 ${dimensione}px ${FONT_TESTO}`;
-      righe = spezzaTestoInRighe(
+      const righe = spezzaTestoInRighe(
         context,
         testo,
         maxWidth
       );
+      const primaRiga =
+        1716 - (righe.length - 1) * interlinea;
 
-      if (
-        righe.length <= 1 ||
-        1716 - (righe.length - 1) * interlinea >=
-          1120
-      ) {
+      dimensioneTesto = dimensione;
+      interlineaTesto = interlinea;
+      righeTesto = righe;
+
+      if (righe.length <= 1 || primaRiga >= limiteAlto) {
         break;
       }
     }
 
-    const inizioY = Math.max(
-      1120,
-      1716 - (righe.length - 1) * interlinea
+    context.font = `700 ${dimensioneTesto}px ${FONT_TESTO}`;
+
+    const righeMassime = Math.max(
+      1,
+      Math.floor((1716 - limiteAlto) / interlineaTesto) + 1
     );
 
-    context.font = `700 ${dimensione}px ${FONT_TESTO}`;
+    if (righeTesto.length > righeMassime) {
+      righeTesto = righeTesto.slice(0, righeMassime);
+      righeTesto[righeTesto.length - 1] = troncaRiga(
+        context,
+        righeTesto[righeTesto.length - 1],
+        maxWidth
+      );
+    }
+
+    const inizioY =
+      1716 - (righeTesto.length - 1) * interlineaTesto;
+
+    /* Con la foto il badge si appoggia sopra il testo. */
+    if (gruppo && foto) {
+      const badgeY = Math.max(
+        410,
+        inizioY - dimensioneTesto - 26 - 54
+      );
+
+      disegnaBadgeGruppo(context, {
+        centroX: width / 2,
+        y: badgeY,
+        etichetta: gruppo.etichetta,
+        altezza: 54,
+        larghezzaMassima: maxWidth
+      });
+    }
+
+    context.font = `700 ${dimensioneTesto}px ${FONT_TESTO}`;
+    context.textAlign = "left";
+    context.textBaseline = "alphabetic";
     context.fillStyle = "#ffffff";
     context.shadowColor = "rgba(0,0,0,0.55)";
     context.shadowBlur = 14;
 
-    righe.forEach((riga, indice) => {
+    righeTesto.forEach((riga, indice) => {
       context.fillText(
         riga,
         textX,
-        inizioY + indice * interlinea
+        inizioY + indice * interlineaTesto
       );
     });
 

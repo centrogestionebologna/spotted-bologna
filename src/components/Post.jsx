@@ -443,25 +443,81 @@ const seguePost =
       )}
 
       {/* Azioni utente: solo per le proposte gruppo.
-          Negli spotted normali i tasti stanno in fondo, in CommentSection. */}
+          Stessi tasti degli altri spotted. Il like si mette e si toglie
+          subito, senza elenchi: chi ha messo like resta privato. */}
       {user && isGroupProposal && (
-        <div style={{ display: "flex", gap: "12px", marginTop: "20px" }}>
-          <button onClick={() => toggleLike(post.id)}>
-            {haMessoLike ? "❤️" : "🤍"}
+        <div className="post-azioni" role="group" aria-label="Azioni della proposta gruppo">
+          <button
+            type="button"
+            className={`post-azione${haMessoLike ? " is-attivo" : ""}`}
+            onClick={() => toggleLike(post.id)}
+            aria-label={
+              haMessoLike
+                ? "Togli il tuo like"
+                : "Metti like alla proposta"
+            }
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="post-azione-icona">
+              <path
+                d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"
+                fill={haMessoLike ? "currentColor" : "none"}
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="post-azione-etichetta">Like</span>
+            {likesCount > 0 && (
+              <span className="post-azione-conteggio">{likesCount}</span>
+            )}
           </button>
 
           <button
+            type="button"
+            className={`post-azione post-azione-segnala${
+              giaSegnalato ? " is-attivo is-segnalato" : ""
+            }`}
             onClick={() => segnalaPost(post.id)}
-            style={{
-              backgroundColor: giaSegnalato ? "#d32f2f" : "white",
-              color: giaSegnalato ? "white" : "black",
-              fontSize: "18px"
-            }}
+            aria-label={
+              giaSegnalato
+                ? "Proposta gruppo segnalata"
+                : "Segnala proposta gruppo"
+            }
           >
-            🚩
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="post-azione-icona">
+              <path
+                d="M4 22V4m0 0h13l-2.2 4L17 12H4"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="post-azione-etichetta">
+              {giaSegnalato ? "Segnalato" : "Segnala"}
+            </span>
           </button>
 
-          <button onClick={condividi}>🔗</button>
+          <button
+            type="button"
+            className="post-azione"
+            onClick={condividi}
+            aria-label="Condividi proposta gruppo"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="post-azione-icona">
+              <path
+                d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="post-azione-etichetta">Condividi</span>
+          </button>
         </div>
       )}
 

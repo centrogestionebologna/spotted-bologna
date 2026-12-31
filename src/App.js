@@ -335,6 +335,9 @@ const [followRequestInProgress, setFollowRequestInProgress] = useState({});
      pagina alla volta invece di tutta la collezione. */
   const ultimoPostLettoRef = useRef(null);
   const postIdsCaricatiRef = useRef([]);
+  const [postIdsCaricati, setPostIdsCaricati] = useState([]);
+  /* Like partiti e annullati prima del salvataggio sul server. */
+  const likeDaAnnullareRef = useRef(new Set());
   const [
   spottedVisitatoriVisibili,
   setSpottedVisitatoriVisibili
@@ -1655,6 +1658,96 @@ if (
   const caricaCommenti = () => caricaCommentiLike();
   const caricaLike = () => caricaCommentiLike();
 
+  /*
+   * I like degli spotted caricati si seguono in tempo reale: prima si
+   * leggevano solo all'avvio, quindi un like nuovo compariva nella
+   * notifica ma non nel feed fino al ricaricamento della pagina.
+   */
+  useEffect(() => {
+    if (postIdsCaricati.length === 0) return undefined;
+
+    const ids = postIdsCaricati.slice();
+    const setId = new Set(ids);
+    const blocchi = [];
+
+    for (
+      let inizio = 0;
+      inizio < ids.length;
+      inizio += PASSO_FILTRO_POST
+    ) {
+      blocchi.push(
+        ids.slice(inizio, inizio + PASSO_FILTRO_POST)
+      );
+    }
+
+    const risultati = new Map();
+
+    const applica = () => {
+      const daServer = [];
+
+      risultati.forEach((lista) => {
+        lista.forEach((like) => daServer.push(like));
+      });
+
+      setLikes((correnti) => {
+        const uniti = new Map();
+
+        correnti.forEach((like) => {
+          if (!setId.has(like.postId)) {
+            uniti.set(like.id, like);
+            return;
+          }
+
+          /* Il like ottimistico resta finché il server non lo conferma. */
+          if (
+            String(like.id).startsWith("temp-like-") &&
+            !likeDaAnnullareRef.current.has(like.id)
+          ) {
+            uniti.set(like.id, like);
+          }
+        });
+
+        daServer.forEach((like) => {
+          uniti.set(like.id, like);
+        });
+
+        return Array.from(uniti.values());
+      });
+    };
+
+    const sottoscrizioni = blocchi.map((blocco, indice) =>
+      onSnapshot(
+        query(
+          collection(db, "likes"),
+          where("postId", "in", blocco)
+        ),
+        (snapshot) => {
+          risultati.set(
+            indice,
+            snapshot.docs.map((docu) => ({
+              id: docu.id,
+              ...docu.data()
+            }))
+          );
+          applica();
+        },
+        (errore) => {
+          console.error(
+            "Like in tempo reale non aggiornati:",
+            errore
+          );
+        }
+      )
+    );
+
+    return () => {
+      sottoscrizioni.forEach((sottoscrizione) =>
+        sottoscrizione()
+      );
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [postIdsCaricati]);
+
 /*
  * I follow servono al singolo utente per sapere se segue un post. Il
  * pannello admin li conta tutti: legge tutta la collezione solo lui.
@@ -1857,9 +1950,12 @@ useEffect(() => {
           new Date(a.createdAt || 0)
       );
 
-      postIdsCaricatiRef.current = lista.map(
+      const idsCaricati = lista.map(
         (post) => post.id
       );
+
+      postIdsCaricatiRef.current = idsCaricati;
+      setPostIdsCaricati(idsCaricati);
 
       setAltriPostDisponibili(false);
       setPosts(lista);
@@ -2018,9 +2114,12 @@ const caricaPost = async () => {
     ultimoPostLettoRef.current =
       snapshot.docs[snapshot.docs.length - 1] || null;
 
-    postIdsCaricatiRef.current = lista.map(
+    const idsCaricati = lista.map(
       (post) => post.id
     );
+
+    postIdsCaricatiRef.current = idsCaricati;
+    setPostIdsCaricati(idsCaricati);
 
     setAltriPostDisponibili(
       snapshot.docs.length === LIMITE_POST
@@ -2079,6 +2178,7 @@ const caricaPost = async () => {
         ...postIdsCaricatiRef.current,
         ...nuovi.map((post) => post.id)
       ];
+      setPostIdsCaricati(postIdsCaricatiRef.current);
 
       setAltriPostDisponibili(
         snapshot.docs.length === LIMITE_POST
@@ -4660,6 +4760,15 @@ const toggleLike = async (postId) => {
       )
     );
 
+    /*
+     * Like ancora in salvataggio: si segna come annullato e, quando
+     * addDoc finisce, il documento viene tolto senza mandare notifiche.
+     */
+    if (String(likeEsistente.id).startsWith("temp-like-")) {
+      likeDaAnnullareRef.current.add(likeEsistente.id);
+      return;
+    }
+
     deleteDoc(
       doc(db, "likes", likeEsistente.id)
     ).catch((errore) => {
@@ -4702,6 +4811,28 @@ const toggleLike = async (postId) => {
       }
     );
 
+    /*
+     * Il like è stato annullato mentre si salvava: si elimina il
+     * documento appena creato e non si manda nessuna notifica.
+     */
+    if (likeDaAnnullareRef.current.has(likeTemporaneo.id)) {
+      likeDaAnnullareRef.current.delete(likeTemporaneo.id);
+
+      await deleteDoc(
+        doc(db, "likes", likeRef.id)
+      ).catch((errore) => {
+        console.error("Like annullato non rimosso:", errore);
+      });
+
+      setLikes((correnti) =>
+        correnti.filter(
+          (like) => like.id !== likeRef.id
+        )
+      );
+
+      return;
+    }
+
     registraEvento({
       azione: "Like a uno spotted",
       dettaglio: posts.find((p) => p.id === postId)?.text?.slice(0, 120) || "",
@@ -4710,13 +4841,23 @@ const toggleLike = async (postId) => {
       categoria: "community"
     });
 
-    setLikes((correnti) =>
-      correnti.map((like) =>
+    setLikes((correnti) => {
+      const giaPresente = correnti.some(
+        (like) => like.id === likeRef.id
+      );
+
+      if (giaPresente) {
+        return correnti.filter(
+          (like) => like.id !== likeTemporaneo.id
+        );
+      }
+
+      return correnti.map((like) =>
         like.id === likeTemporaneo.id
           ? { ...like, id: likeRef.id }
           : like
-      )
-    );
+      );
+    });
 
     /*
      * Nessuna rilettura della collezione qui: il like locale è già
