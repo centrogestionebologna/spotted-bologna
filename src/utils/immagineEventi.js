@@ -278,12 +278,7 @@ const disegnaMarca = (context) => {
   context.restore();
 };
 
-export const creaSlideEventi = async ({
-  iso,
-  eventi = [],
-  parte = 1,
-  parti = 1
-}) => {
+export const creaSlideEventi = async ({ iso, eventi = [] }) => {
   await caricaFont();
 
   const canvas = document.createElement("canvas");
@@ -397,7 +392,7 @@ export const creaSlideEventi = async ({
   const totale = eventi.length;
   const sottotitolo = `${totale} ${
     totale === 1 ? "evento in programma" : "eventi in programma"
-  }${parti > 1 ? ` · ${parte}/${parti}` : ""}`;
+  }`;
   context.fillStyle = "rgba(244, 241, 255, 0.78)";
   context.font = `400 22px ${FONT_TESTO}`;
   context.fillText(sottotitolo, LARGHEZZA / 2, 326);
