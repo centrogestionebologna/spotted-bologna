@@ -8758,16 +8758,6 @@ return (
   />
 </div>
 
-{/*
- * Senza account non c'e' il Direct: la chat temporanea resta qui,
- * compressa, sotto le domande e risposte.
- */}
-{!user && (
-  <div data-usage-sezione="chat">
-    <RiverChat user={user} isAdmin={isAdmin} />
-  </div>
-)}
-
 {user && mostraPropostaGruppo && (
 <div
   className="pannello-sfondo"
@@ -10470,6 +10460,7 @@ setRicercaSpotted(e.target.value)
       <div className="chat-temporanea-popup-corpo">
         <RiverChat
           user={user}
+          nickname={savedNickname}
           isAdmin={isAdmin}
           espansa
           onChiudi={() => setChatTemporaneaAperta(false)}

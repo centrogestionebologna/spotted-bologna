@@ -16,20 +16,24 @@ import { db } from "../firebase";
 import { analizzaPubblicita } from "../utils/moderazione";
 import { registraEvento } from "../utils/registro";
 import {
+  impostaCampanellaRiverChat,
+  leggiCampanellaRiverChat,
   notificaNuovoPending,
+  notificaRiverChat,
   notificaSpottedAnonimo
 } from "../services/pushSender";
 
 /*
- * Il Fiume: una chat effimera dove chiunque lascia un pensiero che
- * scivola via con la corrente e sparisce dopo dieci secondi.
- * I messaggi vivono in riverMessages e vengono cancellati appena
- * escono dalla scena, così il fiume resta sempre pulito.
+ * Il Fiume: una chat effimera dove gli utenti registrati lasciano un
+ * messaggio con il proprio nickname. I messaggi si accumulano
+ * dall'alto verso il basso, come su WhatsApp, e restano visibili per
+ * dieci minuti. Vivono in riverMessages e vengono cancellati appena
+ * scade la loro durata.
  */
 const COLLEZIONE = "riverMessages";
-const DURATA = 10000;
+const DURATA = 10 * 60 * 1000;
 const CARATTERI_MASSIMI = 80;
-const RITMO_AGGIORNAMENTO = 200;
+const RITMO_AGGIORNAMENTO = 1000;
 
 /* Con quattro voci contemporanee il fiume entra in piena. */
 const SOGLIA_PIENA = 4;
@@ -43,14 +47,15 @@ const COLLEZIONE_MEMORIA = "riverMemory";
 
 /* Come funziona: nel pop up sta dentro un riquadro che si apre. */
 const TESTO_INTRO =
-  "Una chat che non resta. Scrivi un messaggio e mettilo in rete: " +
-  "il pacchetto scende sullo schermo, resta visibile dieci secondi " +
-  "e poi si cancella. Nessuno può rileggerlo, nemmeno tu. Puoi " +
-  "scriverne quanti vuoi, uno dopo l'altro: ognuno viaggia per conto " +
-  "suo. I messaggi con link o pubblicità vengono scartati e cadono " +
-  "come scorie. Se hai un'ora in mente, il 📅 programma un avviso: " +
-  "resta in coda, con giorno e ora, finché non arriva quel momento. " +
-  "Poi parte.";
+  "Una chat che non resta. Scrivi un messaggio con il tuo nickname: " +
+  "compare in fondo alla chat e resta visibile per dieci minuti, poi " +
+  "si cancella. I messaggi si leggono dall'alto verso il basso, come " +
+  "su WhatsApp. Nessuno può rileggerli dopo, nemmeno tu. Puoi " +
+  "scriverne quanti vuoi, uno dopo l'altro. I messaggi con link o " +
+  "pubblicità vengono scartati. Con la campanella ricevi una notifica " +
+  "per ogni nuovo messaggio. Se hai un'ora in mente, il 📅 programma " +
+  "un avviso: resta in coda con giorno e ora finché non arriva quel " +
+  "momento.";
 
 /* Ogni voce ha un simbolo diverso: il glifo dipende dal client. */
 const GLIFI = ["⚡", "🛰️", "💠", "🔹", "◈", "▮"];
@@ -201,13 +206,38 @@ const etaMessaggio = (messaggio, adesso) => {
   return Number.isNaN(data) ? DURATA : adesso - data;
 };
 
+const formattaRestanti = (secondi) => {
+  const totale = Math.max(0, Math.ceil(Number(secondi) || 0));
+  const minuti = Math.floor(totale / 60);
+  return `${minuti}:${dueCifre(totale % 60)}`;
+};
+
+const nomeAutore = (messaggio) => {
+  const nome = String(messaggio?.nickname || "").trim();
+
+  if (nome) {
+    return nome.slice(0, 60);
+  }
+
+  return messaggio?.authorId && messaggio.authorId !== "anonimo"
+    ? "Utente"
+    : "Ospite";
+};
+
 function RiverChat({
   user,
+  nickname = "",
   isAdmin = false,
   /* Nel pop up la chat e' gia' aperta: niente compressa. */
   espansa = false,
   onChiudi = null
 }) {
+  const nicknameUtente =
+    String(
+      nickname || user?.displayName || "Utente"
+    )
+      .trim()
+      .slice(0, 60) || "Utente";
   const [messaggi, setMessaggi] = useState([]);
   const [ottimistici, setOttimistici] = useState([]);
   const [adesso, setAdesso] = useState(() => Date.now());
@@ -224,6 +254,8 @@ function RiverChat({
     useState(false);
   const [inviate, setInviate] = useState({});
   const [scrivendo, setScrivendo] = useState(false);
+  const [campanella, setCampanella] = useState(false);
+  const [campanellaInCorso, setCampanellaInCorso] = useState(false);
 
   /* La card parte compressa: il titolo apre il resto, il tocco sul
      titolo la richiude. */
@@ -247,7 +279,7 @@ function RiverChat({
     const messaggiQuery = query(
       collection(db, COLLEZIONE),
       orderBy("createdAtMs", "desc"),
-      limit(40)
+      limit(200)
     );
 
     return onSnapshot(
@@ -306,7 +338,34 @@ function RiverChat({
     );
   }, []);
 
-  /* Un battito leggero fa sparire le foglie allo scadere dei 10 secondi. */
+  /* Carica se l'utente vuole le notifiche della chat temporanea. */
+  useEffect(() => {
+    let vivo = true;
+
+    if (!user?.uid) {
+      setCampanella(false);
+      return undefined;
+    }
+
+    leggiCampanellaRiverChat()
+      .then((risposta) => {
+        if (vivo) {
+          setCampanella(risposta?.attive === true);
+        }
+      })
+      .catch((erroreCampanella) => {
+        console.warn(
+          "Stato campanella chat temporanea non letto:",
+          erroreCampanella
+        );
+      });
+
+    return () => {
+      vivo = false;
+    };
+  }, [user?.uid]);
+
+  /* Un battito aggiorna il conto alla rovescia dei dieci minuti. */
   useEffect(() => {
     const battito = window.setInterval(
       () => setAdesso(Date.now()),
@@ -480,7 +539,8 @@ function RiverChat({
             new Date().toISOString(),
           createdAtMs:
             Number(messaggio.createdAtMs) || Date.now(),
-          authorId: messaggio.authorId || "anonimo"
+          authorId: messaggio.authorId || "anonimo",
+          nickname: messaggio.nickname || ""
         },
         { merge: true }
       ).catch((erroreMemoria) => {
@@ -777,10 +837,53 @@ function RiverChat({
     }
   };
 
+  const alternaCampanella = async () => {
+    if (!user?.uid || campanellaInCorso) {
+      return;
+    }
+
+    const nuove = !campanella;
+    setCampanellaInCorso(true);
+    setErrore("");
+    setAvviso("");
+    setCampanella(nuove);
+
+    try {
+      const risposta = await impostaCampanellaRiverChat(
+        nuove
+      );
+      const attive = risposta?.attive === true;
+      setCampanella(attive);
+      setAvviso(
+        attive
+          ? "🔔 Campanella accesa: ricevi le notifiche dalla chat temporanea."
+          : "🔕 Campanella spenta: non ricevi notifiche dalla chat temporanea."
+      );
+    } catch (erroreCampanella) {
+      console.error(
+        "Campanella chat temporanea non cambiata:",
+        erroreCampanella
+      );
+      setCampanella(!nuove);
+      setErrore(
+        "Non è stato possibile cambiare la campanella."
+      );
+    } finally {
+      setCampanellaInCorso(false);
+    }
+  };
+
   const piena = visibili.length >= SOGLIA_PIENA;
 
   const inviaMessaggio = async (evento) => {
     evento.preventDefault();
+
+    if (!user?.uid) {
+      setErrore(
+        "Accedi per scrivere nella chat temporanea."
+      );
+      return;
+    }
 
     const pulito = testo.trim().slice(0, CARATTERI_MASSIMI);
 
@@ -825,7 +928,8 @@ function RiverChat({
       text: pulito,
       createdAt: new Date(adessoInvio).toISOString(),
       createdAtMs: adessoInvio,
-      authorId: user?.uid || "anonimo",
+      authorId: user.uid,
+      nickname: nicknameUtente,
       _pending: true
     };
 
@@ -849,7 +953,8 @@ function RiverChat({
           text: pulito,
           createdAt: new Date(adessoInvio).toISOString(),
           createdAtMs: adessoInvio,
-          authorId: user?.uid || "anonimo",
+          authorId: user.uid,
+          nickname: nicknameUtente,
           clientId: clientIdRef.current,
           clientMsgId: idLocale
         }
@@ -866,10 +971,19 @@ function RiverChat({
       registraEvento({
         azione: "Foglia nel fiume",
         dettaglio: pulito,
-        autore: user?.uid ? "Utente registrato" : "Ospite",
-        autoreId: user?.uid || "anonimo",
+        autore: nicknameUtente,
+        autoreId: user.uid,
         categoria: "fiume"
       });
+
+      notificaRiverChat(creato.id).catch(
+        (erroreNotifica) => {
+          console.warn(
+            "Notifica della chat temporanea non inviata:",
+            erroreNotifica
+          );
+        }
+      );
 
       /*
        * La foglia entra anche nell'archivio che legge solo l'admin:
@@ -884,7 +998,8 @@ function RiverChat({
           tipo: "foglia",
           createdAt: new Date(adessoInvio).toISOString(),
           createdAtMs: adessoInvio,
-          authorId: user?.uid || "anonimo"
+          authorId: user.uid,
+          nickname: nicknameUtente
         },
         { merge: true }
       ).catch((erroreMemoria) => {
@@ -904,7 +1019,7 @@ function RiverChat({
             (voce) => voce.clientMsgId !== idLocale
           )
         );
-      }, 12000);
+      }, DURATA + 5000);
 
       /* La foglia si toglie dal fiume appena supera la foce. */
       window.setTimeout(() => {
@@ -936,6 +1051,13 @@ function RiverChat({
    */
   const inviaAppuntamento = async (evento) => {
     evento.preventDefault();
+
+    if (!user?.uid) {
+      setErrore(
+        "Accedi per usare la chat temporanea."
+      );
+      return;
+    }
 
     if (invio) {
       return;
@@ -973,7 +1095,8 @@ function RiverChat({
           appuntamento: new Date(quando).toISOString(),
           createdAt: new Date(adessoInvio).toISOString(),
           createdAtMs: adessoInvio,
-          authorId: user?.uid || "anonimo",
+          authorId: user.uid,
+          nickname: nicknameUtente,
           clientId: clientIdRef.current
         }
       );
@@ -981,8 +1104,8 @@ function RiverChat({
       registraEvento({
         azione: "Appuntamento nel fiume",
         dettaglio: etichetta,
-        autore: user?.uid ? "Utente registrato" : "Ospite",
-        autoreId: user?.uid || "anonimo",
+        autore: nicknameUtente,
+        autoreId: user.uid,
         categoria: "fiume"
       });
 
@@ -1159,9 +1282,31 @@ function RiverChat({
                       ? "messaggio attivo"
                       : "messaggi attivi"
                   }`}{" "}
-              · durano 10 secondi
+              · durano 10 minuti
             </span>
           </div>
+
+          <button
+            type="button"
+            className={`chat-wa-icona chat-wa-campanella${
+              campanella ? " is-attiva" : ""
+            }`}
+            aria-label={
+              campanella
+                ? "Spegni le notifiche della chat temporanea"
+                : "Accendi le notifiche della chat temporanea"
+            }
+            aria-pressed={campanella}
+            title={
+              campanella
+                ? "Notifiche accese"
+                : "Ricevi le notifiche"
+            }
+            disabled={campanellaInCorso || !user}
+            onClick={alternaCampanella}
+          >
+            {campanella ? "🔔" : "🔕"}
+          </button>
 
           {isAdmin && (
             <button
@@ -1257,9 +1402,8 @@ function RiverChat({
               0,
               (DURATA - messaggio.eta) / 1000
             );
-            const restano = Math.max(
-              0,
-              Math.ceil(restanoSecondi)
+            const restano = formattaRestanti(
+              restanoSecondi
             );
             const frazione = Math.max(
               0,
@@ -1283,6 +1427,11 @@ function RiverChat({
                 }`}
               >
                 <div className="chat-wa-bolla">
+                  {!mio && (
+                    <strong className="chat-wa-autore">
+                      {nomeAutore(messaggio)}
+                    </strong>
+                  )}
                   <span className="chat-wa-testo">
                     {messaggio.text}
                   </span>
@@ -1533,7 +1682,7 @@ function RiverChat({
                         <span className="river-memoria-autore">
                           {voce.authorId &&
                           voce.authorId !== "anonimo"
-                            ? "👤 Utente registrato"
+                            ? `👤 ${nomeAutore(voce)}`
                             : "🕶️ Ospite"}
                           {voce.tipo === "appuntamento"
                             ? " · ⏱️ timer"
@@ -1620,12 +1769,37 @@ function RiverChat({
           }}
         >
           <span className="river-eyebrow">
-            Messaggi effimeri · 10 secondi
+            Messaggi effimeri · 10 minuti
           </span>
           <h2>🛰️ Chat temporanea</h2>
         </div>
 
         <div className="river-head-azioni">
+          {user && (
+            <button
+              type="button"
+              className={`river-suono river-campanella${
+                campanella ? " is-on" : ""
+              }`}
+              onClick={(evento) => {
+                evento.stopPropagation();
+                setCompressa(false);
+                alternaCampanella();
+              }}
+              aria-pressed={campanella}
+              title={
+                campanella
+                  ? "Spegni le notifiche della chat temporanea"
+                  : "Ricevi le notifiche della chat temporanea"
+              }
+            >
+              {campanella ? "🔔" : "🔕"}
+              <span className="river-suono-testo">
+                {campanella ? "Avvisi on" : "Avvisi"}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             className={`river-suono${suono ? " is-on" : ""}`}
@@ -1652,7 +1826,7 @@ function RiverChat({
               piena ? " is-piena" : ""
             }`}
           >
-            {piena ? "⚡ Carico" : "⏳ 10s"}
+            {piena ? "⚡ Carico" : "⏳ 10m"}
           </span>
 
           {!espansa && (
@@ -1938,7 +2112,7 @@ function RiverChat({
         </span>
 
         <span className="river-nota">
-          Anonimi · dieci secondi online
+          Nickname · dieci minuti online
         </span>
       </div>
 
@@ -2009,7 +2183,7 @@ function RiverChat({
                         <span className="river-memoria-autore">
                           {voce.authorId &&
                           voce.authorId !== "anonimo"
-                            ? "👤 Utente registrato"
+                            ? `👤 ${nomeAutore(voce)}`
                             : "🕶️ Ospite"}
                           {voce.tipo === "appuntamento"
                             ? " · ⏱️ timer"

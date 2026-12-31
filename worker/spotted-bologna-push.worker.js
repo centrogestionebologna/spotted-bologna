@@ -8702,6 +8702,39 @@ async function verificaRuoloRichiesta(
   return { uid: identita.uid, profilo, idToken };
 }
 
+/*
+ * Verifica solo che chi chiama abbia un account valido. Serve agli
+ * utenti registrati: niente ruoli particolari.
+ */
+async function verificaUtenteRichiesta(request, env) {
+  const idToken = leggiBearerToken(request);
+
+  if (!idToken) {
+    return {
+      errore: {
+        messaggio: "Token Firebase Authentication mancante.",
+        stato: 401
+      }
+    };
+  }
+
+  const identita = await verificaFirebaseIdToken(
+    idToken,
+    env
+  );
+  const profilo = await recuperaUtenteFirestore(
+    identita.uid,
+    idToken,
+    env
+  ).catch(() => null);
+
+  return {
+    uid: identita.uid,
+    profilo: profilo || { uid: identita.uid },
+    idToken
+  };
+}
+
 /* ------------------------------------------------------------------ *
  * Recupero delle notifiche non partite
  * ------------------------------------------------------------------ */
@@ -26174,6 +26207,312 @@ if (
             error:
               errore.message ||
               "Errore durante il fissaggio del messaggio."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat temporanea: la campanella dell'utente. Senza "attive"
+     * restituisce lo stato; con true/false lo salva. La preferenza
+     * vive in riverPrefs/{uid}, letta solo dal Worker.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/river/campanella"
+    ) {
+      try {
+        const controllo = await verificaUtenteRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const percorso =
+          `riverPrefs/${encodeURIComponent(controllo.uid)}`;
+        let attive = false;
+
+        if (typeof corpo.attive === "boolean") {
+          attive = corpo.attive;
+
+          await scriviDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso,
+            fields: {
+              attive: { booleanValue: attive },
+              aggiornatoIl: {
+                stringValue: new Date().toISOString()
+              }
+            },
+            campiAggiornati: ["attive", "aggiornatoIl"]
+          });
+        } else {
+          const documento =
+            await leggiDocumentoConServiceAccount({
+              env,
+              accessToken,
+              percorso
+            }).catch(() => null);
+
+          attive =
+            valoreFirestore(documento?.fields?.attive) ===
+            true;
+        }
+
+        return rispostaJson(
+          { success: true, attive },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /river/campanella:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante il salvataggio della campanella."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
+     * Chat temporanea: avvisa con una notifica e una push chi ha
+     * acceso la campanella, tranne chi ha scritto il messaggio.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/river/notifica"
+    ) {
+      try {
+        const controllo = await verificaUtenteRichiesta(
+          request,
+          env
+        );
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const messageId = idSicuroChat(corpo.messageId);
+
+        if (!messageId) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Messaggio non valido."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const documento =
+          await leggiDocumentoConServiceAccount({
+            env,
+            accessToken,
+            percorso:
+              `riverMessages/${encodeURIComponent(messageId)}`
+          }).catch(() => null);
+
+        if (!documento) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Messaggio non trovato."
+            },
+            404,
+            origin,
+            env
+          );
+        }
+
+        const campi = documento.fields || {};
+        const autoreId = String(
+          valoreFirestore(campi.authorId) || ""
+        );
+
+        if (autoreId && autoreId !== controllo.uid) {
+          return rispostaJson(
+            {
+              success: false,
+              error:
+                "Solo chi ha scritto il messaggio può inviarne la notifica."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
+        const testo = String(
+          valoreFirestore(campi.text) || ""
+        )
+          .trim()
+          .slice(0, 200);
+
+        if (!testo) {
+          return rispostaJson(
+            {
+              success: true,
+              destinatari: 0,
+              notificate: 0,
+              pushInviate: 0,
+              pushFallite: 0
+            },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const nickname =
+          String(
+            valoreFirestore(campi.nickname) ||
+              controllo.profilo?.nickname ||
+              "Utente"
+          )
+            .trim()
+            .slice(0, 60) || "Utente";
+        const preferenze =
+          await leggiCollezioneConServiceAccount({
+            env,
+            accessToken,
+            percorso: "riverPrefs"
+          }).catch(() => []);
+        const titolo = "🛰️ Chat temporanea";
+        const corpoNotifica = `${nickname}: ${testo}`;
+        let destinatari = 0;
+        let notificate = 0;
+        let pushInviate = 0;
+        let pushFallite = 0;
+
+        for (const preferenza of preferenze) {
+          if (destinatari >= 200) break;
+
+          const uid = String(preferenza.name || "")
+            .split("/")
+            .pop();
+
+          if (
+            !uid ||
+            uid === controllo.uid ||
+            valoreFirestore(preferenza.fields?.attive) !==
+              true
+          ) {
+            continue;
+          }
+
+          destinatari += 1;
+          const notificationId = `river_${messageId}_${uid}`;
+
+          try {
+            const notifica = await creaNotificaInterna({
+              env,
+              accessToken,
+              userId: uid,
+              type: "riverChat",
+              title: titolo,
+              body: corpoNotifica,
+              notificationId
+            });
+
+            if (!notifica) continue;
+
+            notificate += 1;
+
+            const push = await inviaPushAUtente({
+              env,
+              accessToken,
+              recipientUserId: uid,
+              title: titolo,
+              body: corpoNotifica,
+              url: "/",
+              notificationId
+            });
+
+            pushInviate += Number(push.sent) || 0;
+            pushFallite += Number(push.failed) || 0;
+          } catch (erroreNotifica) {
+            console.error(
+              "Notifica chat temporanea non inviata a",
+              uid,
+              erroreNotifica
+            );
+          }
+        }
+
+        return rispostaJson(
+          {
+            success: true,
+            destinatari,
+            notificate,
+            pushInviate,
+            pushFallite
+          },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /river/notifica:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la notifica della chat temporanea."
           },
           500,
           origin,

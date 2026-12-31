@@ -12,11 +12,20 @@ import { db } from "../firebase";
 
 /*
  * La finestra della chat temporanea: resta sempre visibile nel Direct
- * e mostra gli ultimi messaggi ancora online. Un tocco apre la chat
- * completa in un pop up a tutto schermo.
+ * e mostra gli ultimi messaggi ancora online, dal piu' vecchio al piu'
+ * recente come su WhatsApp. Un tocco apre la chat completa in un pop
+ * up a tutto schermo.
  */
-const DURATA = 10000;
+const DURATA = 10 * 60 * 1000;
 const MASSIMO_RIGHE = 3;
+
+const formattaRestanti = (secondi) => {
+  const totale = Math.max(0, Math.ceil(Number(secondi) || 0));
+  const minuti = Math.floor(totale / 60);
+  const resto = String(totale % 60).padStart(2, "0");
+
+  return `${minuti}:${resto}`;
+};
 
 function ChatTemporaneaFinestra({ onApri }) {
   const [messaggi, setMessaggi] = useState([]);
@@ -26,7 +35,7 @@ function ChatTemporaneaFinestra({ onApri }) {
     const messaggiQuery = query(
       collection(db, "riverMessages"),
       orderBy("createdAtMs", "desc"),
-      limit(20)
+      limit(40)
     );
 
     return onSnapshot(
@@ -70,6 +79,11 @@ function ChatTemporaneaFinestra({ onApri }) {
     return adesso - natoIl < DURATA;
   });
 
+  /* Gli ultimi tre, dal piu' vecchio al piu' recente. */
+  const righe = attivi
+    .slice(0, MASSIMO_RIGHE)
+    .reverse();
+
   return (
     <button
       type="button"
@@ -96,14 +110,11 @@ function ChatTemporaneaFinestra({ onApri }) {
       </span>
 
       <span className="chat-temporanea-righe">
-        {attivi.slice(0, MASSIMO_RIGHE).map((messaggio) => {
-          const restano = Math.max(
-            0,
-            Math.ceil(
-              (DURATA -
-                (adesso - Number(messaggio.createdAtMs))) /
-                1000
-            )
+        {righe.map((messaggio) => {
+          const restano = formattaRestanti(
+            (DURATA -
+              (adesso - Number(messaggio.createdAtMs))) /
+              1000
           );
 
           return (
@@ -118,12 +129,17 @@ function ChatTemporaneaFinestra({ onApri }) {
                 ⚡
               </span>
 
+              <span className="chat-temporanea-autore">
+                {String(messaggio.nickname || "").trim() ||
+                  "Utente"}
+              </span>
+
               <span className="chat-temporanea-testo">
                 {messaggio.text}
               </span>
 
               <span className="chat-temporanea-secondi">
-                {restano}s
+                {restano}
               </span>
             </span>
           );
@@ -132,7 +148,7 @@ function ChatTemporaneaFinestra({ onApri }) {
         {attivi.length === 0 && (
           <span className="chat-temporanea-riga is-vuota">
             Nessun dato in transito · ogni messaggio resta 10
-            secondi
+            minuti
           </span>
         )}
       </span>

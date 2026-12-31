@@ -126,6 +126,25 @@ export const statisticheServizi = async () => {
   return eseguiRichiestaWorker("/usage-servizi", {});
 };
 
+/* Chat temporanea: campanella e avviso dei nuovi messaggi. */
+export const leggiCampanellaRiverChat = async () => {
+  return eseguiRichiestaWorker("/river/campanella", {});
+};
+
+export const impostaCampanellaRiverChat = async (
+  attive
+) => {
+  return eseguiRichiestaWorker("/river/campanella", {
+    attive: Boolean(attive)
+  });
+};
+
+export const notificaRiverChat = async (messageId) => {
+  return eseguiRichiestaWorker("/river/notifica", {
+    messageId: String(messageId || "")
+  });
+};
+
 export const notificaNuovoPending = async (
   pendingPostId
 ) => {
