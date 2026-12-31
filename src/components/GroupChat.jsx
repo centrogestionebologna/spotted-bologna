@@ -14,6 +14,7 @@ import {
 } from "../datiSql";
 
 import ProfiloUtenteChat from "./ProfiloUtenteChat";
+import { AFFITTO_CHAT_URL } from "../utils/chatAffitto";
 import { comprimiImmagine } from "../utils/comprimiImmagine";
 import {
   TEMA_CHAT_DEFAULT,
@@ -1382,25 +1383,31 @@ function GroupChat({
                     </span>
                   )}
 
-                  {!mio && messaggio.nickname && (
-                    <button
-                      type="button"
-                      className="chat-autore chat-autore-btn"
-                      title="Vedi profilo"
-                      onClick={(evento) => {
-                        evento.stopPropagation();
-                        setProfiloAperto({
-                          uid: messaggio.userId,
-                          nickname: messaggio.nickname
-                        });
-                      }}
-                      onKeyDown={(evento) =>
-                        evento.stopPropagation()
-                      }
-                    >
-                      {messaggio.nickname}
-                    </button>
-                  )}
+                  {!mio &&
+                    messaggio.nickname &&
+                    (messaggio.origin === "affitto" ? (
+                      <span className="chat-autore">
+                        {messaggio.nickname}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="chat-autore chat-autore-btn"
+                        title="Vedi profilo"
+                        onClick={(evento) => {
+                          evento.stopPropagation();
+                          setProfiloAperto({
+                            uid: messaggio.userId,
+                            nickname: messaggio.nickname
+                          });
+                        }}
+                        onKeyDown={(evento) =>
+                          evento.stopPropagation()
+                        }
+                      >
+                        {messaggio.nickname}
+                      </button>
+                    ))}
 
                   {fotoVisibile && !fotoSingola && (
                     <button
@@ -1479,6 +1486,25 @@ function GroupChat({
                     <span className="chat-testo">
                       {messaggio.text}
                     </span>
+                  )}
+
+                  {messaggio.origin === "affitto" && (
+                    <a
+                      className="chat-contatta"
+                      href={
+                        messaggio.originUrl || AFFITTO_CHAT_URL
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(evento) =>
+                        evento.stopPropagation()
+                      }
+                      onKeyDown={(evento) =>
+                        evento.stopPropagation()
+                      }
+                    >
+                      CONTATTA
+                    </a>
                   )}
 
                   <span className="chat-ora">

@@ -21,6 +21,7 @@ import GroupChat from "./components/GroupChat";
 import ChatTemporaneaFinestra from "./components/ChatTemporaneaFinestra";
 import DesktopNav from "./components/DesktopNav";
 import { creaImmagineSpotted } from "./utils/immagineSpotted";
+import { GRUPPO_AFFITTO_ID } from "./utils/chatAffitto";
 import { caricaVideo, eVideo } from "./utils/video";
 import { esportaJpeg } from "./utils/esportaJpeg";
 import { creaCaptionInstagram } from "./utils/captionInstagram";
@@ -697,6 +698,18 @@ const [gruppiIscritti, setGruppiIscritti] = useState({});
 
 const [gruppoChatAperto, setGruppoChatAperto] =
   useState(null);
+
+/* Link diretto dalla chat di Affitto Bologna. */
+const [chatDaLink, setChatDaLink] = useState(() => {
+  try {
+    return (
+      new URLSearchParams(window.location.search).get("chat") ||
+      ""
+    );
+  } catch (errore) {
+    return "";
+  }
+});
 
 
   const [isAdmin, setIsAdmin] = useState(false);
@@ -6699,6 +6712,46 @@ useEffect(() => {
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
 }, [gruppi, user?.uid]);
+
+/*
+ * Chi arriva da Affitto Bologna con ?chat=affitto-bologna apre
+ * direttamente il gruppo AFFITTO BOLOGNA (o la sua schermata di
+ * ingresso, se non è ancora membro).
+ */
+useEffect(() => {
+  if (!chatDaLink || !user || !savedNickname || onboardingInCorso) {
+    return;
+  }
+
+  const gruppo = gruppi.find(
+    (voce) =>
+      String(voce.id) === GRUPPO_AFFITTO_ID ||
+      /^affitto\s+bologna$/i.test(String(voce.name || "").trim())
+  );
+
+  if (!gruppo) return;
+
+  setGruppoChatAperto(gruppo);
+  setChatDaLink("");
+
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("chat");
+    window.history.replaceState(
+      {},
+      "",
+      url.pathname + url.search + url.hash
+    );
+  } catch (errore) {
+    console.warn("Indirizzo chat non aggiornato:", errore);
+  }
+}, [
+  chatDaLink,
+  user,
+  savedNickname,
+  onboardingInCorso,
+  gruppi
+]);
 
 useEffect(() => {
 

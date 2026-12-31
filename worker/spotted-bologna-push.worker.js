@@ -4163,6 +4163,60 @@ async function recuperaMembriGruppo({
 }
 
 /*
+ * Ponte con la chat del sito Affitto Bologna: i messaggi del gruppo
+ * AFFITTO BOLOGNA vengono copiati nella chat globale dell'altro sito
+ * e viceversa. Il segreto condiviso protegge l'endpoint interno.
+ */
+const AFFITTO_BOLOGNA_GROUP_ID = "uvMXfqY06nsB7PLCAg7l";
+const AFFITTO_BOLOGNA_CHAT_URL =
+  "https://affitto-bologna.centrogestionebologna.workers.dev/chat";
+const AFFITTO_BRIDGE_URL =
+  "https://affitto-bologna-push.centrogestionebologna.workers.dev/bridge/da-spotted";
+
+async function inoltraMessaggioSpottedAdAffitto({
+  env,
+  id,
+  nickname,
+  userId,
+  text,
+  createdAt,
+  photo
+}) {
+  if (!env.AFFITTO_BRIDGE_SECRET) return;
+
+  try {
+    const risposta = await fetch(AFFITTO_BRIDGE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-affitto-bridge-secret": env.AFFITTO_BRIDGE_SECRET
+      },
+      body: JSON.stringify({
+        id,
+        nickname,
+        userId,
+        text,
+        createdAt,
+        photo: photo || ""
+      }),
+      signal: AbortSignal.timeout(6000)
+    });
+
+    if (!risposta.ok) {
+      console.warn(
+        "Messaggio non inoltrato ad Affitto Bologna: HTTP",
+        risposta.status
+      );
+    }
+  } catch (errore) {
+    console.warn(
+      "Messaggio non inoltrato ad Affitto Bologna:",
+      errore?.message || errore
+    );
+  }
+}
+
+/*
  * Nome della chat: per i gruppi interni arriva dalla proposta,
  * per i gruppi permanenti dalla tabella groups.
  */
@@ -18666,6 +18720,169 @@ export default {
       new URL(request.url);
 
     /*
+     * Ponte dalla chat di Affitto Bologna: copia un messaggio nel gruppo
+     * AFFITTO BOLOGNA di Spotted e avvisa i membri del gruppo.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/affitto-chat/mirror"
+    ) {
+      try {
+        const chiave =
+          request.headers.get("x-affitto-bridge-secret") || "";
+
+        if (
+          !env.AFFITTO_BRIDGE_SECRET ||
+          chiave !== env.AFFITTO_BRIDGE_SECRET
+        ) {
+          return rispostaJson(
+            { success: false, error: "Non autorizzato." },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const idAffitto = String(corpo.id || "").trim();
+        const testo = String(corpo.text || "").trim().slice(0, 1000);
+        const senderId = String(corpo.senderId || "")
+          .trim()
+          .slice(0, 80);
+        const senderName =
+          String(corpo.senderName || "Utente Affitto Bologna")
+            .trim()
+            .slice(0, 60) || "Utente Affitto Bologna";
+        const dataCreazione = new Date(
+          String(corpo.createdAt || "")
+        );
+        const createdAt = Number.isNaN(dataCreazione.getTime())
+          ? new Date().toISOString()
+          : dataCreazione.toISOString();
+        const fotoGrezza = String(corpo.photo || "");
+        const fotoValida =
+          /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(
+            fotoGrezza
+          ) && fotoGrezza.length <= 700000
+            ? fotoGrezza
+            : "";
+
+        if (
+          !/^[A-Za-z0-9_-]{1,80}$/.test(idAffitto) ||
+          (!testo && !fotoValida)
+        ) {
+          return rispostaJson(
+            { success: false, error: "Messaggio non valido." },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const docId = `aff-${idAffitto}`;
+        const percorso =
+          `groupChats/${AFFITTO_BOLOGNA_GROUP_ID}` +
+          `/messages/${docId}`;
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const esistente = await leggiDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso
+        }).catch(() => null);
+
+        if (esistente) {
+          return rispostaJson(
+            { success: true, duplicate: true, id: docId },
+            200,
+            origin,
+            env
+          );
+        }
+
+        const fields = {
+          postId: { stringValue: AFFITTO_BOLOGNA_GROUP_ID },
+          userId: {
+            stringValue: `affitto:${senderId || "ospite"}`
+          },
+          nickname: { stringValue: senderName },
+          text: { stringValue: testo || "📷 Foto" },
+          createdAt: { stringValue: createdAt },
+          origin: { stringValue: "affitto" },
+          originMessageId: { stringValue: idAffitto },
+          originUrl: {
+            stringValue: AFFITTO_BOLOGNA_CHAT_URL
+          },
+          clientId: { stringValue: `affitto-${idAffitto}` }
+        };
+
+        if (fotoValida) {
+          fields.photo = { stringValue: fotoValida };
+          fields.photoExpiresAt = {
+            stringValue: new Date(
+              Date.parse(createdAt) + 7 * 24 * 60 * 60 * 1000
+            ).toISOString()
+          };
+        }
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso,
+          fields
+        });
+
+        try {
+          await notificaChatGruppo({
+            env,
+            accessToken,
+            attore: {
+              uid: `affitto:${senderId || "ospite"}`
+            },
+            postId: AFFITTO_BOLOGNA_GROUP_ID,
+            eventId: docId,
+            tipo: "messaggio",
+            nome: senderName,
+            conteggio: 1
+          });
+        } catch (erroreNotifica) {
+          console.warn(
+            "Messaggio di Affitto copiato, notifica non inviata:",
+            erroreNotifica?.message || erroreNotifica
+          );
+        }
+
+        return rispostaJson(
+          { success: true, id: docId },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /affitto-chat/mirror:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante la copia del messaggio."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Endpoint pubblico di controllo.
      */
     if (
@@ -24993,6 +25210,28 @@ if (
         const messageId = String(creato?.name || "")
           .split("/")
           .pop();
+
+        /* Solo il gruppo AFFITTO BOLOGNA viaggia anche sull'altro sito. */
+        if (
+          groupId === AFFITTO_BOLOGNA_GROUP_ID &&
+          tipo === "messaggio"
+        ) {
+          const inoltro = inoltraMessaggioSpottedAdAffitto({
+            env,
+            id: messageId,
+            nickname,
+            userId: identita.uid,
+            text: fields.text?.stringValue || "",
+            createdAt: adesso,
+            photo: fields.photo?.stringValue || ""
+          });
+
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(inoltro);
+          } else {
+            await inoltro;
+          }
+        }
 
         return rispostaJson(
           {
