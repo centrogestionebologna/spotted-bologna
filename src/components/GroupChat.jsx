@@ -67,6 +67,17 @@ const EMOJI = [
 const nuovoIdInvio = () =>
   `m-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
+/*
+ * Solo gli annunci inseriti dal sistema hanno il tasto CONTATTA.
+ * I messaggi normali degli utenti di Affitto Bologna no.
+ */
+const eAnnuncioAffitto = (messaggio) =>
+  messaggio?.origin === "affitto" &&
+  (messaggio.type === "listing" ||
+    Boolean(messaggio.listingId) ||
+    (messaggio.nickname === "Affitto Bologna" &&
+      messaggio.userId === "affitto:ospite"));
+
 const oraMessaggio = (valore) => {
   const data = new Date(valore);
 
@@ -925,23 +936,15 @@ function GroupChat({
     setErrore("");
 
     try {
-      if (!eMio(messaggio)) {
-        /* Il messaggio altrui lo elimina il Worker, che controlla il ruolo. */
-        await eliminaMessaggioGruppoChat({
-          groupId: group.id,
-          messageId: messaggio.id
-        });
-      } else {
-        await deleteDoc(
-          doc(
-            db,
-            "groupChats",
-            group.id,
-            "messages",
-            messaggio.id
-          )
-        );
-      }
+      /*
+       * Il Worker cancella il messaggio (controllando autore o ruolo)
+       * e, nel gruppo AFFITTO BOLOGNA, copia l'eliminazione anche
+       * nella chat dell'altro sito.
+       */
+      await eliminaMessaggioGruppoChat({
+        groupId: group.id,
+        messageId: messaggio.id
+      });
 
       setAzioneId(null);
     } catch (erroreElimina) {
@@ -1677,7 +1680,7 @@ function GroupChat({
                     </span>
                   )}
 
-                  {messaggio.origin === "affitto" && (
+                  {eAnnuncioAffitto(messaggio) && (
                     <a
                       className="chat-contatta"
                       href={

@@ -4217,6 +4217,99 @@ async function inoltraMessaggioSpottedAdAffitto({
 }
 
 /*
+ * Eliminazione di un messaggio copiato dalla chat di Affitto:
+ * arriva con il segreto del ponte e cancella la copia in Spotted.
+ * Prova prima "aff-<id>" (messaggio nato su Affitto), poi l'id
+ * diretto (messaggio nato su Spotted e cancellato dall'altra chat).
+ */
+async function eliminaMessaggioMirrorAffitto({
+  env,
+  accessToken,
+  id
+}) {
+  const idPulito = String(id || "").trim();
+
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(idPulito)) {
+    return { errore: "Messaggio non valido." };
+  }
+
+  const percorsi = [
+    `groupChats/${AFFITTO_BOLOGNA_GROUP_ID}` +
+      `/messages/aff-${idPulito}`,
+    `groupChats/${AFFITTO_BOLOGNA_GROUP_ID}` +
+      `/messages/${idPulito}`
+  ];
+
+  for (const percorso of percorsi) {
+    const documento = await leggiDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso
+    }).catch(() => null);
+
+    if (!documento) continue;
+
+    await eliminaDocumentoConServiceAccount({
+      env,
+      accessToken,
+      percorso
+    });
+
+    return { deleted: true };
+  }
+
+  return { deleted: false };
+}
+
+/*
+ * Se in Spotted viene eliminato un messaggio del gruppo AFFITTO
+ * BOLOGNA, l'eliminazione parte anche verso la chat di Affitto.
+ */
+async function inoltraEliminazioneSpottedAdAffitto({
+  env,
+  id,
+  origin,
+  originMessageId
+}) {
+  if (!env.AFFITTO_BRIDGE_SECRET) return;
+
+  const daAffitto = origin === "affitto";
+  const idDaEliminare = daAffitto
+    ? String(originMessageId || "").trim()
+    : String(id || "").trim();
+
+  if (!idDaEliminare) return;
+
+  try {
+    const risposta = await fetch(AFFITTO_BRIDGE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-affitto-bridge-secret": env.AFFITTO_BRIDGE_SECRET
+      },
+      body: JSON.stringify({
+        action: "delete",
+        id: idDaEliminare,
+        origin: daAffitto ? "affitto" : "spotted"
+      }),
+      signal: AbortSignal.timeout(6000)
+    });
+
+    if (!risposta.ok) {
+      console.warn(
+        "Eliminazione non inoltrata ad Affitto Bologna: HTTP",
+        risposta.status
+      );
+    }
+  } catch (errore) {
+    console.warn(
+      "Eliminazione non inoltrata ad Affitto Bologna:",
+      errore?.message || errore
+    );
+  }
+}
+
+/*
  * Nome della chat: per i gruppi interni arriva dalla proposta,
  * per i gruppi permanenti dalla tabella groups.
  */
@@ -4259,6 +4352,8 @@ async function notificaChatGruppo({
   attore,
   postId,
   eventId,
+  eventIdNotifica = eventId,
+  testoNotifica = "",
   tipo,
   nome,
   conteggio = 1
@@ -4271,7 +4366,9 @@ async function notificaChatGruppo({
 
   let testo = "";
 
-  if (tipo === "ingresso") {
+  if (testoNotifica) {
+    testo = String(testoNotifica).slice(0, 240);
+  } else if (tipo === "ingresso") {
     testo = `${String(nome || "Un utente").slice(
       0,
       60
@@ -4355,7 +4452,7 @@ async function notificaChatGruppo({
 
   for (const uid of destinatari.keys()) {
     const notificationId =
-      `groupchat_${postId}_${eventId}_${uid}`;
+      `groupchat_${postId}_${eventIdNotifica}_${uid}`;
 
     try {
       const notifica = await creaNotificaInterna({
@@ -19916,6 +20013,78 @@ export default {
       new URL(request.url);
 
     /*
+     * Ponte dalla chat di Affitto Bologna: elimina in Spotted un
+     * messaggio cancellato nell'altra chat.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/affitto-chat/elimina"
+    ) {
+      try {
+        const chiave =
+          request.headers.get("x-affitto-bridge-secret") || "";
+
+        if (
+          !env.AFFITTO_BRIDGE_SECRET ||
+          chiave !== env.AFFITTO_BRIDGE_SECRET
+        ) {
+          return rispostaJson(
+            { success: false, error: "Non autorizzato." },
+            401,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+        const risultato = await eliminaMessaggioMirrorAffitto({
+          env,
+          accessToken,
+          id: corpo.originMessageId || corpo.id
+        });
+
+        if (risultato.errore) {
+          return rispostaJson(
+            { success: false, error: risultato.errore },
+            400,
+            origin,
+            env
+          );
+        }
+
+        return rispostaJson(
+          { success: true, deleted: risultato.deleted },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /affitto-chat/elimina:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante l'eliminazione del messaggio."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Ponte dalla chat di Affitto Bologna: copia un messaggio nel gruppo
      * AFFITTO BOLOGNA di Spotted e avvisa i membri del gruppo.
      */
@@ -19940,6 +20109,45 @@ export default {
         }
 
         const corpo = await request.json().catch(() => ({}));
+        const azione = String(corpo.action || "")
+          .trim()
+          .toLowerCase();
+
+        if (
+          azione === "delete" ||
+          azione === "elimina" ||
+          corpo.deleted === true ||
+          corpo.eliminato === true
+        ) {
+          const serviceAccount = JSON.parse(
+            env.FIREBASE_SERVICE_ACCOUNT
+          );
+          const accessToken = await ottieniAccessToken(
+            serviceAccount
+          );
+          const risultato = await eliminaMessaggioMirrorAffitto({
+            env,
+            accessToken,
+            id: corpo.originMessageId || corpo.id
+          });
+
+          if (risultato.errore) {
+            return rispostaJson(
+              { success: false, error: risultato.errore },
+              400,
+              origin,
+              env
+            );
+          }
+
+          return rispostaJson(
+            { success: true, deleted: risultato.deleted },
+            200,
+            origin,
+            env
+          );
+        }
+
         const idAffitto = String(corpo.id || "").trim();
         const testo = String(corpo.text || "").trim().slice(0, 1000);
         const senderId = String(corpo.senderId || "")
@@ -19949,6 +20157,25 @@ export default {
           String(corpo.senderName || "Utente Affitto Bologna")
             .trim()
             .slice(0, 60) || "Utente Affitto Bologna";
+        const tipoMessaggio = String(corpo.type || "")
+          .trim()
+          .toLowerCase();
+        const listingId = /^[A-Za-z0-9_-]{1,120}$/.test(
+          String(corpo.listingId || "").trim()
+        )
+          ? String(corpo.listingId || "").trim()
+          : "";
+        const listingType =
+          corpo.listingType === "roommateAds"
+            ? "roommateAds"
+            : corpo.listingType === "properties"
+            ? "properties"
+            : "";
+        const annuncio =
+          tipoMessaggio === "listing" ||
+          Boolean(listingId) ||
+          Boolean(listingType) ||
+          (!senderId && senderName === "Affitto Bologna");
         const dataCreazione = new Date(
           String(corpo.createdAt || "")
         );
@@ -20016,6 +20243,18 @@ export default {
           clientId: { stringValue: `affitto-${idAffitto}` }
         };
 
+        if (annuncio) {
+          fields.type = { stringValue: "listing" };
+
+          if (listingId) {
+            fields.listingId = { stringValue: listingId };
+          }
+
+          if (listingType) {
+            fields.listingType = { stringValue: listingType };
+          }
+        }
+
         if (fotoValida) {
           fields.photo = { stringValue: fotoValida };
           fields.photoExpiresAt = {
@@ -20033,6 +20272,10 @@ export default {
         });
 
         try {
+          const bucketAnnunci = Math.floor(
+            Date.parse(createdAt) / (30 * 60 * 1000)
+          );
+
           await notificaChatGruppo({
             env,
             accessToken,
@@ -20041,6 +20284,12 @@ export default {
             },
             postId: AFFITTO_BOLOGNA_GROUP_ID,
             eventId: docId,
+            eventIdNotifica: annuncio
+              ? `annunci-${bucketAnnunci}`
+              : docId,
+            testoNotifica: annuncio
+              ? "Ci sono nuovi annunci in chat"
+              : "",
             tipo: "messaggio",
             nome: senderName,
             conteggio: 1
@@ -27877,9 +28126,9 @@ if (
     }
 
     /*
-     * Chat dei gruppi: admin e moderatori eliminano anche i messaggi
-     * degli altri. Serve il Worker perché le regole Firestore non
-     * lasciano a un moderatore cancellare i messaggi altrui.
+     * Chat dei gruppi: chi scrive elimina i propri messaggi; admin e
+     * moderatori eliminano anche quelli degli altri. Il Worker copia
+     * l'eliminazione anche nella chat di Affitto Bologna.
      */
     if (
       request.method === "POST" &&
@@ -27887,11 +28136,9 @@ if (
         "/group-chat/elimina-messaggio"
     ) {
       try {
-        const controllo = await verificaRuoloRichiesta(
+        const controllo = await verificaUtenteRichiesta(
           request,
-          env,
-          ["admin", "moderatore"],
-          "Solo amministratori e moderatori possono eliminare i messaggi degli altri."
+          env
         );
 
         if (controllo.errore) {
@@ -27949,11 +28196,51 @@ if (
           );
         }
 
+        const autoreMessaggio = valoreFirestore(
+          documento.fields?.userId
+        );
+        const ruolo = String(controllo.profilo?.role || "");
+        const puoEliminare =
+          autoreMessaggio === controllo.uid ||
+          ruolo === "admin" ||
+          ruolo === "moderatore";
+
+        if (!puoEliminare) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Puoi eliminare solo i tuoi messaggi."
+            },
+            403,
+            origin,
+            env
+          );
+        }
+
         await eliminaDocumentoConServiceAccount({
           env,
           accessToken,
           percorso
         });
+
+        if (groupId === AFFITTO_BOLOGNA_GROUP_ID) {
+          const inoltro = inoltraEliminazioneSpottedAdAffitto({
+            env,
+            id: messageId,
+            origin:
+              valoreFirestore(documento.fields?.origin) || "",
+            originMessageId:
+              valoreFirestore(
+                documento.fields?.originMessageId
+              ) || ""
+          });
+
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(inoltro);
+          } else {
+            await inoltro;
+          }
+        }
 
         return rispostaJson(
           {
