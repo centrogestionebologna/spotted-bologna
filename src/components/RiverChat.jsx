@@ -224,6 +224,47 @@ const nomeAutore = (messaggio) => {
     : "Ospite";
 };
 
+const chiaveCampanella = (uid) =>
+  `spotted-fiume-campanella-${uid || ""}`;
+
+/*
+ * La scelta della campanella resta anche nel browser: quando la chat
+ * si riapre l'icona parte gia' nello stato giusto, senza cambiare
+ * immagine mentre arriva la risposta del Worker.
+ */
+const leggiCampanellaLocale = (uid) => {
+  if (!uid || typeof window === "undefined") {
+    return null;
+  }
+
+  try {
+    const valore = window.localStorage.getItem(
+      chiaveCampanella(uid)
+    );
+
+    if (valore === "1") return true;
+    if (valore === "0") return false;
+    return null;
+  } catch (errore) {
+    return null;
+  }
+};
+
+const salvaCampanellaLocale = (uid, attive) => {
+  if (!uid || typeof window === "undefined") {
+    return;
+  }
+
+  try {
+    window.localStorage.setItem(
+      chiaveCampanella(uid),
+      attive ? "1" : "0"
+    );
+  } catch (errore) {
+    /* Lo stato arriva comunque dal Worker. */
+  }
+};
+
 function RiverChat({
   user,
   nickname = "",
@@ -254,8 +295,15 @@ function RiverChat({
     useState(false);
   const [inviate, setInviate] = useState({});
   const [scrivendo, setScrivendo] = useState(false);
-  const [campanella, setCampanella] = useState(false);
+  const [campanella, setCampanella] = useState(
+    () => leggiCampanellaLocale(user?.uid) === true
+  );
+  const [campanellaPronta, setCampanellaPronta] = useState(false);
   const [campanellaInCorso, setCampanellaInCorso] = useState(false);
+  const campanellaLocale = leggiCampanellaLocale(user?.uid);
+  const campanellaAttiva = campanellaPronta
+    ? campanella
+    : campanellaLocale === true;
 
   /* La card parte compressa: il titolo apre il resto, il tocco sul
      titolo la richiude. */
@@ -344,20 +392,34 @@ function RiverChat({
 
     if (!user?.uid) {
       setCampanella(false);
+      setCampanellaPronta(true);
       return undefined;
     }
 
+    const locale = leggiCampanellaLocale(user.uid);
+
+    if (locale !== null) {
+      setCampanella(locale);
+    }
+
+    setCampanellaPronta(false);
+
     leggiCampanellaRiverChat()
       .then((risposta) => {
-        if (vivo) {
-          setCampanella(risposta?.attive === true);
-        }
+        if (!vivo) return;
+
+        const attive = risposta?.attive === true;
+        setCampanella(attive);
+        salvaCampanellaLocale(user.uid, attive);
       })
       .catch((erroreCampanella) => {
         console.warn(
           "Stato campanella chat temporanea non letto:",
           erroreCampanella
         );
+      })
+      .finally(() => {
+        if (vivo) setCampanellaPronta(true);
       });
 
     return () => {
@@ -451,12 +513,12 @@ function RiverChat({
   );
 
   /* In chat i messaggi si leggono dal piu' vecchio al piu' recente. */
-  const messaggiChat = useMemo(
-    () => [...visibili].reverse(),
-    [visibili]
-  );
+  const messaggiChat = visibili;
 
-  const ultimoMessaggioChatId = visibili[0]?.id || "";
+  const ultimoMessaggioChatId =
+    visibili.length > 0
+      ? visibili[visibili.length - 1].id
+      : "";
 
   /* La chat resta in fondo, come su WhatsApp. */
   useEffect(() => {
@@ -838,15 +900,16 @@ function RiverChat({
   };
 
   const alternaCampanella = async () => {
-    if (!user?.uid || campanellaInCorso) {
+    if (!user?.uid || campanellaInCorso || !campanellaPronta) {
       return;
     }
 
-    const nuove = !campanella;
+    const nuove = !campanellaAttiva;
     setCampanellaInCorso(true);
     setErrore("");
     setAvviso("");
     setCampanella(nuove);
+    salvaCampanellaLocale(user.uid, nuove);
 
     try {
       const risposta = await impostaCampanellaRiverChat(
@@ -854,6 +917,7 @@ function RiverChat({
       );
       const attive = risposta?.attive === true;
       setCampanella(attive);
+      salvaCampanellaLocale(user.uid, attive);
       setAvviso(
         attive
           ? "🔔 Campanella accesa: ricevi le notifiche dalla chat temporanea."
@@ -865,6 +929,7 @@ function RiverChat({
         erroreCampanella
       );
       setCampanella(!nuove);
+      salvaCampanellaLocale(user.uid, !nuove);
       setErrore(
         "Non è stato possibile cambiare la campanella."
       );
@@ -1289,23 +1354,42 @@ function RiverChat({
           <button
             type="button"
             className={`chat-wa-icona chat-wa-campanella${
-              campanella ? " is-attiva" : ""
+              campanellaAttiva ? " is-attiva" : ""
+            }${
+              !campanellaPronta && campanellaLocale === null
+                ? " is-caricamento"
+                : ""
             }`}
             aria-label={
-              campanella
+              !campanellaPronta && campanellaLocale === null
+                ? "Caricamento delle notifiche della chat temporanea"
+                : campanellaAttiva
                 ? "Spegni le notifiche della chat temporanea"
                 : "Accendi le notifiche della chat temporanea"
             }
-            aria-pressed={campanella}
+            aria-pressed={campanellaAttiva}
             title={
-              campanella
+              !campanellaPronta && campanellaLocale === null
+                ? "Controllo delle notifiche…"
+                : campanellaAttiva
                 ? "Notifiche accese"
                 : "Ricevi le notifiche"
             }
-            disabled={campanellaInCorso || !user}
+            disabled={
+              campanellaInCorso || !campanellaPronta || !user
+            }
             onClick={alternaCampanella}
           >
-            {campanella ? "🔔" : "🔕"}
+            {!campanellaPronta && campanellaLocale === null ? (
+              <span
+                className="chat-wa-campanella-attesa"
+                aria-hidden="true"
+              />
+            ) : campanellaAttiva ? (
+              "🔔"
+            ) : (
+              "🔕"
+            )}
           </button>
 
           {isAdmin && (
@@ -1427,11 +1511,9 @@ function RiverChat({
                 }`}
               >
                 <div className="chat-wa-bolla">
-                  {!mio && (
-                    <strong className="chat-wa-autore">
-                      {nomeAutore(messaggio)}
-                    </strong>
-                  )}
+                  <strong className="chat-wa-autore">
+                    {nomeAutore(messaggio)}
+                  </strong>
                   <span className="chat-wa-testo">
                     {messaggio.text}
                   </span>
@@ -1779,23 +1861,28 @@ function RiverChat({
             <button
               type="button"
               className={`river-suono river-campanella${
-                campanella ? " is-on" : ""
+                campanellaAttiva ? " is-on" : ""
               }`}
               onClick={(evento) => {
                 evento.stopPropagation();
                 setCompressa(false);
                 alternaCampanella();
               }}
-              aria-pressed={campanella}
+              aria-pressed={campanellaAttiva}
+              disabled={!campanellaPronta}
               title={
-                campanella
+                campanellaAttiva
                   ? "Spegni le notifiche della chat temporanea"
                   : "Ricevi le notifiche della chat temporanea"
               }
             >
-              {campanella ? "🔔" : "🔕"}
+              {!campanellaPronta && campanellaLocale === null
+                ? "…"
+                : campanellaAttiva
+                ? "🔔"
+                : "🔕"}
               <span className="river-suono-testo">
-                {campanella ? "Avvisi on" : "Avvisi"}
+                {campanellaAttiva ? "Avvisi on" : "Avvisi"}
               </span>
             </button>
           )}

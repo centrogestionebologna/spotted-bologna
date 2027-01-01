@@ -19600,6 +19600,28 @@ details summary {
   box-shadow: 0 0 16px rgba(250, 204, 21, 0.25);
 }
 
+.chat-wa-campanella.is-caricamento {
+  opacity: 0.75;
+}
+
+.chat-wa-campanella-attesa {
+  display: block;
+  width: 18px;
+  height: 18px;
+
+  border: 2px solid rgba(147, 197, 253, 0.3);
+  border-top-color: #7dd3fc;
+  border-radius: 50%;
+
+  animation: chat-wa-gira 0.8s linear infinite;
+}
+
+@keyframes chat-wa-gira {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .chat-wa-campanella:disabled {
   opacity: 0.5;
   cursor: default;
