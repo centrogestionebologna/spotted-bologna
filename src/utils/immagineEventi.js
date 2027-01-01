@@ -1,4 +1,6 @@
 import {
+  CATEGORIE_PREDEFINITE,
+  emojiCategoria,
   formattaDataIso,
   oggiIso,
   prossimeOccorrenze
@@ -12,7 +14,7 @@ import {
  */
 
 const FONT_TESTO =
-  '"Poppins", "Segoe UI", Arial, sans-serif';
+  '"Poppins", "Segoe UI", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
 
 /*
  * Due formati Instagram: verticale 1080x1350 (6 eventi per immagine)
@@ -24,43 +26,30 @@ const FORMATI = {
     dimensioni: "1080 × 1350",
     larghezza: 1080,
     altezza: 1350,
-    eventiPerSlide: 6,
+    eventiPerSlide: 10,
     fattoreGlow: 1,
     grigliaPasso: 90,
-    cuoreY: 78,
-    cuoreFont: 52,
-    marcaY: 120,
-    marcaFont: 30,
-    officialY: 148,
-    officialFont: 16,
-    pillolaY: 190,
-    pillolaAltezza: 48,
-    pillolaRaggio: 24,
-    pillolaFont: 22,
-    pillolaPadding: 70,
-    pillolaCentroY: 215,
-    dataY: 292,
-    dataFont: 54,
-    dataMargine: 120,
-    sottotitoloY: 326,
-    sottotitoloFont: 22,
+    intestazioneY: 88,
+    intestazioneCuoreFont: 34,
+    intestazioneMarcaFont: 30,
+    intestazioneOfficialFont: 15,
+    intestazioneDataFont: 40,
+    intestazioneDataFontMin: 22,
+    intestazioneLineaY: 118,
     margine: 58,
-    inizioRighe: 356,
-    altezzaRiga: 140,
-    spazioRiga: 9,
+    inizioRighe: 142,
+    altezzaRiga: 96,
+    spazioRiga: 8,
+    lineaRigaAltezza: 34,
     raggioRiga: 18,
-    accentoX: 12,
-    accentoY: 20,
+    accentoX: 10,
+    accentoY: 14,
     accentoLarghezza: 6,
     accentoRaggio: 3,
-    testoX: 34,
+    testoX: 32,
     testoMargine: 56,
-    localeY: 34,
-    localeFont: 27,
-    titoloY1: 67,
-    titoloY2: 97,
-    titoloFont: 26,
-    metaY: 126,
+    localeFont: 26,
+    titoloFont: 25,
     metaFont: 20,
     piedeLineaY: 1258,
     piedeTestoY: 1294,
@@ -74,43 +63,30 @@ const FORMATI = {
     dimensioni: "1080 × 1080",
     larghezza: 1080,
     altezza: 1080,
-    eventiPerSlide: 5,
+    eventiPerSlide: 10,
     fattoreGlow: 0.8,
     grigliaPasso: 72,
-    cuoreY: 52,
-    cuoreFont: 38,
-    marcaY: 80,
-    marcaFont: 21,
-    officialY: 99,
-    officialFont: 11,
-    pillolaY: 124,
-    pillolaAltezza: 36,
-    pillolaRaggio: 18,
-    pillolaFont: 16,
-    pillolaPadding: 54,
-    pillolaCentroY: 142,
-    dataY: 196,
-    dataFont: 38,
-    dataMargine: 90,
-    sottotitoloY: 222,
-    sottotitoloFont: 16,
+    intestazioneY: 64,
+    intestazioneCuoreFont: 26,
+    intestazioneMarcaFont: 23,
+    intestazioneOfficialFont: 12,
+    intestazioneDataFont: 32,
+    intestazioneDataFontMin: 18,
+    intestazioneLineaY: 88,
     margine: 44,
-    inizioRighe: 248,
-    altezzaRiga: 126,
-    spazioRiga: 8,
+    inizioRighe: 108,
+    altezzaRiga: 70,
+    spazioRiga: 6,
+    lineaRigaAltezza: 25,
     raggioRiga: 14,
-    accentoX: 10,
-    accentoY: 16,
+    accentoX: 8,
+    accentoY: 10,
     accentoLarghezza: 5,
     accentoRaggio: 3,
-    testoX: 28,
-    testoMargine: 48,
-    localeY: 28,
-    localeFont: 20,
-    titoloY1: 55,
-    titoloY2: 80,
+    testoX: 24,
+    testoMargine: 42,
+    localeFont: 19,
     titoloFont: 19,
-    metaY: 111,
     metaFont: 15,
     piedeLineaY: 936,
     piedeTestoY: 974,
@@ -375,39 +351,267 @@ const scriviSpaziato = (
   });
 };
 
-const disegnaMarca = (context, stile) => {
-  const centroX = stile.larghezza / 2;
+/* Emoji della categoria dell'evento, da mettere prima del titolo. */
+const emojiEvento = (evento) => {
+  const categorie = Array.isArray(evento?.categorie)
+    ? evento.categorie
+    : [evento?.categoria];
+
+  for (const valore of categorie) {
+    const id = normalizzaCategoria(valore);
+
+    if (!id) continue;
+
+    const diretta = emojiCategoria(id);
+
+    if (diretta && diretta !== "📍") return diretta;
+
+    const trovata = CATEGORIE_PREDEFINITE.find(
+      (categoria) =>
+        normalizzaCategoria(categoria.id) === id ||
+        normalizzaCategoria(categoria.nome) === id
+    );
+
+    if (trovata) return trovata.emoji;
+  }
+
+  return "📍";
+};
+
+/*
+ * Intestazione su una sola riga: logo a sinistra e giorno a destra.
+ * La data si rimpicciolisce se serve per restare sulla stessa riga.
+ */
+const disegnaIntestazione = (context, stile, dataTesto) => {
+  const margine = stile.margine;
+  const y = stile.intestazioneY;
 
   context.save();
-  context.textAlign = "center";
+  context.textAlign = "left";
   context.textBaseline = "alphabetic";
 
   context.fillStyle = "#ed3345";
-  context.font = `700 ${stile.cuoreFont}px ${FONT_TESTO}`;
-  context.fillText("♥", centroX, stile.cuoreY);
+  context.font = `700 ${stile.intestazioneCuoreFont}px ${FONT_TESTO}`;
+  context.fillText("♥", margine, y);
+  const fineCuore =
+    margine + context.measureText("♥").width + 10;
 
   context.fillStyle = "#ffffff";
-  context.font = `700 ${stile.marcaFont}px ${FONT_TESTO}`;
-  scriviSpaziato(
-    context,
-    "SPOTTED BOLOGNA",
-    centroX,
-    stile.marcaY,
-    4
-  );
+  context.font = `700 ${stile.intestazioneMarcaFont}px ${FONT_TESTO}`;
+  context.fillText("SPOTTED BOLOGNA", fineCuore, y);
+  const fineMarca =
+    fineCuore + context.measureText("SPOTTED BOLOGNA").width;
 
   context.fillStyle = "rgba(255,255,255,0.72)";
-  context.font = `400 ${stile.officialFont}px ${FONT_TESTO}`;
-  scriviSpaziato(
-    context,
-    "OFFICIAL",
-    centroX,
-    stile.officialY,
-    9
+  context.font = `400 ${stile.intestazioneOfficialFont}px ${FONT_TESTO}`;
+  context.fillText("OFFICIAL", fineMarca + 10, y);
+  const fineLogo =
+    fineMarca + 10 + context.measureText("OFFICIAL").width;
+
+  const disponibileData = Math.max(
+    140,
+    stile.larghezza - margine - (fineLogo + 24)
   );
+  let fontData = stile.intestazioneDataFont;
+
+  context.textAlign = "right";
+  context.fillStyle = "#ffffff";
+  context.font = `700 ${fontData}px ${FONT_TESTO}`;
+
+  while (
+    fontData > stile.intestazioneDataFontMin &&
+    context.measureText(dataTesto).width > disponibileData
+  ) {
+    fontData -= 2;
+    context.font = `700 ${fontData}px ${FONT_TESTO}`;
+  }
+
+  context.fillText(
+    troncaTesto(context, dataTesto, disponibileData),
+    stile.larghezza - margine,
+    y
+  );
+  context.restore();
+};
+
+const calcolaLarghezzaParole = (context, parole) => {
+  let larghezza = 0;
+
+  parole.forEach((voce, indice) => {
+    if (indice > 0 && voce.spazioPrima) {
+      larghezza += voce.spazioLarghezza;
+    }
+    larghezza += voce.larghezza;
+  });
+
+  return larghezza;
+};
+
+/*
+ * Mette in fila parole di stili diversi e vai a capo quando non c'e'
+ * piu' spazio. Oltre le righe massime il testo viene troncato con ….
+ */
+const disegnaParoleInlinea = ({
+  context,
+  parole,
+  x,
+  y,
+  altezzaRiga,
+  lineaAltezza,
+  maxRighe,
+  maxWidth
+}) => {
+  const frammenti = [];
+
+  parole.forEach((voce) => {
+    context.font = voce.font;
+    const larghezzaParola = context.measureText(voce.testo).width;
+
+    if (larghezzaParola <= maxWidth) {
+      frammenti.push({ ...voce, larghezza: larghezzaParola });
+      return;
+    }
+
+    let pezzo = "";
+
+    [...voce.testo].forEach((carattere) => {
+      const candidato = pezzo + carattere;
+
+      if (
+        pezzo &&
+        context.measureText(candidato).width > maxWidth
+      ) {
+        frammenti.push({
+          ...voce,
+          testo: pezzo,
+          larghezza: context.measureText(pezzo).width
+        });
+        pezzo = carattere;
+      } else {
+        pezzo = candidato;
+      }
+    });
+
+    if (pezzo) {
+      frammenti.push({
+        ...voce,
+        testo: pezzo,
+        larghezza: context.measureText(pezzo).width
+      });
+    }
+  });
+
+  const righe = [];
+  let riga = [];
+  let larghezzaRiga = 0;
+  let troncato = false;
+
+  for (const voce of frammenti) {
+    context.font = voce.font;
+    const spazioLarghezza = context.measureText(" ").width;
+    const spazioPrima = riga.length > 0;
+    const aggiunta =
+      (spazioPrima ? spazioLarghezza : 0) + voce.larghezza;
+
+    if (riga.length > 0 && larghezzaRiga + aggiunta > maxWidth) {
+      righe.push({ parole: riga, larghezza: larghezzaRiga });
+      riga = [];
+      larghezzaRiga = 0;
+
+      if (righe.length >= maxRighe) {
+        troncato = true;
+        break;
+      }
+
+      riga = [
+        {
+          ...voce,
+          spazioPrima: false,
+          spazioLarghezza
+        }
+      ];
+      larghezzaRiga = voce.larghezza;
+      continue;
+    }
+
+    riga.push({ ...voce, spazioPrima, spazioLarghezza });
+    larghezzaRiga += aggiunta;
+  }
+
+  if (riga.length > 0) {
+    righe.push({ parole: riga, larghezza: larghezzaRiga });
+  }
+
+  if (righe.length === 0) return;
+
+  if (troncato) {
+    const ultima = righe[righe.length - 1];
+    const ultimoToken =
+      ultima.parole[ultima.parole.length - 1];
+    const fontEllisse = ultimoToken.font;
+    const coloreEllisse = ultimoToken.colore;
+
+    context.font = fontEllisse;
+    const ellisseLarghezza = context.measureText("…").width;
+
+    while (
+      ultima.parole.length > 0 &&
+      ultima.larghezza + ellisseLarghezza > maxWidth
+    ) {
+      ultima.parole.pop();
+      ultima.larghezza = calcolaLarghezzaParole(
+        context,
+        ultima.parole
+      );
+    }
+
+    ultima.parole.push({
+      testo: "…",
+      font: fontEllisse,
+      colore: coloreEllisse,
+      spazioPrima: ultima.parole.length > 0,
+      spazioLarghezza: 0,
+      larghezza: ellisseLarghezza
+    });
+  }
+
+  const totaleAltezza = righe.length * lineaAltezza;
+  const primaBase =
+    y +
+    Math.max(0, (altezzaRiga - totaleAltezza) / 2) +
+    lineaAltezza * 0.72;
+
+  context.save();
+  context.textAlign = "left";
+  context.textBaseline = "alphabetic";
+
+  righe.forEach((linea, indiceRiga) => {
+    let cursoreX = x;
+    const baseY = primaBase + indiceRiga * lineaAltezza;
+
+    linea.parole.forEach((voce, indiceParola) => {
+      context.font = voce.font;
+      context.fillStyle = voce.colore;
+
+      if (indiceParola > 0 && voce.spazioPrima) {
+        cursoreX += voce.spazioLarghezza;
+      }
+
+      context.fillText(voce.testo, cursoreX, baseY);
+      cursoreX += voce.larghezza;
+    });
+  });
 
   context.restore();
 };
+
+/* Divide un testo in parole pronte per il disegno in linea. */
+const paroleDaTesto = (testo, font, colore) =>
+  String(testo || "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((parola) => ({ testo: parola, font, colore }));
 
 export const creaSlideEventi = async ({
   iso,
@@ -488,54 +692,23 @@ export const creaSlideEventi = async ({
   }
   context.restore();
 
-  disegnaMarca(context, stile);
-
   const dataTesto = (
     formattaDataIso(iso, true) || iso || ""
   ).toUpperCase();
 
+  disegnaIntestazione(context, stile, dataTesto);
+
+  /* Filo sottile sotto l'intestazione. */
   context.save();
-  context.textAlign = "center";
-
-  // Etichetta sopra la data.
-  context.font = `700 ${stile.pillolaFont}px ${FONT_TESTO}`;
-  const etichetta = "EVENTI DEL GIORNO";
-  const larghezzaEtichetta =
-    context.measureText(etichetta).width + stile.pillolaPadding;
-  const xEtichetta = (larghezza - larghezzaEtichetta) / 2;
-  disegnaRettangoloArrotondato(
-    context,
-    xEtichetta,
-    stile.pillolaY,
-    larghezzaEtichetta,
-    stile.pillolaAltezza,
-    stile.pillolaRaggio
-  );
-  context.fillStyle = "rgba(244, 197, 66, 0.16)";
-  context.fill();
-  context.strokeStyle = "rgba(244, 197, 66, 0.55)";
+  context.strokeStyle = "rgba(255, 255, 255, 0.12)";
   context.lineWidth = 2;
-  context.stroke();
-  context.fillStyle = "#f4d77a";
-  context.textBaseline = "middle";
-  context.fillText(etichetta, larghezza / 2, stile.pillolaCentroY);
-
-  context.textBaseline = "alphabetic";
-  context.fillStyle = "#ffffff";
-  context.font = `700 ${stile.dataFont}px ${FONT_TESTO}`;
-  context.fillText(
-    troncaTesto(context, dataTesto, larghezza - stile.dataMargine),
-    larghezza / 2,
-    stile.dataY
+  context.beginPath();
+  context.moveTo(stile.margine, stile.intestazioneLineaY);
+  context.lineTo(
+    larghezza - stile.margine,
+    stile.intestazioneLineaY
   );
-
-  const totale = eventi.length;
-  const sottotitolo = `${totale} ${
-    totale === 1 ? "evento in programma" : "eventi in programma"
-  }`;
-  context.fillStyle = "rgba(244, 241, 255, 0.78)";
-  context.font = `400 ${stile.sottotitoloFont}px ${FONT_TESTO}`;
-  context.fillText(sottotitolo, larghezza / 2, stile.sottotitoloY);
+  context.stroke();
   context.restore();
 
   // Righe degli eventi.
@@ -578,46 +751,22 @@ export const creaSlideEventi = async ({
     const testoX = margine + stile.testoX;
     const larghezzaTesto = larghezzaRiga - stile.testoMargine;
 
-    // Nome del locale in grassetto.
-    context.textAlign = "left";
-    context.textBaseline = "alphabetic";
-    context.fillStyle = "#f4c542";
-    context.font = `700 ${stile.localeFont}px ${FONT_TESTO}`;
-    context.fillText(
-      troncaTesto(
-        context,
+    /*
+     * Locale, emoji + titolo e orari/prezzo scorrono sulla stessa
+     * riga e vanno a capo insieme quando lo spazio finisce.
+     */
+    const parole = [
+      ...paroleDaTesto(
         nomeLocaleEvento(evento).toUpperCase(),
-        larghezzaTesto
+        `700 ${stile.localeFont}px ${FONT_TESTO}`,
+        "#f4c542"
       ),
-      testoX,
-      y + stile.localeY
-    );
-
-    // Titolo evento, massimo due righe.
-    context.fillStyle = "#ffffff";
-    context.font = `600 ${stile.titoloFont}px ${FONT_TESTO}`;
-    const righeTitolo = spezzaRiga(
-      context,
-      evento.titolo || "Evento",
-      larghezzaTesto
-    );
-    const titolo1 = righeTitolo[0] || "Evento";
-    const titolo2 = righeTitolo[1] || "";
-    context.fillText(titolo1, testoX, y + stile.titoloY1);
-
-    if (titolo2) {
-      const resto = righeTitolo.slice(2).join(" ");
-      const seconda = resto
-        ? troncaTesto(
-            context,
-            `${titolo2} ${resto}`,
-            larghezzaTesto
-          )
-        : troncaTesto(context, titolo2, larghezzaTesto);
-      context.fillText(seconda, testoX, y + stile.titoloY2);
-    }
-
-    // Orario e prezzo.
+      ...paroleDaTesto(
+        `${emojiEvento(evento)} ${evento.titolo || "Evento"}`,
+        `600 ${stile.titoloFont}px ${FONT_TESTO}`,
+        "#ffffff"
+      )
+    ];
     const partiMeta = [];
     const orario = orarioEvento(evento);
     const prezzo = estraiPrezzoEvento(evento);
@@ -626,18 +775,25 @@ export const creaSlideEventi = async ({
     if (prezzo) partiMeta.push(`Prezzo: ${prezzo}`);
 
     if (partiMeta.length > 0) {
-      context.fillStyle = "#cbd5e1";
-      context.font = `500 ${stile.metaFont}px ${FONT_TESTO}`;
-      context.fillText(
-        troncaTesto(
-          context,
-          partiMeta.join("  ·  "),
-          larghezzaTesto
-        ),
-        testoX,
-        y + stile.metaY
+      parole.push(
+        ...paroleDaTesto(
+          partiMeta.join(" · "),
+          `500 ${stile.metaFont}px ${FONT_TESTO}`,
+          "#cbd5e1"
+        )
       );
     }
+
+    disegnaParoleInlinea({
+      context,
+      parole,
+      x: testoX,
+      y,
+      altezzaRiga,
+      lineaAltezza: stile.lineaRigaAltezza,
+      maxRighe: 2,
+      maxWidth: larghezzaTesto
+    });
 
     context.restore();
   });
