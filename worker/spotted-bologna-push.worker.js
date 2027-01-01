@@ -19486,6 +19486,212 @@ async function inviaPromemoriaEventiAutomatici(env) {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Rifiuto automatico dopo 7 giorni per Instagram (modalità manuale)
+ * ------------------------------------------------------------------ */
+
+const GIORNI_ATTESA_APPROVAZIONE_INSTAGRAM = 7;
+const MS_GIORNO_APPROVAZIONE_INSTAGRAM = 24 * 60 * 60 * 1000;
+
+async function leggiImpostazioniInstagram({ env, accessToken }) {
+  const documento = await leggiDocumentoConServiceAccount({
+    env,
+    accessToken,
+    percorso: "settings/general"
+  }).catch(() => null);
+  const campi = documento?.fields || {};
+  const valoreSpotted = valoreFirestore(campi.instagramAutoSpotted);
+  const valorePubblicazione = valoreFirestore(
+    campi.instagramAutoPublish
+  );
+  const valoreEventi = valoreFirestore(campi.instagramAutoEventi);
+
+  return {
+    autoSpotted:
+      typeof valoreSpotted === "boolean"
+        ? valoreSpotted
+        : typeof valorePubblicazione === "boolean"
+        ? valorePubblicazione
+        : true,
+    autoEventi:
+      typeof valoreEventi === "boolean" ? valoreEventi : true
+  };
+}
+
+/*
+ * Con la pubblicazione manuale, gli spotted e gli eventi che non
+ * vengono approvati entro 7 giorni vengono rifiutati in automatico.
+ * Il controllo gira a ogni ora insieme agli altri lavori del cron.
+ */
+async function rifiutaInAttesaInstagramAutomatico(env) {
+  const serviceAccount = JSON.parse(
+    env.FIREBASE_SERVICE_ACCOUNT
+  );
+  const accessToken = await ottieniAccessToken(serviceAccount);
+  const impostazioni = await leggiImpostazioniInstagram({
+    env,
+    accessToken
+  });
+
+  if (impostazioni.autoSpotted && impostazioni.autoEventi) {
+    return { spotted: 0, eventi: 0 };
+  }
+
+  const adesso = new Date();
+  const adessoIso = adesso.toISOString();
+  const limiteMs =
+    adesso.getTime() -
+    GIORNI_ATTESA_APPROVAZIONE_INSTAGRAM *
+      MS_GIORNO_APPROVAZIONE_INSTAGRAM;
+  let spottedRifiutati = 0;
+  let eventiRifiutati = 0;
+
+  if (!impostazioni.autoSpotted) {
+    let righe = [];
+
+    try {
+      righe = await supabaseLeggiRighe(
+        env,
+        "posts",
+        "select=id,data"
+      );
+    } catch (errore) {
+      console.error(
+        "Rifiuto automatico Instagram: post non letti:",
+        errore
+      );
+    }
+
+    for (const riga of Array.isArray(righe) ? righe : []) {
+      const post = riga?.data || {};
+
+      if (
+        post.instagramStato === "approvato" ||
+        post.instagramStato === "rifiutato" ||
+        post.museApprovato === true
+      ) {
+        continue;
+      }
+
+      const creatoMs = Date.parse(String(post.createdAt || ""));
+
+      if (!Number.isFinite(creatoMs) || creatoMs > limiteMs) {
+        continue;
+      }
+
+      try {
+        await supabaseUnisci(env, "posts", riga.id, {
+          instagramStato: "rifiutato",
+          instagramApprovatoIl: "",
+          instagramApprovatoDa: "",
+          instagramRifiutatoIl: adessoIso,
+          instagramRifiutatoDa: "Automatico",
+          museApprovato: false,
+          museApprovatoIl: "",
+          museApprovatoDa: ""
+        });
+        spottedRifiutati += 1;
+      } catch (errore) {
+        console.error(
+          "Rifiuto automatico spotted non salvato:",
+          riga.id,
+          errore
+        );
+      }
+    }
+
+    if (spottedRifiutati > 0) {
+      await segnaModifica(env, "posts", false);
+    }
+  }
+
+  if (!impostazioni.autoEventi) {
+    let documenti = [];
+
+    try {
+      documenti = await leggiCollezioneConServiceAccount({
+        env,
+        accessToken,
+        percorso: "eventi"
+      });
+    } catch (errore) {
+      console.error(
+        "Rifiuto automatico Instagram: eventi non letti:",
+        errore
+      );
+    }
+
+    for (const documento of Array.isArray(documenti)
+      ? documenti
+      : []) {
+      const evento = eventiDatiDaDocumento(documento);
+
+      /* Gli eventi non ancora approvati nella community non sono in lista. */
+      if (evento.stato === "inAttesa") continue;
+
+      if (
+        evento.instagramStato === "approvato" ||
+        evento.instagramStato === "rifiutato"
+      ) {
+        continue;
+      }
+
+      const creatoMs = Date.parse(String(evento.createdAt || ""));
+
+      if (!Number.isFinite(creatoMs) || creatoMs > limiteMs) {
+        continue;
+      }
+
+      const id = String(documento?.name || "")
+        .split("/")
+        .pop();
+
+      if (!id) continue;
+
+      try {
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `eventi/${encodeURIComponent(id)}`,
+          fields: {
+            instagramStato: { stringValue: "rifiutato" },
+            instagramApprovatoIl: { stringValue: "" },
+            instagramApprovatoDa: { stringValue: "" },
+            instagramRifiutatoIl: { stringValue: adessoIso },
+            instagramRifiutatoDa: {
+              stringValue: "Automatico"
+            },
+            updatedAt: { stringValue: adessoIso }
+          },
+          campiAggiornati: [
+            "instagramStato",
+            "instagramApprovatoIl",
+            "instagramApprovatoDa",
+            "instagramRifiutatoIl",
+            "instagramRifiutatoDa",
+            "updatedAt"
+          ]
+        });
+        eventiRifiutati += 1;
+      } catch (errore) {
+        console.error(
+          "Rifiuto automatico evento non salvato:",
+          id,
+          errore
+        );
+      }
+    }
+  }
+
+  if (spottedRifiutati > 0 || eventiRifiutati > 0) {
+    console.log(
+      `Rifiuto automatico Instagram dopo ${GIORNI_ATTESA_APPROVAZIONE_INSTAGRAM} giorni: ${spottedRifiutati} spotted, ${eventiRifiutati} eventi.`
+    );
+  }
+
+  return { spotted: spottedRifiutati, eventi: eventiRifiutati };
+}
+
 export default {
   /*
    * Cron Trigger: ogni ora, l'orario vero viene deciso in
@@ -19649,6 +19855,20 @@ export default {
         }
       );
 
+    /*
+     * Pubblicazione manuale Instagram: spotted ed eventi non
+     * approvati entro 7 giorni vengono rifiutati in automatico.
+     */
+    const rifiutoInstagram =
+      rifiutaInAttesaInstagramAutomatico(env).catch(
+        (errore) => {
+          console.error(
+            "Errore rifiuto automatico Instagram:",
+            errore
+          );
+        }
+      );
+
     if (ctx?.waitUntil) {
       ctx.waitUntil(esecuzione);
       ctx.waitUntil(manutenzioneInstagram);
@@ -19662,6 +19882,7 @@ export default {
       ctx.waitUntil(puliziaMessaggiGruppi);
       ctx.waitUntil(puliziaFotoChat);
       ctx.waitUntil(promemoriaEventi);
+      ctx.waitUntil(rifiutoInstagram);
     } else {
       await esecuzione;
       await manutenzioneInstagram;
@@ -19675,6 +19896,7 @@ export default {
       await puliziaMessaggiGruppi;
       await puliziaFotoChat;
       await promemoriaEventi;
+      await rifiutoInstagram;
     }
   },
 
