@@ -30,16 +30,23 @@ const FORMATI = {
     fattoreGlow: 1,
     grigliaPasso: 90,
     intestazioneY: 88,
-    intestazioneCuoreFont: 34,
-    intestazioneMarcaFont: 30,
-    intestazioneOfficialFont: 15,
+    intestazioneCuoreY: 58,
+    intestazioneMarcaY: 88,
+    intestazioneOfficialY: 106,
+    intestazioneCuoreFont: 38,
+    intestazioneMarcaFont: 28,
+    intestazioneOfficialFont: 11,
+    intestazioneMarcaSpazio: 4,
+    intestazioneOfficialSpazio: 7,
     intestazioneDataFont: 40,
     intestazioneDataFontMin: 22,
-    intestazioneLineaY: 118,
+    intestazioneLineaY: 126,
     margine: 58,
-    inizioRighe: 142,
+    inizioRighe: 148,
     altezzaRiga: 96,
     spazioRiga: 8,
+    gruppoPadding: 14,
+    spazioSopraPiede: 18,
     lineaRigaAltezza: 34,
     raggioRiga: 18,
     accentoX: 10,
@@ -67,16 +74,23 @@ const FORMATI = {
     fattoreGlow: 0.8,
     grigliaPasso: 72,
     intestazioneY: 64,
+    intestazioneCuoreY: 42,
+    intestazioneMarcaY: 64,
+    intestazioneOfficialY: 78,
     intestazioneCuoreFont: 26,
-    intestazioneMarcaFont: 23,
-    intestazioneOfficialFont: 12,
+    intestazioneMarcaFont: 20,
+    intestazioneOfficialFont: 9,
+    intestazioneMarcaSpazio: 3,
+    intestazioneOfficialSpazio: 6,
     intestazioneDataFont: 32,
     intestazioneDataFontMin: 18,
-    intestazioneLineaY: 88,
+    intestazioneLineaY: 92,
     margine: 44,
     inizioRighe: 108,
     altezzaRiga: 70,
     spazioRiga: 6,
+    gruppoPadding: 10,
+    spazioSopraPiede: 14,
     lineaRigaAltezza: 25,
     raggioRiga: 14,
     accentoX: 8,
@@ -378,36 +392,73 @@ const emojiEvento = (evento) => {
   return "📍";
 };
 
+const misuraSpaziato = (context, testo, spaziatura) => {
+  const caratteri = [...String(testo || "")];
+  const larghezze = caratteri.map((carattere) =>
+    context.measureText(carattere).width
+  );
+  const totale =
+    larghezze.reduce((somma, valore) => somma + valore, 0) +
+    spaziatura * Math.max(0, caratteri.length - 1);
+
+  return { caratteri, larghezze, totale };
+};
+
 /*
- * Intestazione su una sola riga: logo a sinistra e giorno a destra.
- * La data si rimpicciolisce se serve per restare sulla stessa riga.
+ * Intestazione: logo classico (cuore sopra il nome, OFFICIAL sotto)
+ * a sinistra e data come ora a destra. La data si rimpicciolisce se
+ * serve per restare sulla stessa riga.
  */
 const disegnaIntestazione = (context, stile, dataTesto) => {
   const margine = stile.margine;
-  const y = stile.intestazioneY;
+  const yData = stile.intestazioneY;
 
   context.save();
   context.textAlign = "left";
   context.textBaseline = "alphabetic";
 
+  // Logo classico, con il cuore centrato sul nome del marchio.
+  context.font = `700 ${stile.intestazioneMarcaFont}px ${FONT_TESTO}`;
+  const marca = misuraSpaziato(
+    context,
+    "SPOTTED BOLOGNA",
+    stile.intestazioneMarcaSpazio
+  );
+  context.font = `400 ${stile.intestazioneOfficialFont}px ${FONT_TESTO}`;
+  const official = misuraSpaziato(
+    context,
+    "OFFICIAL",
+    stile.intestazioneOfficialSpazio
+  );
+  const larghezzaLogo = Math.max(marca.totale, official.totale);
+  const centroLogo = margine + larghezzaLogo / 2;
+
+  context.textAlign = "center";
   context.fillStyle = "#ed3345";
   context.font = `700 ${stile.intestazioneCuoreFont}px ${FONT_TESTO}`;
-  context.fillText("♥", margine, y);
-  const fineCuore =
-    margine + context.measureText("♥").width + 10;
+  context.fillText("♥", centroLogo, stile.intestazioneCuoreY);
 
   context.fillStyle = "#ffffff";
   context.font = `700 ${stile.intestazioneMarcaFont}px ${FONT_TESTO}`;
-  context.fillText("SPOTTED BOLOGNA", fineCuore, y);
-  const fineMarca =
-    fineCuore + context.measureText("SPOTTED BOLOGNA").width;
+  scriviSpaziato(
+    context,
+    "SPOTTED BOLOGNA",
+    centroLogo,
+    stile.intestazioneMarcaY,
+    stile.intestazioneMarcaSpazio
+  );
 
   context.fillStyle = "rgba(255,255,255,0.72)";
   context.font = `400 ${stile.intestazioneOfficialFont}px ${FONT_TESTO}`;
-  context.fillText("OFFICIAL", fineMarca + 10, y);
-  const fineLogo =
-    fineMarca + 10 + context.measureText("OFFICIAL").width;
+  scriviSpaziato(
+    context,
+    "OFFICIAL",
+    centroLogo,
+    stile.intestazioneOfficialY,
+    stile.intestazioneOfficialSpazio
+  );
 
+  const fineLogo = margine + larghezzaLogo;
   const disponibileData = Math.max(
     140,
     stile.larghezza - margine - (fineLogo + 24)
@@ -429,7 +480,7 @@ const disegnaIntestazione = (context, stile, dataTesto) => {
   context.fillText(
     troncaTesto(context, dataTesto, disponibileData),
     stile.larghezza - margine,
-    y
+    yData
   );
   context.restore();
 };
@@ -451,13 +502,9 @@ const calcolaLarghezzaParole = (context, parole) => {
  * Mette in fila parole di stili diversi e vai a capo quando non c'e'
  * piu' spazio. Oltre le righe massime il testo viene troncato con ….
  */
-const disegnaParoleInlinea = ({
+const disponiParoleInlinea = ({
   context,
   parole,
-  x,
-  y,
-  altezzaRiga,
-  lineaAltezza,
   maxRighe,
   maxWidth
 }) => {
@@ -542,7 +589,7 @@ const disegnaParoleInlinea = ({
     righe.push({ parole: riga, larghezza: larghezzaRiga });
   }
 
-  if (righe.length === 0) return;
+  if (righe.length === 0) return [];
 
   if (troncato) {
     const ultima = righe[righe.length - 1];
@@ -575,19 +622,24 @@ const disegnaParoleInlinea = ({
     });
   }
 
-  const totaleAltezza = righe.length * lineaAltezza;
-  const primaBase =
-    y +
-    Math.max(0, (altezzaRiga - totaleAltezza) / 2) +
-    lineaAltezza * 0.72;
+  return righe;
+};
 
+const disegnaRigheInlinea = ({
+  context,
+  righe,
+  x,
+  y,
+  lineaAltezza
+}) => {
   context.save();
   context.textAlign = "left";
   context.textBaseline = "alphabetic";
 
   righe.forEach((linea, indiceRiga) => {
     let cursoreX = x;
-    const baseY = primaBase + indiceRiga * lineaAltezza;
+    const baseY =
+      y + indiceRiga * lineaAltezza + lineaAltezza * 0.72;
 
     linea.parole.forEach((voce, indiceParola) => {
       context.font = voce.font;
@@ -612,6 +664,191 @@ const paroleDaTesto = (testo, font, colore) =>
     .split(/\s+/)
     .filter(Boolean)
     .map((parola) => ({ testo: parola, font, colore }));
+
+/* Raggruppa gli eventi dello stesso locale, mantenendo l'ordine. */
+const raggruppaEventiPerLocale = (eventi = []) => {
+  const gruppi = [];
+  const perChiave = new Map();
+
+  eventi.forEach((evento) => {
+    const locale = nomeLocaleEvento(evento).trim() || "Locale";
+    const chiave = locale.toUpperCase();
+    let gruppo = perChiave.get(chiave);
+
+    if (!gruppo) {
+      gruppo = { chiave, locale, eventi: [] };
+      perChiave.set(chiave, gruppo);
+      gruppi.push(gruppo);
+    }
+
+    gruppo.eventi.push(evento);
+  });
+
+  return gruppi;
+};
+
+/* Emoji delle categorie degli eventi del gruppo, prima del locale. */
+const emojiGruppo = (gruppo) =>
+  [...new Set(gruppo.eventi.map((evento) => emojiEvento(evento)))].join(
+    ""
+  );
+
+/* Titolo, orario e prezzo di un evento, pronti per il disegno. */
+const paroleDescrizioneEvento = (evento, stile) => {
+  const parole = [
+    ...paroleDaTesto(
+      evento.titolo || "Evento",
+      `600 ${stile.titoloFont}px ${FONT_TESTO}`,
+      "#ffffff"
+    )
+  ];
+  const partiMeta = [];
+  const orario = orarioEvento(evento);
+  const prezzo = estraiPrezzoEvento(evento);
+
+  if (orario) partiMeta.push(`Ore ${orario}`);
+  if (prezzo) partiMeta.push(`Prezzo: ${prezzo}`);
+
+  if (partiMeta.length > 0) {
+    parole.push(
+      ...paroleDaTesto(
+        partiMeta.join(" · "),
+        `500 ${stile.metaFont}px ${FONT_TESTO}`,
+        "#cbd5e1"
+      )
+    );
+  }
+
+  return parole;
+};
+
+/*
+ * Misura un blocco di eventi dello stesso locale: intestazione con
+ * emoji e locale, poi le descrizioni in colonna sotto.
+ */
+const creaLayoutGruppo = ({ context, gruppo, stile, maxWidth }) => {
+  const intestazione = disponiParoleInlinea({
+    context,
+    parole: paroleDaTesto(
+      `${emojiGruppo(gruppo)} ${gruppo.locale.toUpperCase()}`,
+      `700 ${stile.localeFont}px ${FONT_TESTO}`,
+      "#f4c542"
+    ),
+    maxRighe: 2,
+    maxWidth
+  });
+  const descrizioni = gruppo.eventi.map((evento) =>
+    disponiParoleInlinea({
+      context,
+      parole: paroleDescrizioneEvento(evento, stile),
+      maxRighe: 2,
+      maxWidth
+    })
+  );
+  const righeTotali =
+    intestazione.length +
+    descrizioni.reduce((somma, righe) => somma + righe.length, 0);
+  const altezza =
+    righeTotali * stile.lineaRigaAltezza +
+    stile.gruppoPadding * 2;
+
+  return { gruppo, intestazione, descrizioni, altezza };
+};
+
+const misureSlide = (formato) => {
+  const stile = stileFormato(formato);
+  const larghezzaTesto =
+    stile.larghezza - stile.margine * 2 - stile.testoMargine;
+  const areaDisponibile =
+    stile.piedeLineaY -
+    stile.spazioSopraPiede -
+    stile.inizioRighe;
+
+  return { stile, larghezzaTesto, areaDisponibile };
+};
+
+/*
+ * Divide gli eventi in immagini che entrano nello spazio disponibile,
+ * tenendo insieme gli eventi dello stesso locale quando possibile.
+ */
+export const pianificaSlideEventi = async ({
+  eventi = [],
+  formato = "verticale"
+}) => {
+  if (eventi.length === 0) return [];
+
+  await caricaFont();
+
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+
+  if (!context) return [eventi];
+
+  const { stile, larghezzaTesto, areaDisponibile } =
+    misureSlide(formato);
+
+  const altezzaEventi = (lista) => {
+    const layouts = raggruppaEventiPerLocale(lista).map((gruppo) =>
+      creaLayoutGruppo({
+        context,
+        gruppo,
+        stile,
+        maxWidth: larghezzaTesto
+      })
+    );
+
+    return layouts.reduce(
+      (somma, layout, indice) =>
+        somma +
+        layout.altezza +
+        (indice > 0 ? stile.spazioRiga : 0),
+      0
+    );
+  };
+
+  const slides = [];
+  let corrente = [];
+  const chiudi = () => {
+    if (corrente.length > 0) {
+      slides.push(corrente);
+      corrente = [];
+    }
+  };
+
+  for (const gruppo of raggruppaEventiPerLocale(eventi)) {
+    let resto = [...gruppo.eventi];
+
+    while (resto.length > 0) {
+      if (corrente.length === 0) {
+        let quanti = 0;
+
+        for (let k = resto.length; k >= 1; k -= 1) {
+          if (altezzaEventi(resto.slice(0, k)) <= areaDisponibile) {
+            quanti = k;
+            break;
+          }
+        }
+
+        if (quanti === 0) quanti = 1;
+
+        corrente = resto.slice(0, quanti);
+        resto = resto.slice(quanti);
+        if (resto.length > 0) chiudi();
+      } else if (
+        altezzaEventi([...corrente, ...resto]) <= areaDisponibile
+      ) {
+        corrente = [...corrente, ...resto];
+        resto = [];
+      } else {
+        chiudi();
+      }
+    }
+  }
+
+  chiudi();
+
+  return slides;
+};
 
 export const creaSlideEventi = async ({
   iso,
@@ -711,15 +948,22 @@ export const creaSlideEventi = async ({
   context.stroke();
   context.restore();
 
-  // Righe degli eventi.
+  // Blocchi degli eventi, raggruppati per locale.
   const margine = stile.margine;
   const larghezzaRiga = larghezza - margine * 2;
-  const altezzaRiga = stile.altezzaRiga;
-  const spazioRiga = stile.spazioRiga;
-  const inizioRighe = stile.inizioRighe;
+  const testoX = margine + stile.testoX;
+  const larghezzaTesto = larghezzaRiga - stile.testoMargine;
+  const lineaAltezza = stile.lineaRigaAltezza;
+  let y = stile.inizioRighe;
 
-  eventi.slice(0, stile.eventiPerSlide).forEach((evento, indice) => {
-    const y = inizioRighe + indice * (altezzaRiga + spazioRiga);
+  raggruppaEventiPerLocale(eventi).forEach((gruppo, indiceGruppo) => {
+    const layout = creaLayoutGruppo({
+      context,
+      gruppo,
+      stile,
+      maxWidth: larghezzaTesto
+    });
+    const altezzaBlocco = layout.altezza;
 
     context.save();
     disegnaRettangoloArrotondato(
@@ -727,7 +971,7 @@ export const creaSlideEventi = async ({
       margine,
       y,
       larghezzaRiga,
-      altezzaRiga,
+      altezzaBlocco,
       stile.raggioRiga
     );
     context.fillStyle = "rgba(255, 255, 255, 0.07)";
@@ -742,60 +986,39 @@ export const creaSlideEventi = async ({
       margine + stile.accentoX,
       y + stile.accentoY,
       stile.accentoLarghezza,
-      altezzaRiga - stile.accentoY * 2,
+      altezzaBlocco - stile.accentoY * 2,
       stile.accentoRaggio
     );
-    context.fillStyle = indice % 2 === 0 ? "#f4c542" : "#38bdf8";
+    context.fillStyle =
+      indiceGruppo % 2 === 0 ? "#f4c542" : "#38bdf8";
     context.fill();
 
-    const testoX = margine + stile.testoX;
-    const larghezzaTesto = larghezzaRiga - stile.testoMargine;
+    let cursoreY = y + stile.gruppoPadding;
 
-    /*
-     * Locale, emoji + titolo e orari/prezzo scorrono sulla stessa
-     * riga e vanno a capo insieme quando lo spazio finisce.
-     */
-    const parole = [
-      ...paroleDaTesto(
-        nomeLocaleEvento(evento).toUpperCase(),
-        `700 ${stile.localeFont}px ${FONT_TESTO}`,
-        "#f4c542"
-      ),
-      ...paroleDaTesto(
-        `${emojiEvento(evento)} ${evento.titolo || "Evento"}`,
-        `600 ${stile.titoloFont}px ${FONT_TESTO}`,
-        "#ffffff"
-      )
-    ];
-    const partiMeta = [];
-    const orario = orarioEvento(evento);
-    const prezzo = estraiPrezzoEvento(evento);
-
-    if (orario) partiMeta.push(`Ore ${orario}`);
-    if (prezzo) partiMeta.push(`Prezzo: ${prezzo}`);
-
-    if (partiMeta.length > 0) {
-      parole.push(
-        ...paroleDaTesto(
-          partiMeta.join(" · "),
-          `500 ${stile.metaFont}px ${FONT_TESTO}`,
-          "#cbd5e1"
-        )
-      );
-    }
-
-    disegnaParoleInlinea({
+    // Emoji + nome del locale, una volta sola per lo stesso posto.
+    disegnaRigheInlinea({
       context,
-      parole,
+      righe: layout.intestazione,
       x: testoX,
-      y,
-      altezzaRiga,
-      lineaAltezza: stile.lineaRigaAltezza,
-      maxRighe: 2,
-      maxWidth: larghezzaTesto
+      y: cursoreY,
+      lineaAltezza
+    });
+    cursoreY += layout.intestazione.length * lineaAltezza;
+
+    // Descrizioni degli eventi dello stesso locale, in colonna.
+    layout.descrizioni.forEach((righe) => {
+      disegnaRigheInlinea({
+        context,
+        righe,
+        x: testoX,
+        y: cursoreY,
+        lineaAltezza
+      });
+      cursoreY += righe.length * lineaAltezza;
     });
 
     context.restore();
+    y += altezzaBlocco + stile.spazioRiga;
   });
 
   // Piede.

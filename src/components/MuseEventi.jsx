@@ -5,7 +5,7 @@ import {
   FORMATI_IMMAGINE,
   costruisciGiorniEventi,
   creaSlideEventi,
-  eventiPerImmagine,
+  pianificaSlideEventi,
   scaricaCanvasEventi
 } from "../utils/immagineEventi";
 import { formattaDataIso, isoDaData } from "../utils/eventi";
@@ -268,21 +268,13 @@ function MuseEventi({ user, logout = () => {} }) {
       const giorniPeriodo = giorni.filter((giorno) =>
         giorniScelti.includes(giorno.iso)
       );
-      const perImmagine = eventiPerImmagine(formato);
       const slides = [];
 
       for (const giorno of giorniPeriodo) {
-        const blocchi = [];
-
-        for (
-          let inizio = 0;
-          inizio < giorno.eventi.length;
-          inizio += perImmagine
-        ) {
-          blocchi.push(
-            giorno.eventi.slice(inizio, inizio + perImmagine)
-          );
-        }
+        const blocchi = await pianificaSlideEventi({
+          eventi: giorno.eventi,
+          formato
+        });
 
         for (let indice = 0; indice < blocchi.length; indice += 1) {
           const canvas = await creaSlideEventi({
