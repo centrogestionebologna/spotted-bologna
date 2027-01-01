@@ -94,23 +94,49 @@ const spezzaTestoInRighe = (
     .forEach((paragrafo) => {
       let riga = "";
 
-      paragrafo.split(/\s+/).forEach((parola) => {
+      const aggiungiParola = (parola) => {
         const candidata = riga
           ? `${riga} ${parola}`
           : parola;
 
         if (
-          riga &&
-          context.measureText(candidata).width >
-            maxWidth
+          context.measureText(candidata).width <= maxWidth
         ) {
-          righe.push(riga);
-          riga = parola;
-        } else {
           riga = candidata;
+          return;
         }
-      });
 
+        if (riga) {
+          righe.push(riga);
+          riga = "";
+        }
+
+        if (
+          context.measureText(parola).width <= maxWidth
+        ) {
+          riga = parola;
+          return;
+        }
+
+        /* Parola piu' larga della riga: si divide carattere per carattere. */
+        let pezzo = "";
+        Array.from(parola).forEach((carattere) => {
+          const tentativo = pezzo + carattere;
+
+          if (
+            pezzo &&
+            context.measureText(tentativo).width > maxWidth
+          ) {
+            righe.push(pezzo);
+            pezzo = carattere;
+          } else {
+            pezzo = tentativo;
+          }
+        });
+        riga = pezzo;
+      };
+
+      paragrafo.split(/\s+/).forEach(aggiungiParola);
       righe.push(riga);
     });
 
@@ -135,6 +161,64 @@ const troncaRiga = (
   }
 
   return `${risultato}…`;
+};
+
+/*
+ * Adatta il testo all'area disponibile: sceglie la dimensione piu'
+ * grande per cui tutte le righe entrano, senza tagliare nessuna
+ * parola. Con ancoraggio "alto" maxHeight e' lo spazio tra la prima
+ * e l'ultima base; con ancoraggio "basso" e' l'altezza totale del
+ * blocco, compresa l'altezza del carattere.
+ */
+const adattaTesto = (
+  context,
+  testo,
+  {
+    maxWidth,
+    maxHeight,
+    maxFont,
+    minFont = 10,
+    fattoreInterlinea = 1.32,
+    peso = 700,
+    ancoraggio = "alto"
+  }
+) => {
+  const pulito = String(testo || "").trim();
+  const massima = Math.max(6, Math.floor(maxFont));
+  const minima = Math.min(
+    massima,
+    Math.max(6, Math.floor(minFont))
+  );
+  let risultato = {
+    dimensione: massima,
+    interlinea: Math.max(1, Math.round(massima * fattoreInterlinea)),
+    righe: []
+  };
+
+  if (!pulito) return risultato;
+
+  for (let dimensione = massima; dimensione >= minima; dimensione -= 1) {
+    const interlinea = Math.max(
+      dimensione + 1,
+      Math.round(dimensione * fattoreInterlinea)
+    );
+
+    context.font = `${peso} ${dimensione}px ${FONT_TESTO}`;
+    const righe = spezzaTestoInRighe(
+      context,
+      pulito,
+      maxWidth
+    );
+    const altezza =
+      (righe.length - 1) * interlinea +
+      (ancoraggio === "basso" ? dimensione : 0);
+
+    risultato = { dimensione, interlinea, righe };
+
+    if (altezza <= maxHeight) break;
+  }
+
+  return risultato;
 };
 
 export async function creaImmagineSpotted(
@@ -265,9 +349,22 @@ const disegnaBadgeGruppo = (
     const fontN =
       fontNome ||
       `700 ${Math.round(altezza * 0.56)}px ${FONT_TESTO}`;
-    context.font = fontN;
-
+    const trovataDimensione = /(\d+)px/.exec(fontN);
+    let dimensioneNome = trovataDimensione
+      ? Number(trovataDimensione[1])
+      : Math.round(altezza * 0.56);
     const maxNome = larghezzaMassima - 48;
+
+    context.font = `700 ${dimensioneNome}px ${FONT_TESTO}`;
+
+    while (
+      dimensioneNome > 14 &&
+      context.measureText(nome).width > maxNome
+    ) {
+      dimensioneNome -= 1;
+      context.font = `700 ${dimensioneNome}px ${FONT_TESTO}`;
+    }
+
     const nomeMostrato =
       context.measureText(nome).width > maxNome
         ? troncaRiga(context, nome, maxNome)
@@ -1190,9 +1287,9 @@ const disegnaCardConFoto = (
     padding,
     testo,
     data,
-    fontTesto,
-    interlinea,
-    massimoRighe,
+    dimensioneTesto = 42,
+    fattoreInterlinea = 1.32,
+    minFont = 10,
     fontData,
     fontCta,
     invito = "Commenti e like nel link in Bio"
@@ -1307,26 +1404,22 @@ const disegnaCardConFoto = (
   context.textBaseline = "alphabetic";
 
   if (pulito) {
-    context.font = fontTesto;
-
-    let righe = spezzaTestoInRighe(
-      context,
-      pulito,
-      maxWidth
-    );
-
-    if (righe.length > massimoRighe) {
-      righe = righe.slice(0, massimoRighe);
-      righe[righe.length - 1] = troncaRiga(
-        context,
-        righe[righe.length - 1],
-        maxWidth
-      );
-    }
-
+    const topLimit = y + 56;
+    const adattato = adattaTesto(context, pulito, {
+      maxWidth,
+      maxHeight: Math.max(1, textBottom - topLimit),
+      maxFont: dimensioneTesto,
+      minFont,
+      fattoreInterlinea,
+      peso: 700,
+      ancoraggio: "basso"
+    });
+    const righe = adattato.righe;
+    const interlinea = adattato.interlinea;
     const inizioY =
       textBottom - (righe.length - 1) * interlinea;
 
+    context.font = `700 ${adattato.dimensione}px ${FONT_TESTO}`;
     context.fillStyle = "#ffffff";
     context.shadowColor = "rgba(0,0,0,0.45)";
     context.shadowBlur = 10;
@@ -1435,11 +1528,9 @@ async function creaImmagineSpottedVerticale(post) {
       padding: 52,
       testo,
       data,
-      fontTesto: gruppo
-        ? `700 32px ${FONT_TESTO}`
-        : `700 46px ${FONT_TESTO}`,
-      interlinea: gruppo ? 42 : 66,
-      massimoRighe: gruppo ? 14 : 3,
+      dimensioneTesto: gruppo ? 32 : 46,
+      fattoreInterlinea: gruppo ? 1.32 : 1.44,
+      minFont: 10,
       fontData: `400 33px ${FONT_TESTO}`,
       fontCta: `600 34px ${FONT_TESTO}`,
       invito: gruppo
@@ -1479,139 +1570,95 @@ async function creaImmagineSpottedVerticale(post) {
   let righe = [];
   let textStartY = cardY + (gruppo ? 98 : 120);
   let bloccoDomanda = null;
+  const ultimaBaseMassima =
+    cardBottomMassimo -
+    (gruppo ? 96 : 120) -
+    (gruppo ? 70 : 90) -
+    (gruppo ? 88 : 110);
 
   if (isQuestionAnswer) {
     const domandaEtichettaY = cardY + 96;
-
-    context.font = `600 34px ${FONT_TESTO}`;
-    let righeDomanda = spezzaTestoInRighe(
-      context,
-      domanda || "Domanda della community",
-      maxTextWidth
-    );
-
-    if (righeDomanda.length > 3) {
-      righeDomanda = righeDomanda.slice(0, 3);
-      righeDomanda[2] = troncaRiga(
-        context,
-        righeDomanda[2],
-        maxTextWidth
-      );
-    }
-
-    const domandaInterlinea = 46;
     const domandaInizioY = domandaEtichettaY + 46;
-    const domandaFineY =
-      domandaInizioY +
-      Math.max(0, righeDomanda.length - 1) *
-        domandaInterlinea;
+    const domandaTesto =
+      domanda || "Domanda della community";
+    let adattataDomanda = null;
+    let adattataRisposta = null;
 
-    const rispostaEtichettaY = domandaFineY + 60;
-    textStartY = rispostaEtichettaY + 50;
+    for (let dimensione = 44; dimensione >= 10; dimensione -= 1) {
+      const dimensioneDomanda = Math.min(
+        34,
+        Math.max(10, Math.round(dimensione * 0.74))
+      );
+      const domandaInterlinea = Math.max(
+        dimensioneDomanda + 1,
+        Math.round(dimensioneDomanda * 1.32)
+      );
 
-    const spazioRisposta =
-      cardBottomMassimo - 320 - textStartY;
-
-    for (
-      let dimensione = 44;
-      dimensione >= 30;
-      dimensione -= 2
-    ) {
-      const interlinea = Math.round(
-        dimensione * 1.5
+      context.font = `600 ${dimensioneDomanda}px ${FONT_TESTO}`;
+      const righeDomanda = spezzaTestoInRighe(
+        context,
+        domandaTesto,
+        maxTextWidth
+      );
+      const domandaFineY =
+        domandaInizioY +
+        Math.max(0, righeDomanda.length - 1) *
+          domandaInterlinea;
+      const rispostaEtichettaY = domandaFineY + 60;
+      const inizioRisposta = rispostaEtichettaY + 50;
+      const interlineaRisposta = Math.max(
+        dimensione + 1,
+        Math.round(dimensione * 1.45)
       );
 
       context.font = `700 ${dimensione}px ${FONT_TESTO}`;
-      const spezzate = spezzaTestoInRighe(
+      const righeRisposta = spezzaTestoInRighe(
         context,
         testo,
         maxTextWidth
       );
-      const righeDisponibili = Math.max(
-        1,
-        Math.floor(spazioRisposta / interlinea) + 1
-      );
+      const ultimaRisposta =
+        inizioRisposta +
+        Math.max(0, righeRisposta.length - 1) *
+          interlineaRisposta;
 
-      fontSize = dimensione;
-      lineHeight = interlinea;
-      righe = spezzate;
+      adattataDomanda = {
+        etichettaY: domandaEtichettaY,
+        righe: righeDomanda,
+        inizioY: domandaInizioY,
+        interlinea: domandaInterlinea,
+        dimensione: dimensioneDomanda,
+        rispostaEtichettaY
+      };
+      adattataRisposta = {
+        dimensione,
+        interlinea: interlineaRisposta,
+        righe: righeRisposta
+      };
+      textStartY = inizioRisposta;
 
-      if (spezzate.length <= righeDisponibili) {
-        break;
-      }
+      if (ultimaRisposta <= ultimaBaseMassima) break;
     }
 
-    const massimoRighe = Math.max(
-      1,
-      Math.floor(spazioRisposta / lineHeight) + 1
-    );
-
-    if (righe.length > massimoRighe) {
-      righe = righe.slice(0, massimoRighe);
-      righe[righe.length - 1] = troncaRiga(
-        context,
-        righe[righe.length - 1],
-        maxTextWidth
-      );
-    }
-
-    bloccoDomanda = {
-      etichettaY: domandaEtichettaY,
-      righe: righeDomanda,
-      inizioY: domandaInizioY,
-      interlinea: domandaInterlinea,
-      rispostaEtichettaY
-    };
+    righe = adattataRisposta.righe;
+    fontSize = adattataRisposta.dimensione;
+    lineHeight = adattataRisposta.interlinea;
+    bloccoDomanda = adattataDomanda;
   } else {
-    const spazioRighe =
-      cardBottomMassimo -
-      (gruppo ? 96 : 120) -
-      (gruppo ? 70 : 90) -
-      (gruppo ? 88 : 110) -
-      textStartY;
+    const spazioRighe = ultimaBaseMassima - textStartY;
+    const adattato = adattaTesto(context, testo, {
+      maxWidth: maxTextWidth,
+      maxHeight: spazioRighe,
+      maxFont: gruppo ? 44 : 48,
+      minFont: 10,
+      fattoreInterlinea: gruppo ? 1.32 : 1.5,
+      peso: 700,
+      ancoraggio: "alto"
+    });
 
-    for (
-      let dimensione = gruppo ? 44 : 48;
-      dimensione >= (gruppo ? 20 : 32);
-      dimensione -= 2
-    ) {
-      const interlinea = Math.round(
-        dimensione * (gruppo ? 1.32 : 1.5)
-      );
-
-      context.font = `700 ${dimensione}px ${FONT_TESTO}`;
-      const spezzate = spezzaTestoInRighe(
-        context,
-        testo,
-        maxTextWidth
-      );
-      const righeDisponibili = Math.max(
-        1,
-        Math.floor(spazioRighe / interlinea) + 1
-      );
-
-      fontSize = dimensione;
-      lineHeight = interlinea;
-      righe = spezzate;
-
-      if (spezzate.length <= righeDisponibili) {
-        break;
-      }
-    }
-
-    const massimoRighe = Math.max(
-      1,
-      Math.floor(spazioRighe / lineHeight) + 1
-    );
-
-    if (righe.length > massimoRighe) {
-      righe = righe.slice(0, massimoRighe);
-      righe[righe.length - 1] = troncaRiga(
-        context,
-        righe[righe.length - 1],
-        maxTextWidth
-      );
-    }
+    fontSize = adattato.dimensione;
+    lineHeight = adattato.interlinea;
+    righe = adattato.righe;
   }
 
   const ultimaRigaY =
@@ -1651,7 +1698,7 @@ async function creaImmagineSpottedVerticale(post) {
     );
 
     context.fillStyle = "rgba(255,255,255,0.88)";
-    context.font = `600 34px ${FONT_TESTO}`;
+    context.font = `600 ${bloccoDomanda.dimensione}px ${FONT_TESTO}`;
     context.shadowColor = "rgba(0,0,0,0.35)";
     context.shadowBlur = 8;
 
@@ -1962,11 +2009,9 @@ async function creaImmagineSpottedInstagram(post) {
       padding: 48,
       testo,
       data,
-      fontTesto: gruppo
-        ? `700 26px ${FONT_TESTO}`
-        : `700 38px ${FONT_TESTO}`,
-      interlinea: gruppo ? 34 : 54,
-      massimoRighe: gruppo ? 11 : 2,
+      dimensioneTesto: gruppo ? 26 : 38,
+      fattoreInterlinea: gruppo ? 1.3 : 1.42,
+      minFont: 10,
       fontData: `400 28px ${FONT_TESTO}`,
       fontCta: `600 30px ${FONT_TESTO}`,
       invito: gruppo
@@ -2007,139 +2052,95 @@ async function creaImmagineSpottedInstagram(post) {
   let righe = [];
   let textStartY = cardY + (gruppo ? 70 : 80);
   let bloccoDomanda = null;
+  const ultimaBaseMassima =
+    cardBottomMassimo -
+    (gruppo ? 64 : 90) -
+    (gruppo ? 46 : 62) -
+    (gruppo ? 62 : 100);
 
   if (isQuestionAnswer) {
     const domandaEtichettaY = cardY + 74;
-
-    context.font = `600 26px ${FONT_TESTO}`;
-    let righeDomanda = spezzaTestoInRighe(
-      context,
-      domanda || "Domanda della community",
-      maxTextWidth
-    );
-
-    if (righeDomanda.length > 2) {
-      righeDomanda = righeDomanda.slice(0, 2);
-      righeDomanda[1] = troncaRiga(
-        context,
-        righeDomanda[1],
-        maxTextWidth
-      );
-    }
-
-    const domandaInterlinea = 34;
     const domandaInizioY = domandaEtichettaY + 38;
-    const domandaFineY =
-      domandaInizioY +
-      Math.max(0, righeDomanda.length - 1) *
-        domandaInterlinea;
+    const domandaTesto =
+      domanda || "Domanda della community";
+    let adattataDomanda = null;
+    let adattataRisposta = null;
 
-    const rispostaEtichettaY = domandaFineY + 56;
-    textStartY = rispostaEtichettaY + 42;
+    for (let dimensione = 38; dimensione >= 10; dimensione -= 1) {
+      const dimensioneDomanda = Math.min(
+        26,
+        Math.max(10, Math.round(dimensione * 0.72))
+      );
+      const domandaInterlinea = Math.max(
+        dimensioneDomanda + 1,
+        Math.round(dimensioneDomanda * 1.3)
+      );
 
-    const spazioRisposta =
-      cardBottomMassimo - 252 - textStartY;
-
-    for (
-      let dimensione = 38;
-      dimensione >= 26;
-      dimensione -= 2
-    ) {
-      const interlinea = Math.round(
-        dimensione * 1.36
+      context.font = `600 ${dimensioneDomanda}px ${FONT_TESTO}`;
+      const righeDomanda = spezzaTestoInRighe(
+        context,
+        domandaTesto,
+        maxTextWidth
+      );
+      const domandaFineY =
+        domandaInizioY +
+        Math.max(0, righeDomanda.length - 1) *
+          domandaInterlinea;
+      const rispostaEtichettaY = domandaFineY + 56;
+      const inizioRisposta = rispostaEtichettaY + 42;
+      const interlineaRisposta = Math.max(
+        dimensione + 1,
+        Math.round(dimensione * 1.36)
       );
 
       context.font = `700 ${dimensione}px ${FONT_TESTO}`;
-      const spezzate = spezzaTestoInRighe(
+      const righeRisposta = spezzaTestoInRighe(
         context,
         testo,
         maxTextWidth
       );
-      const righeDisponibili = Math.max(
-        1,
-        Math.floor(spazioRisposta / interlinea) + 1
-      );
+      const ultimaRisposta =
+        inizioRisposta +
+        Math.max(0, righeRisposta.length - 1) *
+          interlineaRisposta;
 
-      fontSize = dimensione;
-      lineHeight = interlinea;
-      righe = spezzate;
+      adattataDomanda = {
+        etichettaY: domandaEtichettaY,
+        righe: righeDomanda,
+        inizioY: domandaInizioY,
+        interlinea: domandaInterlinea,
+        dimensione: dimensioneDomanda,
+        rispostaEtichettaY
+      };
+      adattataRisposta = {
+        dimensione,
+        interlinea: interlineaRisposta,
+        righe: righeRisposta
+      };
+      textStartY = inizioRisposta;
 
-      if (spezzate.length <= righeDisponibili) {
-        break;
-      }
+      if (ultimaRisposta <= ultimaBaseMassima) break;
     }
 
-    const massimoRighe = Math.max(
-      1,
-      Math.floor(spazioRisposta / lineHeight) + 1
-    );
-
-    if (righe.length > massimoRighe) {
-      righe = righe.slice(0, massimoRighe);
-      righe[righe.length - 1] = troncaRiga(
-        context,
-        righe[righe.length - 1],
-        maxTextWidth
-      );
-    }
-
-    bloccoDomanda = {
-      etichettaY: domandaEtichettaY,
-      righe: righeDomanda,
-      inizioY: domandaInizioY,
-      interlinea: domandaInterlinea,
-      rispostaEtichettaY
-    };
+    righe = adattataRisposta.righe;
+    fontSize = adattataRisposta.dimensione;
+    lineHeight = adattataRisposta.interlinea;
+    bloccoDomanda = adattataDomanda;
   } else {
-    const spazioRighe =
-      cardBottomMassimo -
-      (gruppo ? 64 : 90) -
-      (gruppo ? 46 : 62) -
-      (gruppo ? 62 : 100) -
-      textStartY;
+    const spazioRighe = ultimaBaseMassima - textStartY;
+    const adattato = adattaTesto(context, testo, {
+      maxWidth: maxTextWidth,
+      maxHeight: spazioRighe,
+      maxFont: gruppo ? 38 : 44,
+      minFont: 10,
+      fattoreInterlinea: gruppo ? 1.3 : 1.36,
+      peso: 700,
+      ancoraggio: "alto"
+    });
 
-    for (
-      let dimensione = gruppo ? 38 : 44;
-      dimensione >= (gruppo ? 20 : 28);
-      dimensione -= 2
-    ) {
-      const interlinea = Math.round(
-        dimensione * (gruppo ? 1.3 : 1.36)
-      );
-
-      context.font = `700 ${dimensione}px ${FONT_TESTO}`;
-      const spezzate = spezzaTestoInRighe(
-        context,
-        testo,
-        maxTextWidth
-      );
-      const righeDisponibili = Math.max(
-        1,
-        Math.floor(spazioRighe / interlinea) + 1
-      );
-
-      fontSize = dimensione;
-      lineHeight = interlinea;
-      righe = spezzate;
-
-      if (spezzate.length <= righeDisponibili) {
-        break;
-      }
-    }
-
-    const massimoRighe = Math.max(
-      1,
-      Math.floor(spazioRighe / lineHeight) + 1
-    );
-
-    if (righe.length > massimoRighe) {
-      righe = righe.slice(0, massimoRighe);
-      righe[righe.length - 1] = troncaRiga(
-        context,
-        righe[righe.length - 1],
-        maxTextWidth
-      );
-    }
+    fontSize = adattato.dimensione;
+    lineHeight = adattato.interlinea;
+    righe = adattato.righe;
   }
 
   const ultimaRigaY =
@@ -2179,7 +2180,7 @@ async function creaImmagineSpottedInstagram(post) {
     );
 
     context.fillStyle = "rgba(255,255,255,0.88)";
-    context.font = `600 26px ${FONT_TESTO}`;
+    context.font = `600 ${bloccoDomanda.dimensione}px ${FONT_TESTO}`;
     context.shadowColor = "rgba(0,0,0,0.35)";
     context.shadowBlur = 8;
 
@@ -2375,76 +2376,44 @@ async function creaImmagineSpottedFoto(post) {
   if (testo) {
     /*
      * Il testo si rimpicciolisce finché entra tutto nello spazio
-     * libero. Le proposte gruppo hanno piu' spazio perche' partono
-     * sotto il badge e possono usare caratteri piu' piccoli.
+     * libero, senza tagliare nessuna parola. Le proposte gruppo hanno
+     * piu' spazio perche' partono sotto il badge.
      */
     const limiteAlto = gruppo
       ? foto
         ? 640
         : 585
       : 1120;
-    let dimensioneTesto = gruppo ? 42 : 44;
-    let interlineaTesto = Math.round(
-      dimensioneTesto * (gruppo ? 1.26 : 1.3)
-    );
-    let righeTesto = [];
-
-    for (
-      let dimensione = gruppo ? 42 : 44;
-      dimensione >= (gruppo ? 18 : 24);
-      dimensione -= 2
-    ) {
-      const interlinea = Math.round(
-        dimensione * (gruppo ? 1.26 : 1.3)
-      );
-      context.font = `700 ${dimensione}px ${FONT_TESTO}`;
-      const righe = spezzaTestoInRighe(
-        context,
-        testo,
-        maxWidth
-      );
-      const primaRiga =
-        1716 - (righe.length - 1) * interlinea;
-
-      dimensioneTesto = dimensione;
-      interlineaTesto = interlinea;
-      righeTesto = righe;
-
-      if (righe.length <= 1 || primaRiga >= limiteAlto) {
-        break;
-      }
-    }
-
-    context.font = `700 ${dimensioneTesto}px ${FONT_TESTO}`;
-
-    const righeMassime = Math.max(
-      1,
-      Math.floor((1716 - limiteAlto) / interlineaTesto) + 1
-    );
-
-    if (righeTesto.length > righeMassime) {
-      righeTesto = righeTesto.slice(0, righeMassime);
-      righeTesto[righeTesto.length - 1] = troncaRiga(
-        context,
-        righeTesto[righeTesto.length - 1],
-        maxWidth
-      );
-    }
-
+    const adattato = adattaTesto(context, testo, {
+      maxWidth,
+      maxHeight: 1716 - limiteAlto,
+      maxFont: gruppo ? 42 : 44,
+      minFont: 10,
+      fattoreInterlinea: gruppo ? 1.26 : 1.3,
+      peso: 700,
+      ancoraggio: "basso"
+    });
+    const dimensioneTesto = adattato.dimensione;
+    const interlineaTesto = adattato.interlinea;
+    const righeTesto = adattato.righe;
     const inizioY =
       1716 - (righeTesto.length - 1) * interlineaTesto;
 
     /* Con la foto il badge si appoggia sopra il testo. */
     if (gruppo && foto) {
+      const altezzaBadge = gruppo.nome
+        ? Math.round(54 * 1.94)
+        : 54;
       const badgeY = Math.max(
         410,
-        inizioY - dimensioneTesto - 26 - 54
+        inizioY - dimensioneTesto - 26 - altezzaBadge
       );
 
       disegnaBadgeGruppo(context, {
         centroX: width / 2,
         y: badgeY,
         etichetta: gruppo.etichetta,
+        nome: gruppo.nome,
         altezza: 54,
         larghezzaMassima: maxWidth
       });
