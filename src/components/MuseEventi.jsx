@@ -33,13 +33,17 @@ const caricaEventi = async () => {
 };
 
 /*
- * Tutti gli spotted approvati e pubblicati per l'accesso Muse.
+ * Solo gli spotted approvati per Instagram in «📷 Da pubblicare su
+ * Instagram»: gli approvati dal solo workflow pending non entrano qui.
  */
 const caricaSpotted = async () => {
   const dati = await spottedMuse();
-  const lista = Array.isArray(dati?.spotted)
-    ? dati.spotted
-    : [];
+  const lista = (Array.isArray(dati?.spotted) ? dati.spotted : []).filter(
+    (post) =>
+      post?.instagramStato !== "rifiutato" &&
+      (post?.instagramStato === "approvato" ||
+        post?.museApprovato === true)
+  );
 
   return [...lista].sort((a, b) => {
     const dataA = new Date(
@@ -129,8 +133,8 @@ const giorniDelPeriodo = (periodo) => {
 
 /*
  * Accesso personalizzato per muse@gmail.com: prepara i caroselli
- * degli eventi dei due periodi della settimana e mostra gli spotted
- * approvati da admin e moderatori.
+ * degli eventi dei due periodi della settimana e mostra solo gli
+ * spotted approvati per Instagram.
  */
 function MuseEventi({ user, logout = () => {} }) {
   const [sezione, setSezione] = useState("eventi");
@@ -616,9 +620,9 @@ function MuseEventi({ user, logout = () => {} }) {
           <>
             <div className="muse-intro">
               <p>
-                Tutti gli spotted approvati e pubblicati. Puoi
-                scaricare ogni spotted in formato verticale,
-                quadrato o foto.
+                Solo gli spotted approvati per Instagram in «📷 Da
+                pubblicare su Instagram». Puoi scaricare ogni spotted
+                in formato verticale, quadrato o foto.
               </p>
 
               <button
@@ -655,7 +659,7 @@ function MuseEventi({ user, logout = () => {} }) {
                 <p className="muse-stato">
                   {testoRicerca
                     ? "Nessuno spotted trovato con questa ricerca."
-                    : "Nessuno spotted approvato per ora."}
+                    : "Nessuno spotted approvato per Instagram per ora."}
                 </p>
               )}
 
@@ -666,8 +670,8 @@ function MuseEventi({ user, logout = () => {} }) {
                   <p className="muse-conteggio">
                     {spottedFiltrati.length}{" "}
                     {spottedFiltrati.length === 1
-                      ? "spotted approvato"
-                      : "spotted approvati"}
+                      ? "spotted approvato per Instagram"
+                      : "spotted approvati per Instagram"}
                   </p>
 
                   <div className="muse-spotted-lista">

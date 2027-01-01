@@ -27186,9 +27186,11 @@ if (
     }
 
     /*
-     * Accesso Muse: tutti gli spotted approvati e pubblicati. Il Worker
-     * controlla che chi chiede sia muse@gmail.com (o ruolo muse o
-     * admin), non solo il browser.
+     * Accesso Muse: solo gli spotted approvati per Instagram in
+     * «📷 Da pubblicare su Instagram». Gli spotted approvati dal solo
+     * workflow pending restano nel feed del sito e non entrano qui.
+     * Il Worker controlla che chi chiede sia muse@gmail.com (o ruolo
+     * muse o admin), non solo il browser.
      */
     if (
       request.method === "POST" &&
@@ -27240,11 +27242,20 @@ if (
           "select=id,data"
         ).catch(() => []);
         const spotted = (Array.isArray(righe) ? righe : [])
-          .filter(
-            (riga) =>
-              riga?.data &&
-              String(riga.data.status || "") === "published"
-          )
+          .filter((riga) => {
+            const dati = riga?.data;
+
+            if (!dati || String(dati.status || "") !== "published") {
+              return false;
+            }
+
+            if (dati.instagramStato === "rifiutato") return false;
+
+            return (
+              dati.instagramStato === "approvato" ||
+              dati.museApprovato === true
+            );
+          })
           .map((riga) => ({ id: riga.id, ...riga.data }));
 
         return rispostaJson(
