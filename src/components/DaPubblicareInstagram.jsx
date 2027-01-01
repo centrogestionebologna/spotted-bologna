@@ -233,8 +233,10 @@ function DaPubblicareInstagram({
         <p>
           Scegli se gli spotted e gli eventi entrano da soli nella lista
           📸 Instagram oppure se vuoi approvarli o rifiutarli qui. Con
-          la pubblicazione manuale, ciò che non viene approvato entro
-          7 giorni viene rifiutato in automatico.
+          la selezione manuale, gli spotted devono essere approvati per
+          finire in Spotted pubblicati e, se non vengono approvati entro
+          7 giorni, vengono eliminati da «Spotted da approvare». Per gli
+          eventi non approvati entro 7 giorni scatta il rifiuto automatico.
         </p>
 
         <div className="instagram-impostazioni-tasti">
@@ -258,7 +260,7 @@ function DaPubblicareInstagram({
               <small>
                 {instagramAutoSpotted
                   ? "Pubblicazione automatica: i nuovi spotted entrano da soli in lista"
-                  : "Pubblicazione manuale: approva o rifiuta qui ogni spotted; dopo 7 giorni senza approvazione viene rifiutato"}
+                  : "Selezione manuale: approva o rifiuta qui ogni spotted; senza approvazione resta in Spotted da approvare e dopo 7 giorni viene eliminato"}
               </small>
             </span>
 

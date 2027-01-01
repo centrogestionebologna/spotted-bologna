@@ -431,6 +431,8 @@ const [followRequestInProgress, setFollowRequestInProgress] = useState({});
   const [numeroIscritti, setNumeroIscritti] =
   useState(0);  const [postVisibili, setPostVisibili] =
   useState(10);
+  const [eliminazioneTuttiSpotted, setEliminazioneTuttiSpotted] =
+  useState(false);
   const [
   altriPostDisponibili,
   setAltriPostDisponibili
@@ -2391,6 +2393,7 @@ const caricaPost = async () => {
     const snapshot = await getDocs(
       query(
         collection(db, "posts"),
+        where("status", "==", "published"),
         orderBy("createdAt", "desc"),
         limit(LIMITE_POST)
       )
@@ -2444,6 +2447,7 @@ const caricaPost = async () => {
       const snapshot = await getDocs(
         query(
           collection(db, "posts"),
+          where("status", "==", "published"),
           orderBy("createdAt", "desc"),
           startAfter(ultimoPostLettoRef.current),
           limit(LIMITE_POST)
@@ -3707,6 +3711,7 @@ const pubblicaSegnalazione = async ({
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
     approvalEnabledPosts ||
+    !instagramAutoSpotted ||
     mediaDaApprovare;
   const daControllareConIA =
     !decisioneLocale && Boolean(pulito);
@@ -3906,6 +3911,7 @@ const inviaSpotted = async () => {
     contieneParolaVietata ||
     analisiAnnuncio.rilevata ||
     approvalEnabledPosts ||
+    !instagramAutoSpotted ||
     mediaDaApprovare;
 
   /* Testo senza regole locali: lo controlla Gemini dopo. */
@@ -5030,8 +5036,14 @@ const approvaPost = async (post) => {
   /* Il motivo di moderazione serve solo agli admin. */
   delete postData.flagReason;
 
+  const approvatoDa =
+    savedNickname || user?.displayName || "Staff";
   const datiDaPubblicare = {
     ...postData,
+    status: "published",
+    approvatoManualmente: true,
+    approvatoDa,
+    approvatoIl: new Date().toISOString(),
     reports: 0,
     reportedBy: []
   };
@@ -5916,6 +5928,90 @@ const eliminaPost = async (postId) => {
   caricaPost();
   caricaCommenti();
   caricaLike();
+};
+
+const eliminaTuttiPost = async () => {
+  if (!isAdmin || eliminazioneTuttiSpotted) return;
+
+  const conferma = window.confirm(
+    "Vuoi davvero eliminare tutti gli spotted pubblicati? L'operazione non si può annullare."
+  );
+
+  if (!conferma) return;
+
+  setEliminazioneTuttiSpotted(true);
+
+  try {
+    const postsSnapshot = await getDocs(
+      query(
+        collection(db, "posts"),
+        where("status", "==", "published")
+      )
+    );
+    const ids = new Set(
+      postsSnapshot.docs.map((documento) => documento.id)
+    );
+
+    const [commentiSnapshot, likeSnapshot] =
+      await Promise.all([
+        getDocs(collection(db, "comments")),
+        getDocs(collection(db, "likes"))
+      ]);
+
+    const operazioni = [];
+
+    commentiSnapshot.forEach((commento) => {
+      if (ids.has(commento.data().postId)) {
+        operazioni.push(
+          deleteDoc(doc(db, "comments", commento.id))
+        );
+      }
+    });
+
+    likeSnapshot.forEach((like) => {
+      if (ids.has(like.data().postId)) {
+        operazioni.push(
+          deleteDoc(doc(db, "likes", like.id))
+        );
+      }
+    });
+
+    postsSnapshot.forEach((documento) => {
+      operazioni.push(
+        deleteDoc(doc(db, "posts", documento.id))
+      );
+    });
+
+    await Promise.all(operazioni);
+
+    setPosts([]);
+    setPostVisibili(10);
+    setAltriPostDisponibili(false);
+    ultimoPostLettoRef.current = null;
+    postIdsCaricatiRef.current = [];
+    setPostIdsCaricati([]);
+
+    await salvaLog(
+      "Elimina tutti gli spotted",
+      `${ids.size} spotted pubblicati`
+    );
+
+    await caricaPost();
+    caricaCommenti();
+    caricaLike();
+
+    alert(`Eliminati ${ids.size} spotted pubblicati.`);
+  } catch (errore) {
+    console.error(
+      "Eliminazione di tutti gli spotted non riuscita:",
+      errore
+    );
+    alert(
+      "Non è stato possibile eliminare tutti gli spotted. Riprova."
+    );
+  } finally {
+    setEliminazioneTuttiSpotted(false);
+  }
 };
 const logout = async () => {
 
@@ -9558,8 +9654,10 @@ return (
 {!onboardingInCorso && (
 <div data-usage-sezione="spotted">
 
+<div className="spotted-testa-riga">
 <h2>Spotted pubblicati</h2>
 {isAdmin && (
+<div className="spotted-testa-strumenti">
 <input
 type="text"
 placeholder="Cerca negli spotted..."
@@ -9568,7 +9666,20 @@ onChange={(e) =>
 setRicercaSpotted(e.target.value)
 }
 />
+<button
+type="button"
+className="spotted-elimina-tutti"
+onClick={eliminaTuttiPost}
+disabled={eliminazioneTuttiSpotted || posts.length === 0}
+title="Elimina tutti gli spotted pubblicati"
+>
+{eliminazioneTuttiSpotted
+  ? "Eliminazione…"
+  : "🗑️ Elimina tutti"}
+</button>
+</div>
 )}
+</div>
 {feed
   .slice(0, limiteSpotted)
   .map((elemento) =>

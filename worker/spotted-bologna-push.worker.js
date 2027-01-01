@@ -19616,11 +19616,19 @@ async function leggiImpostazioniInstagram({ env, accessToken }) {
 }
 
 /*
- * Con la pubblicazione manuale, gli spotted e gli eventi che non
- * vengono approvati entro 7 giorni vengono rifiutati in automatico.
+ * Pulizia automatica di spotted ed eventi in attesa.
+ *
+ * Spotted: chi resta in «Spotted da approvare» per piu' di 7 giorni
+ * viene archiviato tra i pending rifiutati e tolto dalla lista. Le
+ * vecchie righe non pubblicate rimaste nella tabella posts vengono
+ * spostate in pending (se recenti) oppure rimosse: in «Spotted
+ * pubblicati» restano solo gli spotted approvati.
+ *
+ * Eventi: con la pubblicazione manuale su Instagram, quelli non
+ * approvati entro 7 giorni vengono rifiutati in automatico.
  * Il controllo gira a ogni ora insieme agli altri lavori del cron.
  */
-async function rifiutaInAttesaInstagramAutomatico(env) {
+async function pulisciScadutiAutomatico(env) {
   const serviceAccount = JSON.parse(
     env.FIREBASE_SERVICE_ACCOUNT
   );
@@ -19630,75 +19638,181 @@ async function rifiutaInAttesaInstagramAutomatico(env) {
     accessToken
   });
 
-  if (impostazioni.autoSpotted && impostazioni.autoEventi) {
-    return { spotted: 0, eventi: 0 };
-  }
-
   const adesso = new Date();
   const adessoIso = adesso.toISOString();
   const limiteMs =
     adesso.getTime() -
     GIORNI_ATTESA_APPROVAZIONE_INSTAGRAM *
       MS_GIORNO_APPROVAZIONE_INSTAGRAM;
-  let spottedRifiutati = 0;
+  let pendingEliminati = 0;
+  let postSpostati = 0;
+  let postRimossi = 0;
   let eventiRifiutati = 0;
 
-  if (!impostazioni.autoSpotted) {
-    let righe = [];
+  /* 1. Pending spotted scaduti: archivio e rimozione dalla lista. */
+  let pendingDocumenti = [];
+
+  try {
+    pendingDocumenti = await leggiCollezioneConServiceAccount({
+      env,
+      accessToken,
+      percorso: "pendingPosts"
+    });
+  } catch (errore) {
+    console.error(
+      "Pulizia pending: lista non letta:",
+      errore
+    );
+  }
+
+  for (const documento of Array.isArray(pendingDocumenti)
+    ? pendingDocumenti
+    : []) {
+    const campi = documento?.fields || {};
+    const dati = datiDaCampiFirestore(campi);
+
+    if (
+      dati.type === "groupProposal" ||
+      dati.type === "moderatorRequest" ||
+      dati.tipo === "segnalazione-admin" ||
+      dati.flagReason === "Segnalato dalla community"
+    ) {
+      continue;
+    }
+
+    const creatoMs = Date.parse(String(dati.createdAt || ""));
+
+    if (!Number.isFinite(creatoMs) || creatoMs > limiteMs) {
+      continue;
+    }
+
+    const id = String(documento?.name || "")
+      .split("/")
+      .pop();
+
+    if (!id) continue;
 
     try {
-      righe = await supabaseLeggiRighe(
+      await creaDocumentoConServiceAccount({
         env,
-        "posts",
-        "select=id,data"
-      );
+        accessToken,
+        collectionId: "pendingRifiutati",
+        fields: {
+          ...campi,
+          rifiutatoIl: { stringValue: adessoIso },
+          rifiutatoMs: {
+            integerValue: String(adesso.getTime())
+          },
+          rifiutatoDa: { stringValue: "Automatico" },
+          motivoRifiuto: {
+            stringValue: "Non approvato entro 7 giorni"
+          }
+        }
+      });
     } catch (errore) {
-      console.error(
-        "Rifiuto automatico Instagram: post non letti:",
+      console.warn(
+        "Pending scaduto non archiviato:",
+        id,
         errore
       );
     }
 
-    for (const riga of Array.isArray(righe) ? righe : []) {
-      const post = riga?.data || {};
+    try {
+      await eliminaDocumentoConServiceAccount({
+        env,
+        accessToken,
+        percorso: `pendingPosts/${encodeURIComponent(id)}`
+      });
+      pendingEliminati += 1;
+    } catch (errore) {
+      console.error(
+        "Pending scaduto non rimosso:",
+        id,
+        errore
+      );
+    }
+  }
 
-      if (
-        post.instagramStato === "approvato" ||
-        post.instagramStato === "rifiutato" ||
-        post.museApprovato === true
-      ) {
-        continue;
-      }
+  /*
+   * 2. Vecchie righe non pubblicate nella tabella posts: quelle
+   * recenti tornano in pending, le altre vengono tolte dal database.
+   */
+  let righePost = [];
 
-      const creatoMs = Date.parse(String(post.createdAt || ""));
+  try {
+    righePost = await supabaseLeggiRighe(
+      env,
+      "posts",
+      "select=id,data"
+    );
+  } catch (errore) {
+    console.error(
+      "Pulizia posts non pubblicati: lettura non riuscita:",
+      errore
+    );
+  }
 
-      if (!Number.isFinite(creatoMs) || creatoMs > limiteMs) {
-        continue;
-      }
+  for (const riga of Array.isArray(righePost) ? righePost : []) {
+    const post = riga?.data || {};
 
+    if (String(post.status || "") === "published") continue;
+
+    if (
+      post.type === "groupProposal" ||
+      post.type === "moderatorRequest" ||
+      post.tipo === "segnalazione-admin"
+    ) {
+      continue;
+    }
+
+    const id = String(riga?.id || "");
+
+    if (!id) continue;
+
+    const creatoMs = Date.parse(String(post.createdAt || ""));
+
+    if (Number.isFinite(creatoMs) && creatoMs > limiteMs) {
       try {
-        await supabaseUnisci(env, "posts", riga.id, {
-          instagramStato: "rifiutato",
-          instagramApprovatoIl: "",
-          instagramApprovatoDa: "",
-          instagramRifiutatoIl: adessoIso,
-          instagramRifiutatoDa: "Automatico",
-          museApprovato: false,
-          museApprovatoIl: "",
-          museApprovatoDa: ""
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `pendingPosts/${encodeURIComponent(id)}`,
+          fields: campiFirestoreDaDati({
+            ...post,
+            status: "pending",
+            moderationState:
+              post.moderationState || "pending"
+          })
         });
-        spottedRifiutati += 1;
+        await eliminaDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: `posts/${encodeURIComponent(id)}`
+        });
+        postSpostati += 1;
       } catch (errore) {
         console.error(
-          "Rifiuto automatico spotted non salvato:",
-          riga.id,
+          "Post non pubblicato non spostato in pending:",
+          id,
           errore
         );
       }
+      continue;
     }
 
-    if (spottedRifiutati > 0) {
-      await segnaModifica(env, "posts", false);
+    try {
+      await eliminaDocumentoConServiceAccount({
+        env,
+        accessToken,
+        percorso: `posts/${encodeURIComponent(id)}`
+      });
+      postRimossi += 1;
+    } catch (errore) {
+      console.error(
+        "Post non pubblicato non rimosso:",
+        id,
+        errore
+      );
     }
   }
 
@@ -19780,13 +19894,23 @@ async function rifiutaInAttesaInstagramAutomatico(env) {
     }
   }
 
-  if (spottedRifiutati > 0 || eventiRifiutati > 0) {
+  if (
+    pendingEliminati > 0 ||
+    postSpostati > 0 ||
+    postRimossi > 0 ||
+    eventiRifiutati > 0
+  ) {
     console.log(
-      `Rifiuto automatico Instagram dopo ${GIORNI_ATTESA_APPROVAZIONE_INSTAGRAM} giorni: ${spottedRifiutati} spotted, ${eventiRifiutati} eventi.`
+      `Pulizia dopo ${GIORNI_ATTESA_APPROVAZIONE_INSTAGRAM} giorni: ${pendingEliminati} pending eliminati, ${postSpostati} post spostati in pending, ${postRimossi} post non pubblicati rimossi, ${eventiRifiutati} eventi rifiutati.`
     );
   }
 
-  return { spotted: spottedRifiutati, eventi: eventiRifiutati };
+  return {
+    pendingEliminati,
+    postSpostati,
+    postRimossi,
+    eventiRifiutati
+  };
 }
 
 export default {
@@ -19957,10 +20081,10 @@ export default {
      * approvati entro 7 giorni vengono rifiutati in automatico.
      */
     const rifiutoInstagram =
-      rifiutaInAttesaInstagramAutomatico(env).catch(
+      pulisciScadutiAutomatico(env).catch(
         (errore) => {
           console.error(
-            "Errore rifiuto automatico Instagram:",
+            "Errore pulizia automatica scaduti:",
             errore
           );
         }
@@ -27116,7 +27240,11 @@ if (
           "select=id,data"
         ).catch(() => []);
         const spotted = (Array.isArray(righe) ? righe : [])
-          .filter((riga) => riga?.data)
+          .filter(
+            (riga) =>
+              riga?.data &&
+              String(riga.data.status || "") === "published"
+          )
           .map((riga) => ({ id: riga.id, ...riga.data }));
 
         return rispostaJson(
