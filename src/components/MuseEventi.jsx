@@ -9,6 +9,7 @@ import {
   scaricaCanvasEventi
 } from "../utils/immagineEventi";
 import { formattaDataIso, isoDaData } from "../utils/eventi";
+import { scaricaImmagineSpotted } from "../utils/immagineSpotted";
 import { spottedMuse } from "../services/pushSender";
 
 const WORKER_URL =
@@ -32,7 +33,7 @@ const caricaEventi = async () => {
 };
 
 /*
- * Spotted approvati da admin o moderatori per l'accesso Muse.
+ * Tutti gli spotted approvati e pubblicati per l'accesso Muse.
  */
 const caricaSpotted = async () => {
   const dati = await spottedMuse();
@@ -42,10 +43,10 @@ const caricaSpotted = async () => {
 
   return [...lista].sort((a, b) => {
     const dataA = new Date(
-      a.museApprovatoIl || a.createdAt || 0
+      a.createdAt || a.museApprovatoIl || 0
     ).getTime();
     const dataB = new Date(
-      b.museApprovatoIl || b.createdAt || 0
+      b.createdAt || b.museApprovatoIl || 0
     ).getTime();
 
     return (
@@ -145,6 +146,8 @@ function MuseEventi({ user, logout = () => {} }) {
     useState(true);
   const [erroreSpotted, setErroreSpotted] = useState("");
   const [ricerca, setRicerca] = useState("");
+  const [downloadInCorso, setDownloadInCorso] = useState("");
+  const [erroreDownload, setErroreDownload] = useState("");
 
   useEffect(() => {
     let annullato = false;
@@ -211,6 +214,27 @@ function MuseEventi({ user, logout = () => {} }) {
       );
     } finally {
       setCaricamentoSpotted(false);
+    }
+  };
+
+  const scaricaSpotted = async (post, formato) => {
+    if (downloadInCorso) return;
+
+    setErroreDownload("");
+    setDownloadInCorso(`${post.id}-${formato}`);
+
+    try {
+      await scaricaImmagineSpotted(post, 0, formato);
+    } catch (erroreDownloadImmagine) {
+      console.error(
+        "Errore durante la creazione dell'immagine dello spotted:",
+        erroreDownloadImmagine
+      );
+      setErroreDownload(
+        "Non è stato possibile creare l'immagine dello spotted. Riprova."
+      );
+    } finally {
+      setDownloadInCorso("");
     }
   };
 
@@ -600,9 +624,9 @@ function MuseEventi({ user, logout = () => {} }) {
           <>
             <div className="muse-intro">
               <p>
-                Gli spotted approvati da admin e moderatori. Qui
-                compaiono appena vengono approvati dalla sezione
-                «📷 Da pubblicare su Instagram».
+                Tutti gli spotted approvati e pubblicati. Puoi
+                scaricare ogni spotted in formato verticale,
+                quadrato o foto.
               </p>
 
               <button
@@ -624,6 +648,12 @@ function MuseEventi({ user, logout = () => {} }) {
             {erroreSpotted && (
               <p className="muse-errore" role="alert">
                 {erroreSpotted}
+              </p>
+            )}
+
+            {erroreDownload && (
+              <p className="muse-errore" role="alert">
+                {erroreDownload}
               </p>
             )}
 
@@ -703,6 +733,54 @@ function MuseEventi({ user, logout = () => {} }) {
                               🕒 {etichettaDataOra(post.createdAt)}
                             </span>
                           )}
+                        </div>
+
+                        <div
+                          className="muse-spotted-scarica"
+                          role="group"
+                          aria-label="Scarica lo spotted"
+                        >
+                          {[
+                            {
+                              formato: "verticale",
+                              etichetta:
+                                "Scarica formato verticale"
+                            },
+                            {
+                              formato: "instagram",
+                              etichetta:
+                                "Scarica formato quadrato"
+                            },
+                            {
+                              formato: "foto",
+                              etichetta: "Scarica formato foto"
+                            }
+                          ].map((voce) => {
+                            const inCorso =
+                              downloadInCorso ===
+                              `${post.id}-${voce.formato}`;
+
+                            return (
+                              <button
+                                key={voce.formato}
+                                type="button"
+                                className="muse-spotted-scarica-btn"
+                                disabled={Boolean(
+                                  downloadInCorso
+                                )}
+                                onClick={() =>
+                                  scaricaSpotted(
+                                    post,
+                                    voce.formato
+                                  )
+                                }
+                              >
+                                {inCorso
+                                  ? "Preparazione…"
+                                  : `⬇️ ${voce.etichetta}`}
+                              </button>
+                            );
+                          })}
                         </div>
                       </article>
                     ))}

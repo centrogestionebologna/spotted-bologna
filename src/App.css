@@ -18893,6 +18893,38 @@ details summary {
   font-size: 11.5px;
 }
 
+.muse-spotted-scarica {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  margin-top: 4px;
+}
+
+.muse-spotted-scarica-btn {
+  flex: 1 1 170px;
+  padding: 10px 12px;
+
+  border: 1px solid #f4c542;
+  border-radius: 10px;
+  background: rgba(244, 197, 66, 0.12);
+  color: #f4d77a;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.muse-spotted-scarica-btn:hover:not(:disabled) {
+  background: #f4c542;
+  color: #181207;
+}
+
+.muse-spotted-scarica-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* Pulsante di approvazione per Muse negli spotted pubblicati. */
 .admin-pubblicato-blocco {
   margin-bottom: 14px;

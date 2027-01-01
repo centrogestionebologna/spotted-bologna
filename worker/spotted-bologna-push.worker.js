@@ -26813,7 +26813,7 @@ if (
     }
 
     /*
-     * Accesso Muse: gli spotted approvati per Muse. Il Worker
+     * Accesso Muse: tutti gli spotted approvati e pubblicati. Il Worker
      * controlla che chi chiede sia muse@gmail.com (o ruolo muse o
      * admin), non solo il browser.
      */
@@ -26867,10 +26867,7 @@ if (
           "select=id,data"
         ).catch(() => []);
         const spotted = (Array.isArray(righe) ? righe : [])
-          .filter(
-            (riga) =>
-              riga?.data && riga.data.museApprovato === true
-          )
+          .filter((riga) => riga?.data)
           .map((riga) => ({ id: riga.id, ...riga.data }));
 
         return rispostaJson(
