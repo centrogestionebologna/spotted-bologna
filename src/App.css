@@ -15325,10 +15325,15 @@ details summary {
   min-height: 84px;
 }
 
-/* Su schermi molto stretti le reazioni della fascia eventi restano solo icone. */
+/* Su schermi molto stretti le reazioni della fascia eventi restano solo icone,
+   ma «Proponi gruppo» tiene la scritta per farsi capire. */
 @media (max-width: 340px) {
   .eventi-sovrapposta .evento-card-reazioni > .evento-reazione span {
     display: none;
+  }
+
+  .eventi-sovrapposta .evento-card-reazioni > .evento-reazione.is-proponi span {
+    display: inline;
   }
 }
 
@@ -15981,7 +15986,8 @@ details summary {
 }
 
 .eventi-sovrapposta .evento-reazione.is-proponi span {
-  display: none;
+  display: inline;
+  white-space: nowrap;
 }
 /* Riquadro compatto della community: pulsanti e popup */
 .community-tools {
@@ -16754,6 +16760,11 @@ details summary {
 
 .eventi-sovrapposta .evento-card-gruppo .evento-gruppo-voce .evento-reazione span {
   display: none;
+}
+
+.eventi-sovrapposta .evento-card-gruppo .evento-gruppo-voce .evento-reazione.is-proponi span {
+  display: inline;
+  white-space: nowrap;
 }
 
 .eventi-sovrapposta .evento-card-gruppo .evento-gruppo-voce-testi > p:not(.evento-card-date):not(.evento-card-ripetizioni) {
