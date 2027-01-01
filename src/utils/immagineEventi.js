@@ -217,6 +217,26 @@ export const estraiPrezzoEvento = (evento) => {
   return "";
 };
 
+const normalizzaCategoria = (valore) =>
+  String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/* True se l'evento e' un dj set: nel carosello va prima degli altri. */
+const eDjSet = (evento) => {
+  const categorie = Array.isArray(evento?.categorie)
+    ? evento.categorie
+    : [evento?.categoria];
+
+  return categorie.some((valore) => {
+    const id = normalizzaCategoria(valore);
+    return id === "dj-set" || id === "djset";
+  });
+};
+
 export const costruisciGiorniEventi = (
   eventi = [],
   { giorniMassimi = 180, maxOccorrenze = 60 } = {}
@@ -251,9 +271,12 @@ export const costruisciGiorniEventi = (
       eventi: lista
         .slice()
         .sort((primo, secondo) => {
+          const djPrima =
+            Number(eDjSet(secondo)) - Number(eDjSet(primo));
           const oraPrima = String(primo.ora || "99:99");
           const oraSeconda = String(secondo.ora || "99:99");
           return (
+            djPrima ||
             oraPrima.localeCompare(oraSeconda) ||
             String(primo.titolo || "").localeCompare(
               String(secondo.titolo || ""),
