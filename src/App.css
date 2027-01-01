@@ -17288,6 +17288,241 @@ details summary {
   background: rgba(13, 17, 34, 0.92);
 }
 
+/* Accesso Muse: scelta formato e periodi per i caroselli eventi. */
+.muse-blocco {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid #2b2f58;
+  border-radius: 16px;
+  background: rgba(17, 20, 40, 0.8);
+}
+
+.muse-blocco-titolo {
+  margin: 0 0 10px;
+  color: #f4d77a;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.muse-formati {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.muse-formato-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 11px 14px;
+  border: 1px solid #2a3a52;
+  border-radius: 12px;
+  background: #0e1728;
+  color: #cbd5e1;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.muse-formato-btn strong {
+  color: #f1f5f9;
+  font-size: 13.5px;
+}
+
+.muse-formato-btn span {
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+
+.muse-formato-btn.is-attivo {
+  border-color: #f4c542;
+  background: rgba(244, 197, 66, 0.14);
+  box-shadow: 0 0 0 2px rgba(244, 197, 66, 0.12);
+}
+
+.muse-formato-btn.is-attivo strong {
+  color: #f4d77a;
+}
+
+.muse-formato-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.muse-periodi {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.muse-periodo-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 14px;
+  background: linear-gradient(
+    135deg,
+    rgba(56, 189, 248, 0.12),
+    rgba(15, 23, 42, 0.9)
+  );
+  color: #e2e8f0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.muse-periodo-btn:hover:not(:disabled) {
+  border-color: #f4c542;
+}
+
+.muse-periodo-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.muse-periodo-occhiello {
+  color: #7dd3fc;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.muse-periodo-nome {
+  color: #ffffff;
+  font-size: 15px;
+}
+
+.muse-periodo-giorni {
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.muse-periodo-azione {
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: #f4c542;
+  color: #181207;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.muse-periodo-btn:disabled .muse-periodo-azione {
+  background: rgba(244, 197, 66, 0.35);
+}
+
+.muse-nota {
+  margin: 10px 0 0;
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+
+.muse-esito {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(74, 222, 128, 0.3);
+  border-radius: 10px;
+  background: rgba(74, 222, 128, 0.08);
+  color: #86efac;
+  font-size: 13px;
+}
+
+.muse-carosello {
+  margin-bottom: 22px;
+  padding: 16px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 18px;
+  background: rgba(13, 17, 34, 0.92);
+}
+
+.muse-carosello-testa {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.muse-carosello-testa h2 {
+  margin: 0;
+  color: #f4d77a;
+  font-size: 17px;
+}
+
+.muse-carosello-testa p {
+  margin: 2px 0 0;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.muse-carosello-griglia {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.muse-slide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #263652;
+  border-radius: 14px;
+  background: #0b1222;
+}
+
+.muse-slide-anteprima {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  background: #050b14;
+}
+
+.muse-slide-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: #cbd5e1;
+  font-size: 11.5px;
+}
+
+.muse-slide-info strong {
+  color: #ffffff;
+  font-size: 13px;
+}
+
+.muse-slide-info span {
+  color: #94a3b8;
+}
+
+.muse-slide-scarica {
+  margin-top: auto;
+  padding: 9px 12px;
+  border: 1px solid #f4c542;
+  border-radius: 10px;
+  background: #f4c542;
+  color: #181207;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .muse-formati,
+  .muse-periodi {
+    grid-template-columns: 1fr;
+  }
+}
+
 .muse-stato,
 .muse-errore {
   margin: 14px 0;

@@ -1,21 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
 
 import Logo from "./Logo";
-import ImmaginiEventi from "./ImmaginiEventi";
 import {
+  FORMATI_IMMAGINE,
   costruisciGiorniEventi,
-  estraiPrezzoEvento,
-  nomeLocaleEvento,
-  orarioEvento
+  creaSlideEventi,
+  eventiPerImmagine,
+  scaricaCanvasEventi
 } from "../utils/immagineEventi";
-import { formattaDataIso, oggiIso } from "../utils/eventi";
+import { formattaDataIso, isoDaData } from "../utils/eventi";
 import { spottedMuse } from "../services/pushSender";
 
 const WORKER_URL =
   "https://spotted-bologna-push.centrogestionebologna.workers.dev";
 
+/* Gli eventi si leggono solo quando si preme «Prepara carosello». */
 const caricaEventi = async () => {
-  const risposta = await fetch(`${WORKER_URL}/eventi/dati`);
+  const risposta = await fetch(
+    `${WORKER_URL}/eventi/dati?ts=${Date.now()}`,
+    { cache: "no-store" }
+  );
   const dati = await risposta.json().catch(() => null);
 
   if (!risposta.ok || dati?.success === false) {
@@ -51,12 +55,6 @@ const caricaSpotted = async () => {
   });
 };
 
-const etichettaData = (iso) => {
-  const oggi = oggiIso();
-  const base = formattaDataIso(iso, true) || iso;
-  return iso === oggi ? `Oggi · ${base}` : base;
-};
-
 const etichettaDataOra = (valore) => {
   if (!valore) return "";
 
@@ -73,49 +71,80 @@ const etichettaDataOra = (valore) => {
 };
 
 /*
- * Accesso personalizzato per muse@gmail.com: vede gli eventi di
- * Bologna con gli strumenti per creare le immagini e gli spotted
+ * I due periodi fissi dei caroselli. I giorni sono quelli dei
+ * prossimi 7 giorni a partire da oggi.
+ */
+const PERIODI = [
+  {
+    id: "lun-gio",
+    etichetta: "Lunedì – Giovedì",
+    breve: "lun–gio",
+    giorniSettimana: [1, 2, 3, 4]
+  },
+  {
+    id: "ven-dom",
+    etichetta: "Venerdì – Domenica",
+    breve: "ven–dom",
+    giorniSettimana: [5, 6, 0]
+  }
+];
+
+/*
+ * Giorni del periodo: da oggi fino alla fine del periodo in corso.
+ * Se il periodo non è ancora iniziato, prende il primo che arriva.
+ */
+const giorniDelPeriodo = (periodo) => {
+  const base = new Date();
+  const gruppo = periodo.giorniSettimana;
+  const data = new Date(
+    base.getFullYear(),
+    base.getMonth(),
+    base.getDate(),
+    12
+  );
+  const lista = [];
+  let partito = false;
+
+  for (let passo = 0; passo < 8; passo += 1) {
+    const dentro = gruppo.includes(data.getDay());
+
+    if (!partito) {
+      if (!dentro) {
+        data.setDate(data.getDate() + 1);
+        continue;
+      }
+
+      partito = true;
+    }
+
+    if (!dentro) break;
+
+    lista.push(isoDaData(data));
+    data.setDate(data.getDate() + 1);
+  }
+
+  return lista;
+};
+
+/*
+ * Accesso personalizzato per muse@gmail.com: prepara i caroselli
+ * degli eventi dei due periodi della settimana e mostra gli spotted
  * approvati da admin e moderatori.
  */
 function MuseEventi({ user, logout = () => {} }) {
   const [sezione, setSezione] = useState("eventi");
-  const [eventi, setEventi] = useState([]);
-  const [caricamento, setCaricamento] = useState(true);
-  const [errore, setErrore] = useState("");
-  const [mostraImmagini, setMostraImmagini] = useState(false);
+
+  const [formato, setFormato] = useState("verticale");
+  const [periodoInCorso, setPeriodoInCorso] = useState("");
+  const [carosello, setCarosello] = useState(null);
+  const [erroreCarosello, setErroreCarosello] = useState("");
+  const [esitoCarosello, setEsitoCarosello] = useState("");
 
   const [spotted, setSpotted] = useState([]);
   const [caricamentoSpotted, setCaricamentoSpotted] =
     useState(true);
   const [erroreSpotted, setErroreSpotted] = useState("");
   const [ricerca, setRicerca] = useState("");
-
-  useEffect(() => {
-    let annullato = false;
-
-    caricaEventi()
-      .then((lista) => {
-        if (annullato) return;
-        setEventi(lista);
-      })
-      .catch((erroreCaricamento) => {
-        if (annullato) return;
-        console.error(
-          "Errore nel caricamento eventi per l'accesso dedicato:",
-          erroreCaricamento
-        );
-        setErrore(
-          "Non è stato possibile caricare gli eventi. Controlla la connessione e riprova."
-        );
-      })
-      .finally(() => {
-        if (!annullato) setCaricamento(false);
-      });
-
-    return () => {
-      annullato = true;
-    };
-  }, []);
 
   useEffect(() => {
     let annullato = false;
@@ -149,24 +178,6 @@ function MuseEventi({ user, logout = () => {} }) {
 
   const testoRicerca = ricerca.trim().toLowerCase();
 
-  const eventiFiltrati = useMemo(() => {
-    if (!testoRicerca) return eventi;
-
-    return eventi.filter((evento) =>
-      [
-        evento.titolo,
-        evento.locale,
-        evento.luogo,
-        evento.descrizione,
-        evento.categoria
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(testoRicerca)
-    );
-  }, [eventi, testoRicerca]);
-
   const spottedFiltrati = useMemo(() => {
     if (!testoRicerca) return spotted;
 
@@ -183,20 +194,6 @@ function MuseEventi({ user, logout = () => {} }) {
         .includes(testoRicerca)
     );
   }, [spotted, testoRicerca]);
-
-  const giorni = useMemo(
-    () => costruisciGiorniEventi(eventiFiltrati),
-    [eventiFiltrati]
-  );
-
-  const totaleEventi = useMemo(
-    () =>
-      giorni.reduce(
-        (totale, giorno) => totale + giorno.eventi.length,
-        0
-      ),
-    [giorni]
-  );
 
   const ricaricaSpotted = async () => {
     setCaricamentoSpotted(true);
@@ -217,6 +214,116 @@ function MuseEventi({ user, logout = () => {} }) {
     }
   };
 
+  const scegliFormato = (nuovoFormato) => {
+    if (periodoInCorso || nuovoFormato === formato) return;
+
+    setFormato(nuovoFormato);
+    setCarosello(null);
+    setEsitoCarosello("");
+    setErroreCarosello("");
+  };
+
+  const preparaCarosello = async (periodo) => {
+    if (periodoInCorso) return;
+
+    setPeriodoInCorso(periodo.id);
+    setErroreCarosello("");
+    setEsitoCarosello("");
+    setCarosello(null);
+
+    try {
+      /*
+       * Lettura fresca degli eventi: ogni clic parte dal dato
+       * aggiornato in questo momento.
+       */
+      const listaEventi = await caricaEventi();
+      const giorni = costruisciGiorniEventi(listaEventi, {
+        giorniMassimi: 6
+      });
+      const giorniScelti = giorniDelPeriodo(periodo);
+      const giorniPeriodo = giorni.filter((giorno) =>
+        giorniScelti.includes(giorno.iso)
+      );
+      const perImmagine = eventiPerImmagine(formato);
+      const slides = [];
+
+      for (const giorno of giorniPeriodo) {
+        const blocchi = [];
+
+        for (
+          let inizio = 0;
+          inizio < giorno.eventi.length;
+          inizio += perImmagine
+        ) {
+          blocchi.push(
+            giorno.eventi.slice(inizio, inizio + perImmagine)
+          );
+        }
+
+        for (let indice = 0; indice < blocchi.length; indice += 1) {
+          const canvas = await creaSlideEventi({
+            iso: giorno.iso,
+            eventi: blocchi[indice],
+            formato
+          });
+
+          slides.push({
+            chiave: `${giorno.iso}-${indice}`,
+            iso: giorno.iso,
+            parte: indice + 1,
+            parti: blocchi.length,
+            eventi: blocchi[indice],
+            canvas,
+            url: canvas.toDataURL("image/jpeg", 0.92)
+          });
+        }
+      }
+
+      setCarosello({ periodo, formato, slides });
+
+      if (slides.length === 0) {
+        setEsitoCarosello(
+          `Nessun evento in programma per ${periodo.etichetta.toLowerCase()} in queste date.`
+        );
+      } else {
+        const giorniConEventi = new Set(
+          slides.map((slide) => slide.iso)
+        ).size;
+
+        setEsitoCarosello(
+          `${periodo.etichetta}: ${slides.length} ${
+            slides.length === 1
+              ? "immagine pronta"
+              : "immagini pronte"
+          } (${giorniConEventi} ${
+            giorniConEventi === 1 ? "giorno" : "giorni"
+          }, aggiornate ad ora).`
+        );
+      }
+    } catch (errorePreparazione) {
+      console.error(
+        "Errore nella preparazione del carosello eventi:",
+        errorePreparazione
+      );
+      setErroreCarosello(
+        "Non è stato possibile preparare il carosello. Controlla la connessione e riprova."
+      );
+    } finally {
+      setPeriodoInCorso("");
+    }
+  };
+
+  const nomeFileSlide = (slide) =>
+    `spotted-bologna-eventi-${slide.iso}${
+      slide.parti > 1
+        ? `-parte-${slide.parte}-di-${slide.parti}`
+        : ""
+    }.png`;
+
+  const scaricaSlide = (slide) => {
+    scaricaCanvasEventi(slide.canvas, nomeFileSlide(slide));
+  };
+
   return (
     <div className="muse-pagina">
       <header className="muse-testa">
@@ -228,7 +335,7 @@ function MuseEventi({ user, logout = () => {} }) {
             </span>
             <h1>
               {sezione === "eventi"
-                ? "📅 Lista eventi"
+                ? "📅 Caroselli eventi"
                 : "📸 Spotted approvati"}
             </h1>
           </div>
@@ -282,145 +389,209 @@ function MuseEventi({ user, logout = () => {} }) {
           </button>
         </div>
 
-        <div className="muse-ricerca">
-          <input
-            type="search"
-            value={ricerca}
-            placeholder={
-              sezione === "eventi"
-                ? "🔍 Cerca un evento o un locale…"
-                : "🔍 Cerca negli spotted…"
-            }
-            aria-label={
-              sezione === "eventi"
-                ? "Cerca eventi o locali"
-                : "Cerca negli spotted"
-            }
-            onChange={(evento) =>
-              setRicerca(evento.target.value)
-            }
-          />
+        {sezione === "spotted" && (
+          <div className="muse-ricerca">
+            <input
+              type="search"
+              value={ricerca}
+              placeholder="🔍 Cerca negli spotted…"
+              aria-label="Cerca negli spotted"
+              onChange={(evento) =>
+                setRicerca(evento.target.value)
+              }
+            />
 
-          {ricerca.trim() && (
-            <button
-              type="button"
-              className="muse-ricerca-pulisci"
-              aria-label="Cancella la ricerca"
-              onClick={() => setRicerca("")}
-            >
-              ✕
-            </button>
-          )}
-        </div>
+            {ricerca.trim() && (
+              <button
+                type="button"
+                className="muse-ricerca-pulisci"
+                aria-label="Cancella la ricerca"
+                onClick={() => setRicerca("")}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        )}
 
         {sezione === "eventi" && (
           <>
             <div className="muse-intro">
               <p>
-                Tutti gli eventi in programma a Bologna e provincia,
-                divisi per giorno. Ogni riga mostra il locale in
-                grassetto, il titolo dell&apos;evento, l&apos;orario e
-                il prezzo quando ci sono.
+                Scegli il formato e il periodo. Gli eventi vengono
+                letti aggiornati al momento in cui premi «Prepara
+                carosello». Sotto ogni pulsante trovi le date che
+                entrano nel carosello.
               </p>
-
-              <button
-                type="button"
-                className="muse-btn-immagini"
-                onClick={() =>
-                  setMostraImmagini((corrente) => !corrente)
-                }
-              >
-                {mostraImmagini
-                  ? "Chiudi immagini eventi"
-                  : "🖼️ Crea immagini e caroselli"}
-              </button>
             </div>
 
-            {mostraImmagini && !caricamento && (
-              <section className="muse-immagini">
-                <ImmaginiEventi
-                  eventi={eventi}
-                  onClose={() => setMostraImmagini(false)}
-                />
-              </section>
-            )}
+            <section
+              className="muse-blocco"
+              aria-label="Formato immagini"
+            >
+              <h2 className="muse-blocco-titolo">
+                1. Formato Instagram
+              </h2>
 
-            {caricamento && (
-              <p className="muse-stato">Caricamento degli eventi…</p>
-            )}
+              <div
+                className="muse-formati"
+                role="group"
+                aria-label="Scegli il formato delle immagini"
+              >
+                {FORMATI_IMMAGINE.map((voce) => {
+                  const attivo = formato === voce.id;
 
-            {errore && (
-              <p className="muse-errore" role="alert">
-                {errore}
-              </p>
-            )}
-
-            {!caricamento && !errore && giorni.length === 0 && (
-              <p className="muse-stato">
-                {testoRicerca
-                  ? "Nessun evento trovato con questa ricerca."
-                  : "Nessun evento in programma al momento."}
-              </p>
-            )}
-
-            {!caricamento && !errore && giorni.length > 0 && (
-              <>
-                <p className="muse-conteggio">
-                  {totaleEventi} eventi in {giorni.length}{" "}
-                  {giorni.length === 1 ? "giorno" : "giorni"}
-                </p>
-
-                <div className="muse-giorni">
-                  {giorni.map((giorno) => (
-                    <section
-                      key={giorno.iso}
-                      className="muse-giorno"
-                      aria-label={`Eventi del ${etichettaData(
-                        giorno.iso
-                      )}`}
+                  return (
+                    <button
+                      key={voce.id}
+                      type="button"
+                      className={`muse-formato-btn${
+                        attivo ? " is-attivo" : ""
+                      }`}
+                      aria-pressed={attivo}
+                      disabled={Boolean(periodoInCorso)}
+                      onClick={() => scegliFormato(voce.id)}
                     >
-                      <h2 className="muse-giorno-titolo">
-                        <span>{etichettaData(giorno.iso)}</span>
-                        <strong>{giorno.eventi.length}</strong>
-                      </h2>
+                      <strong>{voce.etichetta}</strong>
+                      <span>{voce.dimensioni}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
-                      <ul className="muse-lista">
-                        {giorno.eventi.map((evento, indice) => {
-                          const orario = orarioEvento(evento);
-                          const prezzo =
-                            estraiPrezzoEvento(evento);
+            <section
+              className="muse-blocco"
+              aria-label="Periodi degli eventi"
+            >
+              <h2 className="muse-blocco-titolo">
+                2. Prepara il carosello
+              </h2>
 
-                          return (
-                            <li
-                              key={`${giorno.iso}-${
-                                evento.id || indice
-                              }`}
-                              className="muse-evento"
-                            >
-                              <strong className="muse-locale">
-                                {nomeLocaleEvento(evento)}
-                              </strong>
-                              <span className="muse-titolo">
-                                {evento.titolo || "Evento"}
-                              </span>
-                              {(orario || prezzo) && (
-                                <span className="muse-meta">
-                                  {orario && (
-                                    <span>🕒 {orario}</span>
-                                  )}
-                                  {prezzo && (
-                                    <span>💶 {prezzo}</span>
-                                  )}
-                                </span>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </section>
+              <div className="muse-periodi">
+                {PERIODI.map((periodo) => {
+                  const giorni = giorniDelPeriodo(periodo);
+                  const inCorso = periodoInCorso === periodo.id;
+
+                  return (
+                    <button
+                      key={periodo.id}
+                      type="button"
+                      className={`muse-periodo-btn${
+                        inCorso ? " is-in-corso" : ""
+                      }`}
+                      disabled={Boolean(periodoInCorso)}
+                      onClick={() => preparaCarosello(periodo)}
+                    >
+                      <span className="muse-periodo-occhiello">
+                        Periodo
+                      </span>
+                      <strong className="muse-periodo-nome">
+                        {periodo.etichetta}
+                      </strong>
+                      <small className="muse-periodo-giorni">
+                        {giorni
+                          .map((iso) => formattaDataIso(iso))
+                          .join(" · ")}
+                      </small>
+                      <span className="muse-periodo-azione">
+                        {inCorso
+                          ? "Preparazione in corso…"
+                          : `🖼️ Prepara carosello ${periodo.breve}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="muse-nota">
+                Gli eventi vengono letti di nuovo ogni volta che
+                premi «Prepara carosello».
+              </p>
+            </section>
+
+            {erroreCarosello && (
+              <p className="muse-errore" role="alert">
+                {erroreCarosello}
+              </p>
+            )}
+
+            {esitoCarosello && (
+              <p className="muse-esito" role="status">
+                {esitoCarosello}
+              </p>
+            )}
+
+            {carosello && carosello.slides.length > 0 && (
+              <section
+                className="muse-carosello"
+                aria-label="Carosello pronto"
+              >
+                <div className="muse-carosello-testa">
+                  <div>
+                    <h2>{carosello.periodo.etichetta}</h2>
+                    <p>
+                      {carosello.formato === "quadrato"
+                        ? "Quadrato 1080 × 1080"
+                        : "Verticale Instagram 1080 × 1350"}{" "}
+                      · {carosello.slides.length}{" "}
+                      {carosello.slides.length === 1
+                        ? "immagine"
+                        : "immagini"}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="muse-btn-immagini"
+                    disabled={Boolean(periodoInCorso)}
+                    onClick={() =>
+                      preparaCarosello(carosello.periodo)
+                    }
+                  >
+                    🔄 Aggiorna
+                  </button>
+                </div>
+
+                <div className="muse-carosello-griglia">
+                  {carosello.slides.map((slide, indice) => (
+                    <article
+                      key={slide.chiave}
+                      className="muse-slide"
+                    >
+                      <img
+                        className="muse-slide-anteprima"
+                        src={slide.url}
+                        alt={`Immagine ${indice + 1}: eventi del ${formattaDataIso(
+                          slide.iso
+                        )}`}
+                        loading="lazy"
+                      />
+
+                      <div className="muse-slide-info">
+                        <strong>Immagine {indice + 1}</strong>
+                        <span>
+                          {formattaDataIso(slide.iso)}
+                          {slide.parti > 1
+                            ? ` · parte ${slide.parte}/${slide.parti}`
+                            : ""}
+                        </span>
+                        <small>
+                          {slide.eventi.length} eventi
+                        </small>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="muse-slide-scarica"
+                        onClick={() => scaricaSlide(slide)}
+                      >
+                        ⬇️ Scarica immagine
+                      </button>
+                    </article>
                   ))}
                 </div>
-              </>
+              </section>
             )}
           </>
         )}

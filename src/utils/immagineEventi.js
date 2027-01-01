@@ -14,9 +14,115 @@ import {
 const FONT_TESTO =
   '"Poppins", "Segoe UI", Arial, sans-serif';
 
-const LARGHEZZA = 1080;
-const ALTEZZA = 1350;
-const EVENTI_PER_SLIDE = 6;
+/*
+ * Due formati Instagram: verticale 1080x1350 (6 eventi per immagine)
+ * e quadrato 1080x1080 (5 eventi per immagine).
+ */
+const FORMATI = {
+  verticale: {
+    etichetta: "Verticale Instagram",
+    dimensioni: "1080 × 1350",
+    larghezza: 1080,
+    altezza: 1350,
+    eventiPerSlide: 6,
+    fattoreGlow: 1,
+    grigliaPasso: 90,
+    cuoreY: 78,
+    cuoreFont: 52,
+    marcaY: 120,
+    marcaFont: 30,
+    officialY: 148,
+    officialFont: 16,
+    pillolaY: 190,
+    pillolaAltezza: 48,
+    pillolaRaggio: 24,
+    pillolaFont: 22,
+    pillolaPadding: 70,
+    pillolaCentroY: 215,
+    dataY: 292,
+    dataFont: 54,
+    dataMargine: 120,
+    sottotitoloY: 326,
+    sottotitoloFont: 22,
+    margine: 58,
+    inizioRighe: 356,
+    altezzaRiga: 140,
+    spazioRiga: 9,
+    raggioRiga: 18,
+    accentoX: 12,
+    accentoY: 20,
+    accentoLarghezza: 6,
+    accentoRaggio: 3,
+    testoX: 34,
+    testoMargine: 56,
+    localeY: 34,
+    localeFont: 27,
+    titoloY1: 67,
+    titoloY2: 97,
+    titoloFont: 26,
+    metaY: 126,
+    metaFont: 20,
+    piedeLineaY: 1258,
+    piedeTestoY: 1294,
+    piedeTestoFont: 22,
+    piedeMarcaY: 1324,
+    piedeMarcaFont: 17,
+    piedeMarcaSpazio: 4
+  },
+  quadrato: {
+    etichetta: "Quadrato Instagram",
+    dimensioni: "1080 × 1080",
+    larghezza: 1080,
+    altezza: 1080,
+    eventiPerSlide: 5,
+    fattoreGlow: 0.8,
+    grigliaPasso: 72,
+    cuoreY: 52,
+    cuoreFont: 38,
+    marcaY: 80,
+    marcaFont: 21,
+    officialY: 99,
+    officialFont: 11,
+    pillolaY: 124,
+    pillolaAltezza: 36,
+    pillolaRaggio: 18,
+    pillolaFont: 16,
+    pillolaPadding: 54,
+    pillolaCentroY: 142,
+    dataY: 196,
+    dataFont: 38,
+    dataMargine: 90,
+    sottotitoloY: 222,
+    sottotitoloFont: 16,
+    margine: 44,
+    inizioRighe: 248,
+    altezzaRiga: 126,
+    spazioRiga: 8,
+    raggioRiga: 14,
+    accentoX: 10,
+    accentoY: 16,
+    accentoLarghezza: 5,
+    accentoRaggio: 3,
+    testoX: 28,
+    testoMargine: 48,
+    localeY: 28,
+    localeFont: 20,
+    titoloY1: 55,
+    titoloY2: 80,
+    titoloFont: 19,
+    metaY: 111,
+    metaFont: 15,
+    piedeLineaY: 936,
+    piedeTestoY: 974,
+    piedeTestoFont: 16,
+    piedeMarcaY: 1004,
+    piedeMarcaFont: 13,
+    piedeMarcaSpazio: 3
+  }
+};
+
+const stileFormato = (formato) =>
+  FORMATI[formato] || FORMATI.verticale;
 
 let promessaFont = null;
 
@@ -246,44 +352,55 @@ const scriviSpaziato = (
   });
 };
 
-const disegnaMarca = (context) => {
+const disegnaMarca = (context, stile) => {
+  const centroX = stile.larghezza / 2;
+
   context.save();
   context.textAlign = "center";
   context.textBaseline = "alphabetic";
 
   context.fillStyle = "#ed3345";
-  context.font = `700 52px ${FONT_TESTO}`;
-  context.fillText("♥", LARGHEZZA / 2, 78);
+  context.font = `700 ${stile.cuoreFont}px ${FONT_TESTO}`;
+  context.fillText("♥", centroX, stile.cuoreY);
 
   context.fillStyle = "#ffffff";
-  context.font = `700 30px ${FONT_TESTO}`;
+  context.font = `700 ${stile.marcaFont}px ${FONT_TESTO}`;
   scriviSpaziato(
     context,
     "SPOTTED BOLOGNA",
-    LARGHEZZA / 2,
-    120,
+    centroX,
+    stile.marcaY,
     4
   );
 
   context.fillStyle = "rgba(255,255,255,0.72)";
-  context.font = `400 16px ${FONT_TESTO}`;
+  context.font = `400 ${stile.officialFont}px ${FONT_TESTO}`;
   scriviSpaziato(
     context,
     "OFFICIAL",
-    LARGHEZZA / 2,
-    148,
+    centroX,
+    stile.officialY,
     9
   );
 
   context.restore();
 };
 
-export const creaSlideEventi = async ({ iso, eventi = [] }) => {
+export const creaSlideEventi = async ({
+  iso,
+  eventi = [],
+  formato = "verticale"
+}) => {
   await caricaFont();
 
+  const stile = stileFormato(formato);
+  const larghezza = stile.larghezza;
+  const altezza = stile.altezza;
+  const g = stile.fattoreGlow;
+
   const canvas = document.createElement("canvas");
-  canvas.width = LARGHEZZA;
-  canvas.height = ALTEZZA;
+  canvas.width = larghezza;
+  canvas.height = altezza;
 
   const context = canvas.getContext("2d");
 
@@ -295,60 +412,60 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
   const sfondo = context.createLinearGradient(
     0,
     0,
-    LARGHEZZA,
-    ALTEZZA
+    larghezza,
+    altezza
   );
   sfondo.addColorStop(0, "#090d1e");
   sfondo.addColorStop(0.55, "#12102a");
   sfondo.addColorStop(1, "#1a0d20");
   context.fillStyle = sfondo;
-  context.fillRect(0, 0, LARGHEZZA, ALTEZZA);
+  context.fillRect(0, 0, larghezza, altezza);
 
   const baglioreRosso = context.createRadialGradient(
-    920,
-    80,
+    920 * g,
+    80 * g,
     0,
-    920,
-    80,
-    520
+    920 * g,
+    80 * g,
+    520 * g
   );
   baglioreRosso.addColorStop(0, "rgba(237, 51, 69, 0.34)");
   baglioreRosso.addColorStop(1, "rgba(237, 51, 69, 0)");
   context.fillStyle = baglioreRosso;
-  context.fillRect(0, 0, LARGHEZZA, ALTEZZA);
+  context.fillRect(0, 0, larghezza, altezza);
 
   const baglioreBlu = context.createRadialGradient(
-    90,
-    1240,
+    90 * g,
+    1240 * g,
     0,
-    90,
-    1240,
-    520
+    90 * g,
+    1240 * g,
+    520 * g
   );
   baglioreBlu.addColorStop(0, "rgba(56, 189, 248, 0.24)");
   baglioreBlu.addColorStop(1, "rgba(56, 189, 248, 0)");
   context.fillStyle = baglioreBlu;
-  context.fillRect(0, 0, LARGHEZZA, ALTEZZA);
+  context.fillRect(0, 0, larghezza, altezza);
 
   // Griglia leggera da mappa.
   context.save();
   context.strokeStyle = "rgba(148, 163, 184, 0.06)";
   context.lineWidth = 2;
-  for (let x = 60; x < LARGHEZZA; x += 90) {
+  for (let x = 60 * g; x < larghezza; x += stile.grigliaPasso) {
     context.beginPath();
     context.moveTo(x, 0);
-    context.lineTo(x, ALTEZZA);
+    context.lineTo(x, altezza);
     context.stroke();
   }
-  for (let y = 60; y < ALTEZZA; y += 90) {
+  for (let y = 60 * g; y < altezza; y += stile.grigliaPasso) {
     context.beginPath();
     context.moveTo(0, y);
-    context.lineTo(LARGHEZZA, y);
+    context.lineTo(larghezza, y);
     context.stroke();
   }
   context.restore();
 
-  disegnaMarca(context);
+  disegnaMarca(context, stile);
 
   const dataTesto = (
     formattaDataIso(iso, true) || iso || ""
@@ -358,18 +475,18 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
   context.textAlign = "center";
 
   // Etichetta sopra la data.
-  context.font = `700 22px ${FONT_TESTO}`;
+  context.font = `700 ${stile.pillolaFont}px ${FONT_TESTO}`;
   const etichetta = "EVENTI DEL GIORNO";
   const larghezzaEtichetta =
-    context.measureText(etichetta).width + 70;
-  const xEtichetta = (LARGHEZZA - larghezzaEtichetta) / 2;
+    context.measureText(etichetta).width + stile.pillolaPadding;
+  const xEtichetta = (larghezza - larghezzaEtichetta) / 2;
   disegnaRettangoloArrotondato(
     context,
     xEtichetta,
-    190,
+    stile.pillolaY,
     larghezzaEtichetta,
-    48,
-    24
+    stile.pillolaAltezza,
+    stile.pillolaRaggio
   );
   context.fillStyle = "rgba(244, 197, 66, 0.16)";
   context.fill();
@@ -378,15 +495,15 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
   context.stroke();
   context.fillStyle = "#f4d77a";
   context.textBaseline = "middle";
-  context.fillText(etichetta, LARGHEZZA / 2, 215);
+  context.fillText(etichetta, larghezza / 2, stile.pillolaCentroY);
 
   context.textBaseline = "alphabetic";
   context.fillStyle = "#ffffff";
-  context.font = `700 54px ${FONT_TESTO}`;
+  context.font = `700 ${stile.dataFont}px ${FONT_TESTO}`;
   context.fillText(
-    troncaTesto(context, dataTesto, LARGHEZZA - 120),
-    LARGHEZZA / 2,
-    292
+    troncaTesto(context, dataTesto, larghezza - stile.dataMargine),
+    larghezza / 2,
+    stile.dataY
   );
 
   const totale = eventi.length;
@@ -394,18 +511,18 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
     totale === 1 ? "evento in programma" : "eventi in programma"
   }`;
   context.fillStyle = "rgba(244, 241, 255, 0.78)";
-  context.font = `400 22px ${FONT_TESTO}`;
-  context.fillText(sottotitolo, LARGHEZZA / 2, 326);
+  context.font = `400 ${stile.sottotitoloFont}px ${FONT_TESTO}`;
+  context.fillText(sottotitolo, larghezza / 2, stile.sottotitoloY);
   context.restore();
 
   // Righe degli eventi.
-  const margine = 58;
-  const larghezzaRiga = LARGHEZZA - margine * 2;
-  const altezzaRiga = 140;
-  const spazioRiga = 9;
-  const inizioRighe = 356;
+  const margine = stile.margine;
+  const larghezzaRiga = larghezza - margine * 2;
+  const altezzaRiga = stile.altezzaRiga;
+  const spazioRiga = stile.spazioRiga;
+  const inizioRighe = stile.inizioRighe;
 
-  eventi.slice(0, EVENTI_PER_SLIDE).forEach((evento, indice) => {
+  eventi.slice(0, stile.eventiPerSlide).forEach((evento, indice) => {
     const y = inizioRighe + indice * (altezzaRiga + spazioRiga);
 
     context.save();
@@ -415,7 +532,7 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
       y,
       larghezzaRiga,
       altezzaRiga,
-      18
+      stile.raggioRiga
     );
     context.fillStyle = "rgba(255, 255, 255, 0.07)";
     context.fill();
@@ -426,23 +543,23 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
     // Accento colorato a sinistra.
     disegnaRettangoloArrotondato(
       context,
-      margine + 12,
-      y + 20,
-      6,
-      altezzaRiga - 40,
-      3
+      margine + stile.accentoX,
+      y + stile.accentoY,
+      stile.accentoLarghezza,
+      altezzaRiga - stile.accentoY * 2,
+      stile.accentoRaggio
     );
     context.fillStyle = indice % 2 === 0 ? "#f4c542" : "#38bdf8";
     context.fill();
 
-    const testoX = margine + 34;
-    const larghezzaTesto = larghezzaRiga - 56;
+    const testoX = margine + stile.testoX;
+    const larghezzaTesto = larghezzaRiga - stile.testoMargine;
 
     // Nome del locale in grassetto.
     context.textAlign = "left";
     context.textBaseline = "alphabetic";
     context.fillStyle = "#f4c542";
-    context.font = `700 27px ${FONT_TESTO}`;
+    context.font = `700 ${stile.localeFont}px ${FONT_TESTO}`;
     context.fillText(
       troncaTesto(
         context,
@@ -450,12 +567,12 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
         larghezzaTesto
       ),
       testoX,
-      y + 34
+      y + stile.localeY
     );
 
     // Titolo evento, massimo due righe.
     context.fillStyle = "#ffffff";
-    context.font = `600 26px ${FONT_TESTO}`;
+    context.font = `600 ${stile.titoloFont}px ${FONT_TESTO}`;
     const righeTitolo = spezzaRiga(
       context,
       evento.titolo || "Evento",
@@ -463,7 +580,7 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
     );
     const titolo1 = righeTitolo[0] || "Evento";
     const titolo2 = righeTitolo[1] || "";
-    context.fillText(titolo1, testoX, y + 67);
+    context.fillText(titolo1, testoX, y + stile.titoloY1);
 
     if (titolo2) {
       const resto = righeTitolo.slice(2).join(" ");
@@ -474,7 +591,7 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
             larghezzaTesto
           )
         : troncaTesto(context, titolo2, larghezzaTesto);
-      context.fillText(seconda, testoX, y + 97);
+      context.fillText(seconda, testoX, y + stile.titoloY2);
     }
 
     // Orario e prezzo.
@@ -487,7 +604,7 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
 
     if (partiMeta.length > 0) {
       context.fillStyle = "#cbd5e1";
-      context.font = `500 20px ${FONT_TESTO}`;
+      context.font = `500 ${stile.metaFont}px ${FONT_TESTO}`;
       context.fillText(
         troncaTesto(
           context,
@@ -495,7 +612,7 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
           larghezzaTesto
         ),
         testoX,
-        y + 126
+        y + stile.metaY
       );
     }
 
@@ -508,33 +625,44 @@ export const creaSlideEventi = async ({ iso, eventi = [] }) => {
   context.strokeStyle = "rgba(255, 255, 255, 0.12)";
   context.lineWidth = 2;
   context.beginPath();
-  context.moveTo(margine, 1258);
-  context.lineTo(LARGHEZZA - margine, 1258);
+  context.moveTo(margine, stile.piedeLineaY);
+  context.lineTo(larghezza - margine, stile.piedeLineaY);
   context.stroke();
 
   context.fillStyle = "rgba(244, 241, 255, 0.86)";
-  context.font = `600 22px ${FONT_TESTO}`;
+  context.font = `600 ${stile.piedeTestoFont}px ${FONT_TESTO}`;
   context.fillText(
     "Tutti gli eventi di Bologna, ogni giorno",
-    LARGHEZZA / 2,
-    1294
+    larghezza / 2,
+    stile.piedeTestoY
   );
 
   context.fillStyle = "rgba(244, 241, 255, 0.55)";
-  context.font = `400 17px ${FONT_TESTO}`;
+  context.font = `400 ${stile.piedeMarcaFont}px ${FONT_TESTO}`;
   scriviSpaziato(
     context,
     "SPOTTED BOLOGNA OFFICIAL",
-    LARGHEZZA / 2,
-    1324,
-    4
+    larghezza / 2,
+    stile.piedeMarcaY,
+    stile.piedeMarcaSpazio
   );
   context.restore();
 
   return canvas;
 };
 
-export const EVENTI_PER_IMMAGINE = EVENTI_PER_SLIDE;
+export const FORMATI_IMMAGINE = Object.entries(FORMATI).map(
+  ([id, stile]) => ({
+    id,
+    etichetta: stile.etichetta,
+    dimensioni: stile.dimensioni
+  })
+);
+
+export const eventiPerImmagine = (formato = "verticale") =>
+  stileFormato(formato).eventiPerSlide;
+
+export const EVENTI_PER_IMMAGINE = FORMATI.verticale.eventiPerSlide;
 
 export const scaricaCanvasEventi = (canvas, nomeFile) => {
   if (!canvas) return;
