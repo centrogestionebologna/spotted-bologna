@@ -16815,6 +16815,25 @@ function minutiDaOraEvento(valore) {
   return Number(trovata[1]) * 60 + Number(trovata[2]);
 }
 
+/* Giorno successivo a una data YYYY-MM-DD. */
+function giornoDopoIso(isoData) {
+  const trovata = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+    String(isoData || "")
+  );
+
+  if (!trovata) return "";
+
+  const data = new Date(
+    Date.UTC(
+      Number(trovata[1]),
+      Number(trovata[2]) - 1,
+      Number(trovata[3]) + 1
+    )
+  );
+
+  return data.toISOString().slice(0, 10);
+}
+
 /* Istante UTC di una data e di un'ora locali italiane. */
 function istanteItalia(isoData, ore, minuti) {
   const partiData = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
@@ -16928,6 +16947,24 @@ function eventoPassato(evento, adesso = new Date()) {
           ? dopoSeiOre
           : fineGiorno;
     }
+  }
+
+  /*
+   * La giornata degli eventi comincia alle 5 del mattino: nessun
+   * evento si elimina prima delle 5 del giorno dopo la sua data,
+   * cosi' resta visibile a chi fa serata oltre la mezzanotte.
+   */
+  const cinqueDelGiornoDopo = istanteItalia(
+    giornoDopoIso(data),
+    5,
+    0
+  );
+
+  if (
+    cinqueDelGiornoDopo &&
+    limite.getTime() < cinqueDelGiornoDopo.getTime()
+  ) {
+    limite = cinqueDelGiornoDopo;
   }
 
   return adesso.getTime() >= limite.getTime();

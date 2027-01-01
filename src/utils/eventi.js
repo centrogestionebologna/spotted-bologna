@@ -115,7 +115,28 @@ const PAD2 = (numero) => String(numero).padStart(2, "0");
 export const isoDaData = (data) =>
   `${data.getFullYear()}-${PAD2(data.getMonth() + 1)}-${PAD2(data.getDate())}`;
 
-export const oggiIso = () => isoDaData(new Date());
+/*
+ * «Oggi» non inizia a mezzanotte ma alle 5 del mattino: tra
+ * mezzanotte e le 5 vale ancora il giorno prima, così restano
+ * visibili gli eventi delle serate che continuano dopo la mezzanotte.
+ */
+const ORA_INIZIO_OGGI = 5;
+
+export const oggiIso = () => {
+  const adesso = new Date();
+  const data = new Date(
+    adesso.getFullYear(),
+    adesso.getMonth(),
+    adesso.getDate(),
+    12
+  );
+
+  if (adesso.getHours() < ORA_INIZIO_OGGI) {
+    data.setDate(data.getDate() - 1);
+  }
+
+  return isoDaData(data);
+};
 
 export const dataDaIso = (valore) => {
   const trovata = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
