@@ -600,6 +600,8 @@ function UsageDashboard({
   const [giornoDettaglio, setGiornoDettaglio] =
     useState(null);
   const [servizi, setServizi] = useState([]);
+  const [serviziAggiornatiIl, setServiziAggiornatiIl] =
+    useState("");
   const [caricamentoServizi, setCaricamentoServizi] =
     useState(true);
   const [erroreServizi, setErroreServizi] = useState("");
@@ -651,6 +653,7 @@ function UsageDashboard({
           ? risultato.servizi
           : []
       );
+      setServiziAggiornatiIl(risultato?.generatedAt || "");
     } catch (erroreCaricamentoServizi) {
       console.error(
         "Consumi dei servizi non letti:",
@@ -2622,8 +2625,15 @@ function UsageDashboard({
               <div>
                 <h4>☁️ Consumi e limiti dei servizi</h4>
                 <span>
-                  Cloudflare, Firebase, Supabase e AI · dati di
-                  oggi
+                  Cloudflare, Firebase, Supabase e AI
+                  {serviziAggiornatiIl
+                    ? ` · aggiornato alle ${new Date(
+                        serviziAggiornatiIl
+                      ).toLocaleTimeString("it-IT", {
+                        hour: "2-digit",
+                        minute: "2-digit"
+                      })}`
+                    : ""}
                 </span>
               </div>
 
@@ -2660,7 +2670,12 @@ function UsageDashboard({
                   {avvisiConsumi.map((voce) => (
                     <li key={`${voce.servizio}-${voce.chiave || voce.nome}`}>
                       {voce.servizio} · {voce.nome}:{" "}
-                      <strong>{voce.percentuale}%</strong> ({voce.testo})
+                      <strong>
+                        {voce.esaurito
+                          ? "Esaurito"
+                          : `${voce.percentuale}%`}
+                      </strong>{" "}
+                      ({voce.testo})
                     </li>
                   ))}
                 </ul>
@@ -2682,7 +2697,7 @@ function UsageDashboard({
                   <tbody>
                     {servizi.map((servizio) => (
                       <tr key={servizio.id}>
-                        <td>
+                        <td data-label="Servizio">
                           <span className="usage-servizi-nome">
                             <span aria-hidden="true">
                               {servizio.icona}
@@ -2694,7 +2709,7 @@ function UsageDashboard({
                           </small>
                         </td>
 
-                        <td>
+                        <td data-label="Consumi di oggi">
                           {(servizio.consumo || []).map((voce) => {
                             const livello =
                               voce.livello ||
@@ -2716,13 +2731,32 @@ function UsageDashboard({
                                     <strong>{voce.nome}</strong>
                                   </span>
 
-                                  {typeof voce.percentuale ===
+                                  {voce.esaurito ? (
+                                    <span
+                                      className={`usage-servizi-percentuale is-${livello}`}
+                                      title={`Limite gratuito raggiunto: ${voce.percentuale}%`}
+                                    >
+                                      Esaurito
+                                    </span>
+                                  ) : voce.stato === "in-pausa" ? (
+                                    <span className="usage-servizi-percentuale is-attenzione">
+                                      In pausa
+                                    </span>
+                                  ) : typeof voce.percentuale ===
                                     "number" ? (
                                     <span
                                       className={`usage-servizi-percentuale is-${livello}`}
                                       title={`${voce.percentuale}% del limite`}
                                     >
                                       {voce.percentuale}%
+                                    </span>
+                                  ) : voce.stato === "pronto" ? (
+                                    <span className="usage-servizi-info is-pronto">
+                                      Pronto
+                                    </span>
+                                  ) : voce.stato === "non-configurato" ? (
+                                    <span className="usage-servizi-info">
+                                      Non attivo
                                     </span>
                                   ) : (
                                     <span className="usage-servizi-info">
@@ -2767,7 +2801,7 @@ function UsageDashboard({
                           })}
                         </td>
 
-                        <td>
+                        <td data-label="Limite gratuito">
                           <ul className="usage-servizi-limiti">
                             {(servizio.limiti || []).map(
                               (limite) => (
@@ -2777,7 +2811,9 @@ function UsageDashboard({
                           </ul>
                         </td>
 
-                        <td>{servizio.top}</td>
+                        <td data-label="Dettagli">
+                          {servizio.top}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -2786,12 +2822,20 @@ function UsageDashboard({
             )}
 
             <p className="usage-nota">
-              Dati di oggi (ora italiana) dai piani gratuiti. La barra
-              è verde fino al 79%, arancione dall&apos;80% e rossa dal
+              Dati aggiornati al momento della richiesta. La barra è
+              verde fino al 79%, arancione dall&apos;80% e rossa dal
               95%. All&apos;80% il Worker manda una notifica solo agli
               admin, una volta al giorno per ogni consumo. Le letture
               Firestore sono contate dal Worker; la cache D1 evita le
-              letture ripetute.
+              letture ripetute. Cloudflare Worker e Workers AI usano il
+              giorno UTC (reset ufficiale a mezzanotte UTC, 01:00 in
+              Italia; Cloudflare può applicare una finestra scorrevole
+              di 24 ore). Le chiamate IA di Spotted sono contate oggi
+              ora italiana e includono verifica automatica e tentativi
+              falliti. Il totale Cloudflare AI è dell&apos;intero account
+              e include anche gli altri Worker. Se una AI finisce la
+              quota, il Worker passa alla successiva e riprova più
+              tardi.
             </p>
           </section>
 

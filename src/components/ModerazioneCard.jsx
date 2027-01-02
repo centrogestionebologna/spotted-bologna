@@ -589,9 +589,10 @@ function ModerazioneCard({
       <p className="community-chart-note">
         <strong>Ordine dei controlli e problemi tecnici:</strong>{" "}
         il Worker prova Gemini, poi Groq, poi OpenRouter, poi
-        Hugging Face, poi Workers AI. Ogni fornitore ha 3,5
-        secondi: se non risponde o la chiave non è valida, passa
-        al successivo. Se un modello non esiste più, il Worker ne
+        Hugging Face, poi Workers AI, uno alla volta. Se un
+        fornitore finisce la quota, non risponde o la chiave non è
+        valida, lo mette in pausa e passa in automatico al
+        successivo. Se un modello non esiste più, il Worker ne
         sceglie uno funzionante dall'elenco dello stesso
         fornitore, lo prova e lo salva in automatico. Tutti i
         piani gratuiti non chiedono una carta.

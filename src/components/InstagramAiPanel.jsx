@@ -262,10 +262,10 @@ function InstagramAiPanel() {
               {dati.configured
                 ? `Modello ${dati.modello}${
                     dati.gratuito
-                      ? " su Workers AI, senza costi aggiuntivi"
+                      ? " con i fornitori gratuiti configurati, senza costi aggiuntivi"
                       : ""
-                  }. Le bozze vengono salvate e restano ferme finché non premi “Approva e pubblica”: nessun contenuto arriva su Instagram da solo.`
-                : "L'IA non è ancora attiva: nel Worker aggiungi un binding Workers AI con nome AI (Cloudflare lo include gratis, senza carta né chiavi). Poi ricarica questa pagina."}
+                  }. Se un fornitore finisce la quota, il Worker passa da solo al successivo. Le bozze vengono salvate e restano ferme finché non premi “Approva e pubblica”: nessun contenuto arriva su Instagram da solo.`
+                : "L'IA non è ancora attiva: aggiungi almeno una chiave gratuita nella card Moderazione della Dashboard Community. Poi ricarica questa pagina."}
             </p>
 
             <div className="instagram-ai-controls">

@@ -19,6 +19,7 @@ const AI_CHAT_URL =
 const AI_MODELLO_PREDEFINITO =
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const MASSIMO_BOZZE_PER_RICHIESTA = 5;
+const CRON_VERIFICA_MODERAZIONE = "17 5 * * *";
 
 /*
  * Le skill sono le istruzioni di scrittura che l'IA deve seguire: sono
@@ -3170,24 +3171,29 @@ async function generaBozzeInstagram({
   accessToken,
   quantita
 }) {
-  /*
-   * Con il binding `AI` la generazione e' gratuita; la chiave esterna
-   * serve solo se il binding non c'e'.
-   */
-  const usaWorkersAi = Boolean(env.AI);
-  const apiKey = env.OPENAI_API_KEY || "";
+  const configurazioneIA =
+    await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
 
-  if (!usaWorkersAi && !apiKey) {
+  if (
+    !moderazioneDisponibile({
+      env,
+      configurazione: configurazioneIA
+    })
+  ) {
     const errore = new Error(
-      "IA non configurata: aggiungi al Worker il binding Workers AI con nome AI (gratuito, nessuna chiave) e riprova."
+      "IA non configurata: aggiungi almeno una chiave gratuita nella Dashboard Community e riprova."
     );
 
     errore.status = 503;
     throw errore;
   }
 
-  const modello =
-    env.AI_MODEL || AI_MODELLO_PREDEFINITO;
+  let modello =
+    configurazioneIA.modello ||
+    MODELLO_GEMINI_PREDEFINITO;
 
   const configurazione =
     await leggiConfigurazioneInstagram({
@@ -3247,104 +3253,33 @@ async function generaBozzeInstagram({
 
   let contenuto = "";
 
-  if (usaWorkersAi) {
-    let risultato;
+  try {
+    const rispostaIA = await generaTestoIA({
+      env,
+      accessToken,
+      configurazione: configurazioneIA,
+      sistema: messaggioSistema,
+      testo: messaggioUtente,
+      funzione: "Instagram",
+      maxTokens: 2048,
+      temperature: 0.8,
+      json: true
+    });
 
-    try {
-      risultato = await env.AI.run(modello, {
-        messages: [
-          {
-            role: "system",
-            content: messaggioSistema
-          },
-          {
-            role: "user",
-            content: messaggioUtente
-          }
-        ],
-        temperature: 0.8,
-        max_tokens: 2048,
-        response_format: {
-          type: "json_object"
-        }
-      });
-    } catch (erroreWorkersAi) {
-      console.error(
-        "Workers AI ha rifiutato la generazione:",
-        erroreWorkersAi
-      );
-
-      const errore = new Error(
-        "Workers AI non ha risposto. Se le richieste gratuite di oggi sono finite, riprova dopo le 2 di notte (il limite si azzera a mezzanotte UTC)."
-      );
-
-      errore.status = 502;
-      throw errore;
-    }
-
-    contenuto =
-      typeof risultato === "string"
-        ? risultato
-        : risultato?.response || "";
-  } else {
-    const risposta = await fetch(
-      env.AI_CHAT_URL || AI_CHAT_URL,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model: modello,
-          temperature: 0.8,
-          messages: [
-            {
-              role: "system",
-              content: messaggioSistema
-            },
-            {
-              role: "user",
-              content: messaggioUtente
-            }
-          ],
-          response_format: {
-            type: "json_object"
-          }
-        })
-      }
+    contenuto = rispostaIA.grezzo;
+    modello = rispostaIA.modello || modello;
+  } catch (erroreIA) {
+    console.error(
+      "IA non riuscita per Instagram:",
+      erroreIA.message
     );
 
-    const risultato = await risposta
-      .json()
-      .catch(() => ({}));
-
-    if (!risposta.ok) {
-      console.error(
-        "IA ha rifiutato la generazione:",
-        risultato
-      );
-
-      const errore = new Error(
-        risultato?.error?.message ||
-          "L'IA non ha risposto. Riprova tra poco."
-      );
-
-      errore.status = 502;
-      throw errore;
-    }
-
-    contenuto =
-      risultato?.choices?.[0]?.message?.content || "";
+    const errore = new Error(
+      "Nessun fornitore IA gratuito ha risposto. Riprova tra poco: il Worker passa da solo al fornitore successivo."
+    );
+    errore.status = 502;
+    throw errore;
   }
-
-  await registraUsoAI({
-    env,
-    accessToken,
-    fornitore: usaWorkersAi ? "Workers AI" : "OpenAI",
-    funzione: "Instagram",
-    modello
-  });
 
   const bozze = estraiBozze(
     contenuto,
@@ -6383,6 +6318,242 @@ async function paroleVietatePerIA({
   return elenco;
 }
 
+/*
+ * Ordine dei fornitori gratuiti e memoria delle pause.
+ *
+ * Quando un fornitore finisce la quota, risponde male o non ha piu'
+ * una chiave valida, il Worker lo mette in pausa e passa subito al
+ * successivo. La pausa e' salvata in config/moderazione, cosi' vale
+ * per tutte le chiamate successive anche su altri isolate.
+ */
+const ORDINE_FORNITORI_IA = [
+  "gemini",
+  "groq",
+  "openrouter",
+  "huggingface",
+  "workers_ai"
+];
+
+const NOMI_FORNITORI_IA_CHIAVE = {
+  gemini: "Gemini",
+  groq: "Groq",
+  openrouter: "OpenRouter",
+  huggingface: "Hugging Face",
+  workers_ai: "Workers AI"
+};
+
+function leggiPauseFornitori(valore) {
+  let letto = valore;
+
+  if (typeof letto === "string") {
+    try {
+      letto = JSON.parse(letto);
+    } catch (errore) {
+      letto = null;
+    }
+  }
+
+  const adesso = Date.now();
+  const pause = {};
+
+  if (!letto || typeof letto !== "object") return pause;
+
+  for (const chiave of ORDINE_FORNITORI_IA) {
+    const voce = letto[chiave];
+    const finoA = Date.parse(voce?.finoA || "");
+
+    if (Number.isFinite(finoA) && finoA > adesso) {
+      pause[chiave] = {
+        finoA: new Date(finoA).toISOString(),
+        motivo: String(voce?.motivo || "").slice(0, 140)
+      };
+    }
+  }
+
+  return pause;
+}
+
+function fornitoreInPausa(configurazione, chiave, adesso = Date.now()) {
+  const pausa = configurazione?.fornitoriInPausa?.[chiave];
+
+  if (!pausa) return null;
+
+  const finoA = Date.parse(pausa.finoA || "");
+
+  if (!Number.isFinite(finoA) || finoA <= adesso) return null;
+
+  return pausa;
+}
+
+function fineGiornoUtc(adesso = Date.now()) {
+  const data = new Date(adesso);
+  data.setUTCHours(24, 0, 0, 0);
+  return data.getTime();
+}
+
+function testoErroreIA(errore) {
+  return `${String(errore?.message || errore || "")} ${
+    errore?.stato ?? errore?.status ?? ""
+  }`.toLowerCase();
+}
+
+function erroreQuotaIA(errore) {
+  return /(4006|used up your daily free allocation|daily free allocation|exceeded.*quota|quota.*exceed|resource_exhausted|rate.?limit|too many requests|insufficient.?quota|free tier|credits|402)/i.test(
+    testoErroreIA(errore)
+  );
+}
+
+function erroreChiaveNonValida(errore) {
+  const stato = Number(errore?.stato ?? errore?.status ?? 0);
+  const testo = testoErroreIA(errore);
+
+  if (erroreQuotaIA(errore)) return false;
+
+  return (
+    (stato === 401 || stato === 403) &&
+    /(api.?key|unauthor|forbidden|authentication|invalid.*key|permission|401|403)/i.test(
+      testo
+    )
+  );
+}
+
+function calcolaPausaFornitore(errore) {
+  const stato = Number(errore?.stato ?? errore?.status ?? 0);
+  const testo = testoErroreIA(errore);
+  const adesso = Date.now();
+
+  if (
+    /(used up your daily free allocation|daily free allocation|quota.*giornal|daily quota|per day)/i.test(
+      testo
+    )
+  ) {
+    /*
+     * Non sempre la quota torna a mezzanotte UTC (Cloudflare usa a
+     * volte una finestra di 24 ore): si riprova tra un'ora.
+     */
+    return {
+      finoA: new Date(adesso + 60 * 60 * 1000).toISOString(),
+      motivo: "Quota gratuita esaurita"
+    };
+  }
+
+  if (
+    stato === 429 ||
+    erroreQuotaIA(errore) ||
+    /quota|credits|too many requests|rate.?limit/i.test(testo)
+  ) {
+    return {
+      finoA: new Date(adesso + 30 * 60 * 1000).toISOString(),
+      motivo: "Limite gratuito raggiunto o troppe richieste"
+    };
+  }
+
+  if (erroreChiaveNonValida(errore)) {
+    return {
+      finoA: new Date(adesso + 24 * 60 * 60 * 1000).toISOString(),
+      motivo: "Chiave API non valida"
+    };
+  }
+
+  if (
+    stato >= 500 ||
+    stato === 0 ||
+    /timeout|non ha risposto|fetch failed|network|unavailable|overloaded|temporar/i.test(
+      testo
+    )
+  ) {
+    return {
+      finoA: new Date(adesso + 10 * 60 * 1000).toISOString(),
+      motivo: "Fornitore non disponibile al momento"
+    };
+  }
+
+  return {
+    finoA: new Date(adesso + 10 * 60 * 1000).toISOString(),
+    motivo: String(errore?.message || "Errore del fornitore").slice(0, 120)
+  };
+}
+
+async function salvaPauseFornitori({ env, accessToken, pause }) {
+  if (!accessToken || !env?.FIREBASE_PROJECT_ID) return;
+
+  try {
+    const endpoint =
+      `https://firestore.googleapis.com/v1/projects/` +
+      `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+      `documents/config/moderazione` +
+      `?updateMask.fieldPaths=fornitoriInPausa`;
+
+    const risposta = await fetch(endpoint, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        fields: {
+          fornitoriInPausa: {
+            stringValue: JSON.stringify(pause || {}).slice(0, 4000)
+          }
+        }
+      })
+    });
+
+    if (!risposta.ok) {
+      console.warn(
+        "Pause fornitori IA non salvate:",
+        risposta.status
+      );
+    }
+  } catch (errore) {
+    console.warn(
+      "Pause fornitori IA non salvate:",
+      errore.message
+    );
+  }
+}
+
+async function segnaFornitoreInPausa({
+  env,
+  accessToken,
+  configurazione,
+  chiave,
+  errore
+}) {
+  const pausa = calcolaPausaFornitore(errore);
+
+  if (!configurazione.fornitoriInPausa) {
+    configurazione.fornitoriInPausa = {};
+  }
+
+  configurazione.fornitoriInPausa[chiave] = pausa;
+
+  await salvaPauseFornitori({
+    env,
+    accessToken,
+    pause: configurazione.fornitoriInPausa
+  });
+
+  return pausa;
+}
+
+async function pulisciPausaFornitore({
+  env,
+  accessToken,
+  configurazione,
+  chiave
+}) {
+  if (!configurazione?.fornitoriInPausa?.[chiave]) return;
+
+  delete configurazione.fornitoriInPausa[chiave];
+
+  await salvaPauseFornitori({
+    env,
+    accessToken,
+    pause: configurazione.fornitoriInPausa
+  });
+}
+
 async function leggiConfigurazioneModerazione({
   env,
   accessToken
@@ -6489,6 +6660,9 @@ async function leggiConfigurazioneModerazione({
           MODELLO_GEMINI_PREDEFINITO
       ).trim() || MODELLO_GEMINI_PREDEFINITO,
     statoFornitori,
+    fornitoriInPausa: leggiPauseFornitori(
+      valoreFirestore(fields.fornitoriInPausa)
+    ),
     istruzioni: istruzioniModerazione(
       listaFirestore(fields.istruzioni)
     ),
@@ -6818,7 +6992,9 @@ async function chiamaGeminiUnaVolta({
       } secondi.`
     );
 
-    errore.riparabile = true;
+    errore.stato = 0;
+    errore.riparabile = false;
+    errore.transitorio = true;
 
     throw errore;
   }
@@ -6832,15 +7008,22 @@ async function chiamaGeminiUnaVolta({
       risultato?.error?.message ||
       `Gemini ha risposto ${risposta.status}.`;
     const errore = new Error(messaggio);
+    const quota = erroreQuotaIA({ message: messaggio, stato: risposta.status });
+    const chiaveNonValida = /(api key not valid|api key expired|invalid api key|permission denied|unauthorized)/i.test(
+      messaggio
+    );
 
     errore.stato = risposta.status;
     errore.riparabile =
-      [400, 404, 422, 429, 500, 502, 503, 504].includes(
-        risposta.status
-      ) ||
-      /(high demand|overloaded|temporar|unavailable|try again)/i.test(
-        messaggio
-      );
+      !quota &&
+      !chiaveNonValida &&
+      [400, 404, 422].includes(risposta.status);
+    errore.transitorio =
+      !quota &&
+      ([500, 502, 503, 504].includes(risposta.status) ||
+        /(high demand|overloaded|temporar|unavailable|try again)/i.test(
+          messaggio
+        ));
 
     throw errore;
   }
@@ -6894,11 +7077,7 @@ async function chiamaGemini({
      * sovraccarico o timeout). Un solo ritentativo breve evita di
      * cambiare modello per un singolo picco di domanda.
      */
-    const transitorio = [429, 500, 502, 503, 504].includes(
-      errore.stato
-    );
-
-    if (transitorio) {
+    if (errore.transitorio === true) {
       await new Promise((risolvi) =>
         setTimeout(risolvi, 300)
       );
@@ -7197,7 +7376,7 @@ async function chiamaChatCompatibile({
    * molti token prima di scrivere la risposta: con 160 token il JSON
    * resta vuoto. Servono piu' token e un ragionamento breve.
    */
-  const ragionante = /(gpt-oss|deepseek-r1|qwen3|qwq|reasoning)/i.test(
+  const ragionante = /(gpt-oss|deepseek-r1|qwen3|qwq|reasoning|nemotron)/i.test(
     String(modello || "")
   );
 
@@ -7236,7 +7415,8 @@ async function chiamaChatCompatibile({
       } secondi.`
     );
 
-    errore.riparabile = true;
+    errore.stato = 0;
+    errore.riparabile = false;
 
     throw errore;
   }
@@ -7250,13 +7430,18 @@ async function chiamaChatCompatibile({
       risultato?.error?.message ||
       `${nome} ha risposto ${risposta.status}.`;
     const errore = new Error(messaggio);
+    const bloccante =
+      erroreQuotaIA({ message: messaggio, stato: risposta.status }) ||
+      erroreChiaveNonValida({
+        message: messaggio,
+        stato: risposta.status
+      });
 
     errore.stato = risposta.status;
     errore.riparabile =
-      [400, 402, 404, 422, 429].includes(
-        risposta.status
-      ) ||
-      /(unavailable for free|not a valid model|does not exist|decommissioned|no endpoints|rate.?limit)/i.test(
+      !bloccante &&
+      [400, 404, 422].includes(risposta.status) &&
+      /(unavailable for free|not a valid model|does not exist|decommissioned|no endpoints|invalid model|model.*not found)/i.test(
         messaggio
       );
 
@@ -7857,6 +8042,19 @@ async function chiamaWorkersAI({
       erroriModelli.push(
         `${modello}: ${errore.message}`
       );
+
+      /*
+       * Quota finita o chiave non valida: provare altri modelli dello
+       * stesso fornitore spreca altre chiamate. Si passa subito al
+       * fornitore successivo.
+       */
+      if (erroreQuotaIA(errore) || erroreChiaveNonValida(errore)) {
+        const bloccante = new Error(
+          `${modello}: ${errore.message}`
+        );
+        bloccante.stato = errore.stato ?? errore.status;
+        throw bloccante;
+      }
     }
   }
 
@@ -7885,9 +8083,11 @@ function moderazioneDisponibile({
 }
 
 /*
- * Prova i fornitori in ordine. Restituisce il primo verdetto valido e
- * dice quale fornitore ha risposto. Ogni fornitore ripara da solo il
- * proprio modello se non esiste piu'.
+ * Prova i fornitori in ordine, uno alla volta. Restituisce il primo
+ * verdetto valido e dice quale fornitore ha risposto. Se un fornitore
+ * finisce la quota o non risponde, viene messo in pausa e si passa
+ * subito al successivo: gli altri non vengono chiamati inutilmente.
+ * Ogni fornitore ripara da solo il proprio modello se non esiste piu'.
  */
 async function chiamaModerazione({
   env,
@@ -7899,7 +8099,10 @@ async function chiamaModerazione({
 
   if (configurazione.chiave) {
     tentativi.push({
+      chiave: "gemini",
       nome: "Gemini",
+      modello: () =>
+        configurazione.modello || MODELLO_GEMINI_PREDEFINITO,
       esegui: () =>
         chiamaGemini({
           env,
@@ -7912,7 +8115,11 @@ async function chiamaModerazione({
 
   if (configurazione.chiaveGroq) {
     tentativi.push({
+      chiave: "groq",
       nome: "Groq",
+      modello: () =>
+        configurazione.modelloGroq ||
+        MODELLO_GROQ_PREDEFINITO,
       esegui: () =>
         chiamaGroq({
           env,
@@ -7925,7 +8132,11 @@ async function chiamaModerazione({
 
   if (configurazione.chiaveOpenrouter) {
     tentativi.push({
+      chiave: "openrouter",
       nome: "OpenRouter",
+      modello: () =>
+        configurazione.modelloOpenrouter ||
+        MODELLO_OPENROUTER_PREDEFINITO,
       esegui: () =>
         chiamaOpenRouter({
           env,
@@ -7938,7 +8149,11 @@ async function chiamaModerazione({
 
   if (configurazione.chiaveHuggingface) {
     tentativi.push({
+      chiave: "huggingface",
       nome: "Hugging Face",
+      modello: () =>
+        configurazione.modelloHuggingface ||
+        MODELLO_HUGGINGFACE_PREDEFINITO,
       esegui: () =>
         chiamaHuggingFace({
           env,
@@ -7951,7 +8166,9 @@ async function chiamaModerazione({
 
   if (workersAiPronto(env, configurazione)) {
     tentativi.push({
+      chiave: "workers_ai",
       nome: "Workers AI",
+      modello: () => MODELLI_WORKERS_AI[0],
       esegui: () =>
         chiamaWorkersAI({
           env,
@@ -7964,53 +8181,86 @@ async function chiamaModerazione({
 
   if (tentativi.length === 0) {
     throw new Error(
-      "Nessun fornitore di moderazione ha risposto."
+      "Nessun fornitore di moderazione configurato."
     );
   }
 
-  /*
-   * Tutti i fornitori partono insieme: vince il primo verdetto valido.
-   * Un fornitore lento o occupato non blocca gli altri, quindi lo
-   * spotted viene deciso in pochi secondi.
-   */
-  const promesse = tentativi.map((tentativo) =>
-    tentativo
-      .esegui()
-      .then((verdetto) => ({
+  const errori = [];
+  const inPausa = [];
+
+  for (const tentativo of tentativi) {
+    const pausa = fornitoreInPausa(
+      configurazione,
+      tentativo.chiave
+    );
+
+    if (pausa) {
+      inPausa.push(
+        `${tentativo.nome} (in pausa fino a ${pausa.finoA})`
+      );
+      continue;
+    }
+
+    try {
+      const verdetto = await tentativo.esegui();
+
+      await pulisciPausaFornitore({
+        env,
+        accessToken,
+        configurazione,
+        chiave: tentativo.chiave
+      }).catch(() => {});
+
+      await registraUsoAI({
+        env,
+        accessToken,
+        fornitore: tentativo.nome,
+        funzione: "Moderazione",
+        modello: tentativo.modello(),
+        esito: "ok"
+      });
+
+      return {
         ...verdetto,
         fornitore: tentativo.nome
-      }))
-      .catch((errore) => {
+      };
+    } catch (errore) {
+      console.warn(
+        `Moderazione: ${tentativo.nome} non ha risposto —`,
+        errore.message
+      );
+      errori.push(`${tentativo.nome}: ${errore.message}`);
+
+      await segnaFornitoreInPausa({
+        env,
+        accessToken,
+        configurazione,
+        chiave: tentativo.chiave,
+        errore
+      }).catch((errorePausa) => {
         console.warn(
-          `Moderazione: ${tentativo.nome} non ha risposto —`,
-          errore.message
+          "Pausa fornitore non salvata:",
+          errorePausa.message
         );
+      });
 
-        throw errore;
-      })
-  );
-
-  try {
-    const esito = await Promise.any(promesse);
-    await registraUsoAI({
-      env,
-      accessToken,
-      fornitore: esito.fornitore,
-      funzione: "Moderazione"
-    });
-    return esito;
-  } catch (aggregato) {
-    const errori = Array.isArray(aggregato?.errors)
-      ? aggregato.errors
-      : [];
-
-    throw (
-      errori[errori.length - 1] ||
-      new Error(
-        "Nessun fornitore di moderazione ha risposto."
-      )
-    );
+      await registraUsoAI({
+        env,
+        accessToken,
+        fornitore: tentativo.nome,
+        funzione: "Moderazione",
+        modello: tentativo.modello(),
+        esito: "errore"
+      }).catch(() => {});
+    }
   }
+
+  throw new Error(
+    (errori.length > 0
+      ? `Nessun fornitore di moderazione ha risposto. ${errori.join(" | ")}`
+      : `Tutti i fornitori di moderazione sono in pausa: ${inPausa.join(", ")}`
+    ).slice(0, 300)
+  );
 }
 
 /*
@@ -8391,7 +8641,7 @@ async function salvaEsitoVerifica({
     `&updateMask.fieldPaths=ultimaVerificaMessaggio` +
     `&updateMask.fieldPaths=statoFornitori`;
 
-  await fetch(endpoint, {
+  const risposta = await fetch(endpoint, {
     method: "PATCH",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -8416,6 +8666,14 @@ async function salvaEsitoVerifica({
       }
     })
   });
+
+  if (!risposta.ok) {
+    const dettaglio = await risposta.text().catch(() => "");
+
+    throw new Error(
+      `Firestore ${risposta.status}: ${dettaglio.slice(0, 160)}`
+    );
+  }
 }
 
 /*
@@ -8464,9 +8722,11 @@ async function eseguiVerificaModerazione({
   }
 
   const testo = TESTO_PROVA_MODERAZIONE;
+  const vociUso = [];
 
   const fornitori = [
     {
+      chiave: "gemini",
       nome: "Gemini",
       campo: "modello",
       pronto: () => Boolean(configurazione.chiave),
@@ -8479,6 +8739,7 @@ async function eseguiVerificaModerazione({
         })
     },
     {
+      chiave: "groq",
       nome: "Groq",
       campo: "modelloGroq",
       pronto: () =>
@@ -8492,6 +8753,7 @@ async function eseguiVerificaModerazione({
         })
     },
     {
+      chiave: "openrouter",
       nome: "OpenRouter",
       campo: "modelloOpenrouter",
       pronto: () =>
@@ -8505,6 +8767,7 @@ async function eseguiVerificaModerazione({
         })
     },
     {
+      chiave: "huggingface",
       nome: "Hugging Face",
       campo: "modelloHuggingface",
       pronto: () =>
@@ -8518,6 +8781,7 @@ async function eseguiVerificaModerazione({
         })
     },
     {
+      chiave: "workers_ai",
       nome: "Workers AI",
       campo: null,
       pronto: () =>
@@ -8539,7 +8803,7 @@ async function eseguiVerificaModerazione({
       riparato: false,
       modello: fornitore.campo
         ? configurazione[fornitore.campo]
-        : "automatico",
+        : MODELLI_WORKERS_AI[0],
       messaggio: ""
     };
 
@@ -8571,14 +8835,54 @@ async function eseguiVerificaModerazione({
         voce.messaggio =
           "Risponde ma non riconosce il testo pubblicitario di prova.";
       }
+
+      vociUso.push({
+        fornitore: fornitore.nome,
+        funzione: "Verifica automatica",
+        modello: voce.modello || "",
+        esito: "ok"
+      });
+
+      await pulisciPausaFornitore({
+        env,
+        accessToken,
+        configurazione,
+        chiave: fornitore.chiave
+      }).catch(() => {});
     } catch (errore) {
       voce.messaggio = String(
         errore?.message || "Non risponde."
       ).slice(0, 160);
+
+      vociUso.push({
+        fornitore: fornitore.nome,
+        funzione: "Verifica automatica",
+        modello: voce.modello || "",
+        esito: "errore"
+      });
+
+      await segnaFornitoreInPausa({
+        env,
+        accessToken,
+        configurazione,
+        chiave: fornitore.chiave,
+        errore
+      }).catch(() => {});
     }
 
     esito.fornitori.push(voce);
   }
+
+  await registraUsoAIConConteggi({
+    env,
+    accessToken,
+    voci: vociUso
+  }).catch((errore) => {
+    console.warn(
+      "Uso verifica moderazione non registrato:",
+      errore.message
+    );
+  });
 
   const configurati = esito.fornitori.filter(
     (voce) => voce.configurato
@@ -11362,60 +11666,75 @@ function promptEventiGmail({
 async function chiamaGeminiTesto({
   configurazione,
   sistema,
-  testo
+  testo,
+  maxTokens = 8192,
+  temperature = 0,
+  json = true
 }) {
   const modello =
     configurazione.modello ||
     MODELLO_GEMINI_PREDEFINITO;
+  let risposta;
 
-  const risposta = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/` +
-      `${encodeURIComponent(
-        modello
-      )}:generateContent?key=${encodeURIComponent(
-        configurazione.chiave
-      )}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      signal: AbortSignal.timeout(
-        TIMEOUT_IA_EVENTI_MS
-      ),
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: sistema }]
+  try {
+    risposta = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/` +
+        `${encodeURIComponent(
+          modello
+        )}:generateContent?key=${encodeURIComponent(
+          configurazione.chiave
+        )}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
         },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: testo }]
+        signal: AbortSignal.timeout(
+          TIMEOUT_IA_EVENTI_MS
+        ),
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: sistema }]
+          },
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: testo }]
+            }
+          ],
+          generationConfig: {
+            temperature,
+            responseMimeType: json
+              ? "application/json"
+              : "text/plain",
+            maxOutputTokens: maxTokens
           }
-        ],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: "application/json",
-          maxOutputTokens: 8192
-        }
-      })
-    }
-  );
+        })
+      }
+    );
+  } catch (erroreRete) {
+    const errore = new Error(
+      "Gemini non ha risposto in tempo."
+    );
+    errore.stato = 0;
+    throw errore;
+  }
 
   const risultato = await risposta
     .json()
     .catch(() => null);
 
   if (!risposta.ok) {
-    throw new Error(
+    const messaggio =
       risultato?.error?.message ||
-        `Gemini ha risposto ${risposta.status}.`
-    );
+      `Gemini ha risposto ${risposta.status}.`;
+    const errore = new Error(messaggio);
+    errore.stato = risposta.status;
+    throw errore;
   }
 
   const parti =
-    risultato?.candidates?.[0]?.content?.parts ||
-    [];
+    risultato?.candidates?.[0]?.content?.parts || [];
 
   return parti
     .map((parte) => parte.text || "")
@@ -11431,39 +11750,53 @@ async function chiamaChatTesto({
   testo,
   headersExtra = {},
   corpoExtra = {},
-  nome
+  nome,
+  maxTokens = 4096,
+  temperature = 0
 }) {
-  const risposta = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${chiave}`,
-      ...headersExtra
-    },
-    signal: AbortSignal.timeout(
-      TIMEOUT_IA_EVENTI_MS
-    ),
-    body: JSON.stringify({
-      model: modello,
-      temperature: 0,
-      max_tokens: 4096,
-      messages: [
-        { role: "system", content: sistema },
-        { role: "user", content: testo }
-      ],
-      ...corpoExtra
-    })
-  });
+  let risposta;
+
+  try {
+    risposta = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${chiave}`,
+        ...headersExtra
+      },
+      signal: AbortSignal.timeout(
+        TIMEOUT_IA_EVENTI_MS
+      ),
+      body: JSON.stringify({
+        model: modello,
+        temperature,
+        max_tokens: maxTokens,
+        messages: [
+          { role: "system", content: sistema },
+          { role: "user", content: testo }
+        ],
+        ...corpoExtra
+      })
+    });
+  } catch (erroreRete) {
+    const errore = new Error(
+      `${nome} non ha risposto in tempo.`
+    );
+    errore.stato = 0;
+    throw errore;
+  }
 
   const risultato = await risposta
     .json()
     .catch(() => null);
 
   if (!risposta.ok) {
-    throw new Error(
+    const messaggio =
       risultato?.error?.message ||
-        `${nome} ha risposto ${risposta.status}.`
-    );
+      `${nome} ha risposto ${risposta.status}.`;
+    const errore = new Error(messaggio);
+    errore.stato = risposta.status;
+    throw errore;
   }
 
   const contenuto =
@@ -11490,7 +11823,10 @@ async function chiamaWorkersTesto({
   env,
   configurazione,
   sistema,
-  testo
+  testo,
+  maxTokens = 2048,
+  temperature = 0,
+  json = false
 }) {
   if (!workersAiPronto(env, configurazione)) {
     throw new Error(
@@ -11502,6 +11838,11 @@ async function chiamaWorkersTesto({
     { role: "system", content: sistema },
     { role: "user", content: testo }
   ];
+  const corpo = {
+    messages: messaggi,
+    max_tokens: maxTokens,
+    temperature
+  };
 
   let ultimoErrore = null;
 
@@ -11511,11 +11852,7 @@ async function chiamaWorkersTesto({
 
       if (env?.AI && typeof env.AI.run === "function") {
         risposta = await conTimeout(
-          env.AI.run(modello, {
-            messages: messaggi,
-            max_tokens: 2048,
-            temperature: 0
-          }),
+          env.AI.run(modello, corpo),
           "Workers AI",
           TIMEOUT_IA_EVENTI_MS
         );
@@ -11534,11 +11871,7 @@ async function chiamaWorkersTesto({
             signal: AbortSignal.timeout(
               TIMEOUT_IA_EVENTI_MS
             ),
-            body: JSON.stringify({
-              messages: messaggi,
-              max_tokens: 2048,
-              temperature: 0
-            })
+            body: JSON.stringify(corpo)
           }
         );
 
@@ -11547,10 +11880,12 @@ async function chiamaWorkersTesto({
           .catch(() => null);
 
         if (!chiamata.ok || risposta?.success === false) {
-          throw new Error(
+          const errore = new Error(
             risposta?.errors?.[0]?.message ||
               `Workers AI ha risposto ${chiamata.status}.`
           );
+          errore.stato = chiamata.status;
+          throw errore;
         }
 
         risposta = risposta?.result ?? risposta;
@@ -11578,6 +11913,10 @@ async function chiamaWorkersTesto({
       );
     } catch (errore) {
       ultimoErrore = errore;
+
+      if (erroreQuotaIA(errore) || erroreChiaveNonValida(errore)) {
+        throw errore;
+      }
     }
   }
 
@@ -11662,6 +12001,9 @@ async function registraUsoAIConConteggi({
     const perModello = leggiMappaContatoriFirestore(
       fields.perModello
     );
+    const perEsito = leggiMappaContatoriFirestore(
+      fields.perEsito
+    );
 
     elenco.forEach((voce) => {
       const chiaveFornitore = chiaveContatore(
@@ -11673,6 +12015,7 @@ async function registraUsoAIConConteggi({
       const chiaveModello = chiaveContatore(
         voce.modello || voce.fornitore || "IA"
       );
+      const esito = voce.esito === "errore" ? "errore" : "ok";
 
       perFornitore[chiaveFornitore] =
         (perFornitore[chiaveFornitore] || 0) + 1;
@@ -11680,7 +12023,10 @@ async function registraUsoAIConConteggi({
         (perFunzione[chiaveFunzione] || 0) + 1;
       perModello[chiaveModello] =
         (perModello[chiaveModello] || 0) + 1;
+      perEsito[esito] = (perEsito[esito] || 0) + 1;
     });
+
+    const ultimaVoce = elenco[elenco.length - 1];
 
     await scriviDocumentoConServiceAccount({
       env,
@@ -11692,6 +12038,19 @@ async function registraUsoAIConConteggi({
         perFornitore: campiMappaContatoriFirestore(perFornitore),
         perFunzione: campiMappaContatoriFirestore(perFunzione),
         perModello: campiMappaContatoriFirestore(perModello),
+        perEsito: campiMappaContatoriFirestore(perEsito),
+        ultimoFornitore: {
+          stringValue: String(ultimaVoce?.fornitore || "").slice(0, 80)
+        },
+        ultimaFunzione: {
+          stringValue: String(ultimaVoce?.funzione || "").slice(0, 80)
+        },
+        ultimoEsito: {
+          stringValue: ultimaVoce?.esito === "errore" ? "errore" : "ok"
+        },
+        ultimaChiamata: {
+          stringValue: new Date().toISOString()
+        },
         aggiornatoIl: {
           timestampValue: new Date().toISOString()
         }
@@ -11710,42 +12069,67 @@ async function registraUsoAI({
   accessToken,
   fornitore,
   funzione,
-  modello
+  modello,
+  esito = "ok"
 }) {
   await registraUsoAIConConteggi({
     env,
     accessToken,
-    voci: [{ fornitore, funzione, modello }]
+    voci: [{ fornitore, funzione, modello, esito }]
   });
 }
 
-/* Prova i fornitori IA in ordine, finché uno risponde. */
-async function generaEventiConIA({
+/*
+ * Generazione di testo con failover automatico tra i fornitori
+ * gratuiti: Gemini, Groq, OpenRouter, Hugging Face, Workers AI.
+ *
+ * I fornitori partono uno alla volta, nell'ordine. Se uno finisce la
+ * quota o non risponde, viene messo in pausa e si passa al prossimo.
+ * I tentativi e gli errori vengono contati per la Dashboard.
+ */
+async function generaTestoIA({
   env,
   accessToken = "",
-  funzione = "Eventi",
   configurazione,
   sistema,
   testo,
-  conteggiUso = null
+  funzione = "IA",
+  maxTokens = 2048,
+  temperature = 0,
+  json = false,
+  vociUso = null
 }) {
+  if (!configurazione) {
+    throw new Error("Configurazione IA mancante.");
+  }
+
   const tentativi = [];
 
   if (configurazione.chiave) {
     tentativi.push({
+      chiave: "gemini",
       nome: "Gemini",
+      modello:
+        configurazione.modello || MODELLO_GEMINI_PREDEFINITO,
       esegui: () =>
         chiamaGeminiTesto({
           configurazione,
           sistema,
-          testo
+          testo,
+          maxTokens,
+          temperature,
+          json
         })
     });
   }
 
   if (configurazione.chiaveGroq) {
     tentativi.push({
+      chiave: "groq",
       nome: "Groq",
+      modello:
+        configurazione.modelloGroq ||
+        MODELLO_GROQ_PREDEFINITO,
       esegui: () =>
         chiamaChatTesto({
           url: "https://api.groq.com/openai/v1/chat/completions",
@@ -11755,6 +12139,8 @@ async function generaEventiConIA({
             MODELLO_GROQ_PREDEFINITO,
           sistema,
           testo,
+          maxTokens,
+          temperature,
           corpoExtra: {
             reasoning_effort: "low",
             reasoning_format: "hidden"
@@ -11766,7 +12152,11 @@ async function generaEventiConIA({
 
   if (configurazione.chiaveOpenrouter) {
     tentativi.push({
+      chiave: "openrouter",
       nome: "OpenRouter",
+      modello:
+        configurazione.modelloOpenrouter ||
+        MODELLO_OPENROUTER_PREDEFINITO,
       esegui: () =>
         chiamaChatTesto({
           url: "https://openrouter.ai/api/v1/chat/completions",
@@ -11776,6 +12166,8 @@ async function generaEventiConIA({
             MODELLO_OPENROUTER_PREDEFINITO,
           sistema,
           testo,
+          maxTokens,
+          temperature,
           headersExtra: {
             "HTTP-Referer":
               env.APP_URL ||
@@ -11792,7 +12184,11 @@ async function generaEventiConIA({
 
   if (configurazione.chiaveHuggingface) {
     tentativi.push({
+      chiave: "huggingface",
       nome: "Hugging Face",
+      modello:
+        configurazione.modelloHuggingface ||
+        MODELLO_HUGGINGFACE_PREDEFINITO,
       esegui: () =>
         chiamaChatTesto({
           url: "https://router.huggingface.co/v1/chat/completions",
@@ -11802,6 +12198,8 @@ async function generaEventiConIA({
             MODELLO_HUGGINGFACE_PREDEFINITO,
           sistema,
           testo,
+          maxTokens,
+          temperature,
           nome: "Hugging Face"
         })
     });
@@ -11809,13 +12207,18 @@ async function generaEventiConIA({
 
   if (workersAiPronto(env, configurazione)) {
     tentativi.push({
+      chiave: "workers_ai",
       nome: "Workers AI",
+      modello: MODELLI_WORKERS_AI[0],
       esegui: () =>
         chiamaWorkersTesto({
           env,
           configurazione,
           sistema,
-          testo
+          testo,
+          maxTokens,
+          temperature,
+          json
         })
     });
   }
@@ -11827,47 +12230,117 @@ async function generaEventiConIA({
   }
 
   const errori = [];
+  const inPausa = [];
+
+  const registraTentativo = async (voce) => {
+    if (Array.isArray(vociUso)) {
+      vociUso.push(voce);
+      return;
+    }
+
+    await registraUsoAI({
+      env,
+      accessToken,
+      ...voce
+    });
+  };
 
   for (const tentativo of tentativi) {
+    const pausa = fornitoreInPausa(
+      configurazione,
+      tentativo.chiave
+    );
+
+    if (pausa) {
+      inPausa.push(`${tentativo.nome} fino a ${pausa.finoA}`);
+      continue;
+    }
+
     try {
       const grezzo = await tentativo.esegui();
 
-      if (!grezzo) {
+      if (!grezzo || !String(grezzo).trim()) {
         throw new Error("risposta vuota");
       }
 
-      if (Array.isArray(conteggiUso)) {
-        conteggiUso.push({
-          fornitore: tentativo.nome,
-          funzione,
-          modello: tentativo.modello || ""
-        });
-      } else {
-        await registraUsoAI({
-          env,
-          accessToken,
-          fornitore: tentativo.nome,
-          funzione,
-          modello: tentativo.modello || ""
-        });
-      }
+      await pulisciPausaFornitore({
+        env,
+        accessToken,
+        configurazione,
+        chiave: tentativo.chiave
+      }).catch(() => {});
 
-      return { grezzo, fornitore: tentativo.nome };
+      await registraTentativo({
+        fornitore: tentativo.nome,
+        funzione,
+        modello: tentativo.modello,
+        esito: "ok"
+      }).catch(() => {});
+
+      return {
+        grezzo: String(grezzo).trim(),
+        fornitore: tentativo.nome,
+        modello: tentativo.modello
+      };
     } catch (errore) {
-      errori.push(
-        `${tentativo.nome}: ${errore.message}`
-      );
+      errori.push(`${tentativo.nome}: ${errore.message}`);
       console.warn(
-        `Import eventi: ${tentativo.nome} non ha risposto —`,
+        `${funzione}: ${tentativo.nome} non ha risposto —`,
         errore.message
       );
+
+      await segnaFornitoreInPausa({
+        env,
+        accessToken,
+        configurazione,
+        chiave: tentativo.chiave,
+        errore
+      }).catch((errorePausa) => {
+        console.warn(
+          "Pausa fornitore non salvata:",
+          errorePausa.message
+        );
+      });
+
+      await registraTentativo({
+        fornitore: tentativo.nome,
+        funzione,
+        modello: tentativo.modello,
+        esito: "errore"
+      }).catch(() => {});
     }
   }
 
   throw new Error(
-    "Nessun fornitore IA ha risposto. " +
-      errori.join(" | ").slice(0, 200)
+    (errori.length > 0
+      ? `Nessun fornitore IA ha risposto. ${errori.join(" | ")}`
+      : `Tutti i fornitori IA sono in pausa: ${inPausa.join(", ")}`
+    ).slice(0, 300)
   );
+}
+
+/* Prova i fornitori IA in ordine, finché uno risponde. */
+async function generaEventiConIA({
+  env,
+  accessToken = "",
+  funzione = "Eventi",
+  configurazione,
+  sistema,
+  testo,
+  conteggiUso = null
+}) {
+  return generaTestoIA({
+    env,
+    accessToken,
+    configurazione,
+    sistema,
+    testo,
+    funzione,
+    maxTokens: 4096,
+    temperature: 0,
+    json: true,
+    vociUso: conteggiUso
+  });
 }
 
 /*
@@ -17219,7 +17692,12 @@ async function statisticheCloudflare({ env, accessToken }) {
   const vuoto = {
     ok: false,
     worker: { richieste: 0, errori: 0, script: "" },
-    ai: { neuroni: 0, chiamate: 0, modello: "" }
+    ai: {
+      neuroni: 0,
+      chiamate: 0,
+      modello: "",
+      resetAt: new Date(fineGiornoUtc()).toISOString()
+    }
   };
 
   try {
@@ -17253,11 +17731,17 @@ async function statisticheCloudflare({ env, accessToken }) {
 
     if (!cfAccountId || !cfApiToken) return vuoto;
 
-    const oggi = new Date().toISOString().slice(0, 10);
-    const inizio =
-      new Date(Date.now() - 24 * 60 * 60 * 1000)
-        .toISOString()
-        .replace(/\.\d{3}Z$/, "Z");
+    const adesso = new Date();
+    const oggi = adesso.toISOString().slice(0, 10);
+    const inizioGiorno = `${oggi}T00:00:00Z`;
+    const fineAdesso = adesso
+      .toISOString()
+      .replace(/\.\d{3}Z$/, "Z");
+    /*
+     * Stesso periodo per Worker e Workers AI: dal principio del giorno
+     * UTC a ora. La quota gratuita di Workers AI si azzera a mezzanotte
+     * UTC (in Italia alle 01:00).
+     */
     const query =
       "query { viewer { accounts(filter: {accountTag: \"" +
       cfAccountId.replace(/[^a-zA-Z0-9]/g, "") +
@@ -17266,7 +17750,9 @@ async function statisticheCloudflare({ env, accessToken }) {
       "\", date_leq: \"" +
       oggi +
       "\"}) { sum { requests errors subrequests } dimensions { scriptName } } aiInferenceAdaptiveGroups(limit: 10, filter: {datetime_geq: \"" +
-      inizio +
+      inizioGiorno +
+      "\", datetime_leq: \"" +
+      fineAdesso +
       "\"}, orderBy: [sum_totalNeurons_DESC]) { count sum { totalNeurons } dimensions { modelId } } } } }";
     const risposta = await fetch(
       "https://api.cloudflare.com/client/v4/graphql",
@@ -17332,7 +17818,8 @@ async function statisticheCloudflare({ env, accessToken }) {
         neuroni,
         chiamate,
         modello:
-          ai[0]?.dimensions?.modelId || ""
+          ai[0]?.dimensions?.modelId || "",
+        resetAt: new Date(fineGiornoUtc()).toISOString()
       }
     };
   } catch (errore) {
@@ -17545,6 +18032,8 @@ const NOMI_FUNZIONI_IA = {
   moderazione: "Moderazione",
   eventi: "Ricerca eventi",
   instagram: "Instagram",
+  luoghi_eventi: "Luoghi eventi",
+  verifica_automatica: "Verifica automatica",
   altro: "Altro"
 };
 
@@ -17563,8 +18052,14 @@ async function statisticheAI({ env, accessToken }) {
   let chiamate = 0;
   let fornitori = [];
   let funzioni = [];
+  let esiti = {};
   let configurati = [];
+  let inPausa = {};
   let modelli = {};
+  let ultimoFornitore = "";
+  let ultimaFunzione = "";
+  let ultimoEsito = "";
+  let ultimaChiamata = "";
 
   try {
     const giorno = dataChiaveItalia(new Date());
@@ -17584,6 +18079,19 @@ async function statisticheAI({ env, accessToken }) {
     funzioni = classificaContatori(
       leggiMappaContatoriFirestore(fields.perFunzione),
       NOMI_FUNZIONI_IA
+    );
+    esiti = leggiMappaContatoriFirestore(fields.perEsito);
+    ultimoFornitore = String(
+      valoreFirestore(fields.ultimoFornitore) || ""
+    );
+    ultimaFunzione = String(
+      valoreFirestore(fields.ultimaFunzione) || ""
+    );
+    ultimoEsito = String(
+      valoreFirestore(fields.ultimoEsito) || ""
+    );
+    ultimaChiamata = String(
+      valoreFirestore(fields.ultimaChiamata) || ""
     );
   } catch (errore) {
     /* Restano i valori vuoti. */
@@ -17608,11 +18116,13 @@ async function statisticheAI({ env, accessToken }) {
       configurati.push("Workers AI");
     }
 
+    inPausa = configurazione.fornitoriInPausa || {};
     modelli = {
       gemini: configurazione.modello || "",
       groq: configurazione.modelloGroq || "",
       openrouter: configurazione.modelloOpenrouter || "",
-      huggingface: configurazione.modelloHuggingface || ""
+      huggingface: configurazione.modelloHuggingface || "",
+      workers_ai: MODELLI_WORKERS_AI[0]
     };
   } catch (errore) {
     /* Nessun fornitore elencato. */
@@ -17620,10 +18130,17 @@ async function statisticheAI({ env, accessToken }) {
 
   return {
     chiamate,
+    successi: Number(esiti.ok) || 0,
+    errori: Number(esiti.errore) || 0,
     fornitori,
     funzioni,
     configurati,
-    modelli
+    inPausa,
+    modelli,
+    ultimoFornitore,
+    ultimaFunzione,
+    ultimoEsito,
+    ultimaChiamata
   };
 }
 
@@ -17642,7 +18159,8 @@ function voceConsumo({
   limite = null,
   unita = "",
   testo = "",
-  nota = ""
+  nota = "",
+  stato = ""
 }) {
   const numero = Number(valore);
   const haValore =
@@ -17655,6 +18173,7 @@ function voceConsumo({
     haValore && haLimite
       ? Math.min(100, Math.round((numero / limiteNumero) * 100))
       : null;
+  const esaurito = haValore && haLimite && numero >= limiteNumero;
   const livello =
     percentuale === null
       ? "info"
@@ -17673,6 +18192,12 @@ function voceConsumo({
     testo,
     percentuale,
     livello,
+    esaurito,
+    residuo:
+      haValore && haLimite
+        ? Math.max(0, limiteNumero - numero)
+        : null,
+    stato,
     nota
   };
 }
@@ -17687,9 +18212,12 @@ async function calcolaConsumiServizi({ env, accessToken }) {
     statisticheSupabase({ env }).catch(() => ({ ok: false })),
     statisticheAI({ env, accessToken }).catch(() => ({
       chiamate: 0,
+      successi: 0,
+      errori: 0,
       fornitori: [],
       funzioni: [],
       configurati: [],
+      inPausa: {},
       modelli: {}
     })),
     leggiUsoFirestore(env)
@@ -17712,17 +18240,6 @@ async function calcolaConsumiServizi({ env, accessToken }) {
           nota: "Richieste giornaliere del Worker"
         })
       );
-      consumo.push(
-        voceConsumo({
-          chiave: "workers_ai_neuroni",
-          nome: "Workers AI",
-          valore: cloudflare.ai.neuroni,
-          limite: 10000,
-          unita: "neuroni",
-          testo: `${decimaliIt(cloudflare.ai.neuroni)} di 10.000 neuroni oggi · ${numeroIt(cloudflare.ai.chiamate)} chiamate`,
-          nota: "Neuroni giornalieri di Workers AI"
-        })
-      );
     } else {
       consumo.push(
         voceConsumo({
@@ -17735,21 +18252,12 @@ async function calcolaConsumiServizi({ env, accessToken }) {
 
     const top = [];
 
-    if (cloudflare.ok) {
-      if (cloudflare.worker.richieste > 0) {
-        top.push(
-          `Worker ${cloudflare.worker.script || ""}: ${numeroIt(
-            cloudflare.worker.richieste
-          )} richieste`
-        );
-      }
-      if (cloudflare.ai.neuroni > 0 && cloudflare.ai.modello) {
-        top.push(
-          `Workers AI: ${String(cloudflare.ai.modello)
-            .split("/")
-            .pop()} (${decimaliIt(cloudflare.ai.neuroni)} neuroni)`
-        );
-      }
+    if (cloudflare.ok && cloudflare.worker.richieste > 0) {
+      top.push(
+        `Worker ${cloudflare.worker.script || ""}: ${numeroIt(
+          cloudflare.worker.richieste
+        )} richieste`
+      );
     }
 
     servizi.push({
@@ -17761,7 +18269,7 @@ async function calcolaConsumiServizi({ env, accessToken }) {
       consumo,
       limiti: [
         "100.000 richieste Worker al giorno",
-        "10.000 neuroni Workers AI al giorno"
+        "L'AI di Cloudflare è nella sezione 🤖 AI, una volta sola"
       ],
       top: top.join(" · ") || "Nessun consumo registrato oggi"
     });
@@ -17907,17 +18415,28 @@ async function calcolaConsumiServizi({ env, accessToken }) {
 
   /* AI */
   {
-    const consumo = [
-      voceConsumo({
-        chiave: "chiamate_ia",
-        nome: "Chiamate IA",
-        valore: ai.chiamate,
-        unita: "chiamate",
-        testo: `${numeroIt(ai.chiamate)} chiamate oggi`,
-        nota: "Include tutti i fornitori configurati"
-      })
-    ];
+    const oraBreve = (iso) => {
+      const data = new Date(iso || "");
 
+      if (Number.isNaN(data.getTime())) return "";
+
+      return new Intl.DateTimeFormat("it-IT", {
+        timeZone: "Europe/Rome",
+        hour: "2-digit",
+        minute: "2-digit"
+      }).format(data);
+    };
+    const pausaAttiva = (chiave) => {
+      const pausa = ai.inPausa?.[chiave];
+
+      if (!pausa) return null;
+
+      const finoA = Date.parse(pausa.finoA || "");
+
+      return Number.isFinite(finoA) && finoA > Date.now()
+        ? pausa
+        : null;
+    };
     const chiamateFornitore = (nome) => {
       const trovato = (ai.fornitori || []).find(
         (voce) =>
@@ -17929,86 +18448,109 @@ async function calcolaConsumiServizi({ env, accessToken }) {
     };
     const modelloCorto = (valore) =>
       String(valore || "").split("/").filter(Boolean).pop() || "";
-    const notaFornitore = (fornitore, chiaveModello) => {
-      const parti = [];
-      const modello = modelloCorto(ai.modelli?.[chiaveModello]);
-      const attivo = (ai.configurati || []).includes(fornitore);
-
-      parti.push("Chiamate registrate dal Worker");
-      if (modello) parti.push(`Modello: ${modello}`);
-      if (!attivo) parti.push("Non configurato");
-
-      return parti.join(" · ");
-    };
+    const consumo = [
+      voceConsumo({
+        chiave: "chiamate_ia",
+        nome: "Chiamate IA (Spotted)",
+        valore: ai.chiamate,
+        unita: "chiamate",
+        testo: `${numeroIt(ai.chiamate)} chiamate oggi · ${numeroIt(ai.successi)} riuscite · ${numeroIt(ai.errori)} errori`,
+        nota: "Oggi ora italiana · tutti i tentativi del Worker Spotted Bologna, compresi verifica automatica e fallimenti"
+      })
+    ];
 
     if (cloudflare.ok) {
+      const pausaWorkers = pausaAttiva("workers_ai");
+      const esaurito =
+        cloudflare.ai.neuroni >= 10000;
+
       consumo.push(
         voceConsumo({
           chiave: "workers_ai_neuroni",
-          nome: "Cloudflare AI",
+          nome: "Cloudflare AI (Workers AI)",
           valore: cloudflare.ai.neuroni,
           limite: 10000,
           unita: "neuroni",
-          testo: `${decimaliIt(cloudflare.ai.neuroni)} di 10.000 neuroni oggi · ${numeroIt(cloudflare.ai.chiamate)} chiamate`,
-          nota: "Workers AI"
+          testo: `${decimaliIt(cloudflare.ai.neuroni)} di 10.000 neuroni oggi (UTC) · ${numeroIt(cloudflare.ai.chiamate)} chiamate`,
+          nota: `Quota dell'intero account Cloudflare, non solo Spotted · giorno UTC (reset ufficiale alle ${oraBreve(cloudflare.ai.resetAt)} in Italia)${
+            esaurito ? " · quota esaurita" : ""
+          }${
+            pausaWorkers
+              ? ` · in pausa fino alle ${oraBreve(pausaWorkers.finoA)}`
+              : ""
+          }`,
+          stato: pausaWorkers
+            ? "in-pausa"
+            : esaurito
+            ? "esaurito"
+            : "pronto"
+        })
+      );
+    } else {
+      consumo.push(
+        voceConsumo({
+          chiave: "workers_ai_neuroni",
+          nome: "Cloudflare AI (Workers AI)",
+          testo: "Dati Cloudflare non disponibili",
+          nota: "Controlla il token API Cloudflare"
         })
       );
     }
 
-    const chiamateGemini = chiamateFornitore("Gemini");
-    consumo.push(
-      voceConsumo({
-        chiave: "gemini_chiamate",
-        nome: "Gemini",
-        valore: chiamateGemini,
-        unita: "chiamate",
-        testo: `${numeroIt(chiamateGemini)} chiamate oggi`,
-        nota: notaFornitore("Gemini", "gemini")
-      })
-    );
+    const fornitori = [
+      { chiave: "gemini", nome: "Gemini" },
+      { chiave: "groq", nome: "Groq" },
+      { chiave: "openrouter", nome: "OpenRouter" },
+      { chiave: "huggingface", nome: "Hugging Face" }
+    ];
 
-    const chiamateGroq = chiamateFornitore("Groq");
-    consumo.push(
-      voceConsumo({
-        chiave: "groq_chiamate",
-        nome: "Groq",
-        valore: chiamateGroq,
-        unita: "chiamate",
-        testo: `${numeroIt(chiamateGroq)} chiamate oggi`,
-        nota: notaFornitore("Groq", "groq")
-      })
-    );
+    for (const fornitore of fornitori) {
+      const chiamate = chiamateFornitore(fornitore.nome);
+      const modello = modelloCorto(
+        ai.modelli?.[fornitore.chiave]
+      );
+      const attivo = (ai.configurati || []).includes(
+        fornitore.nome
+      );
+      const pausa = pausaAttiva(fornitore.chiave);
+      const parti = [];
 
-    /* Altri fornitori con chiamate oggi (OpenRouter, Hugging Face...). */
-    const giaMostrati = new Set([
-      "workers ai",
-      "cloudflare ai",
-      "gemini",
-      "groq"
-    ]);
-
-    (ai.fornitori || []).forEach((voce) => {
-      if (giaMostrati.has(String(voce.nome || "").toLowerCase())) {
-        return;
+      if (!attivo) {
+        parti.push("Non configurato");
+      } else if (pausa) {
+        parti.push(
+          `In pausa fino alle ${oraBreve(pausa.finoA)}${
+            pausa.motivo ? ` · ${pausa.motivo}` : ""
+          }`
+        );
+      } else {
+        parti.push("Pronto");
       }
+      if (modello) parti.push(`Modello: ${modello}`);
+      parti.push("Chiamate registrate dal Worker Spotted");
 
       consumo.push(
         voceConsumo({
-          chiave: `${chiaveContatore(voce.nome)}_chiamate`,
-          nome: voce.nome,
-          valore: voce.valore,
+          chiave: `${fornitore.chiave}_chiamate`,
+          nome: fornitore.nome,
+          valore: chiamate,
           unita: "chiamate",
-          testo: `${numeroIt(voce.valore)} chiamate oggi`,
-          nota: "Chiamate registrate dal Worker"
+          testo: `${numeroIt(chiamate)} chiamate oggi`,
+          nota: parti.join(" · "),
+          stato: !attivo
+            ? "non-configurato"
+            : pausa
+            ? "in-pausa"
+            : "pronto"
         })
       );
-    });
+    }
 
     const topAI = [];
 
     if (ai.funzioni?.[0]) {
       topAI.push(
-        `${ai.funzioni[0].nome} (${numeroIt(
+        `Più usata: ${ai.funzioni[0].nome} (${numeroIt(
           ai.funzioni[0].valore
         )} chiamate)`
       );
@@ -18020,7 +18562,7 @@ async function calcolaConsumiServizi({ env, accessToken }) {
 
     if (fornitoriConChiamate.length > 0) {
       topAI.push(
-        `Fornitori: ${fornitoriConChiamate
+        `Spotted: ${fornitoriConChiamate
           .map(
             (voce) =>
               `${voce.nome} ${numeroIt(voce.valore)}`
@@ -18029,29 +18571,51 @@ async function calcolaConsumiServizi({ env, accessToken }) {
       );
     }
 
-    if (fornitoriConChiamate.length === 0 && cloudflare.ok && cloudflare.ai.modello) {
+    if (ai.ultimoFornitore) {
       topAI.push(
-        `Workers AI: ${String(cloudflare.ai.modello).split("/").pop()}`
+        `Ultima: ${ai.ultimoFornitore}${
+          ai.ultimaFunzione ? ` · ${ai.ultimaFunzione}` : ""
+        }${ai.ultimoEsito === "errore" ? " (errore)" : ""}`
+      );
+    } else if (cloudflare.ok && cloudflare.ai.chiamate > 0) {
+      topAI.push(
+        `Cloudflare AI (account): ${numeroIt(cloudflare.ai.chiamate)} chiamate`
       );
     }
+
+    const inPausa = ORDINE_FORNITORI_IA
+      .filter((chiave) => pausaAttiva(chiave))
+      .map(
+        (chiave) =>
+          `${NOMI_FORNITORI_IA_CHIAVE[chiave]} fino alle ${oraBreve(
+            ai.inPausa[chiave].finoA
+          )}`
+      );
 
     servizi.push({
       id: "ai",
       nome: "AI",
       icona: "🤖",
-      piano: "Fornitori gratuiti",
+      piano: "Fornitori gratuiti · failover automatico",
       ok: true,
       consumo,
       limiti: [
-        "Cloudflare AI (Workers AI): 10.000 neuroni al giorno",
-        "Gemini e Groq: chiamate contate dal Worker; valgono i limiti del piano gratuito del fornitore",
+        "Cloudflare AI (Workers AI): 10.000 neuroni al giorno per l'intero account; il contatore segue il giorno UTC (reset ufficiale a mezzanotte UTC, 01:00 in Italia)",
+        "Ordine automatico: Gemini → Groq → OpenRouter → Hugging Face → Workers AI",
+        "Se una AI finisce la quota o non risponde, il Worker passa da solo alla successiva e la mette in pausa",
         `Attivi: ${
           ai.configurati.length > 0
             ? ai.configurati.join(", ")
             : "nessuno"
-        }`
+        }`,
+        ...(inPausa.length > 0
+          ? [`In pausa: ${inPausa.join(", ")}`]
+          : []),
+        "Il totale Cloudflare AI include tutti i Worker dell'account (anche Affitto Bologna)"
       ],
-      top: topAI.join(" · ") || "Nessuna chiamata registrata oggi"
+      top:
+        topAI.join(" · ") ||
+        "Nessuna chiamata del Worker Spotted registrata oggi"
     });
   }
 
@@ -18891,11 +19455,20 @@ function estraiJsonLuogoIA(testo) {
  * si fida delle coordinate inventate dalla AI: prima si cercano
  * l'indirizzo e il locale con Photon e Nominatim.
  */
-async function chiediLuogoAIA({ env, luogo, esempi = [] }) {
-  if (!env?.AI || typeof env.AI.run !== "function") return null;
+async function chiediLuogoAIA({
+  env,
+  accessToken = "",
+  configurazione,
+  luogo,
+  esempi = []
+}) {
+  if (
+    !configurazione ||
+    !moderazioneDisponibile({ env, configurazione })
+  ) {
+    return null;
+  }
 
-  const modello =
-    env.AI_MODEL || AI_MODELLO_PREDEFINITO;
   const esempiTesto = (Array.isArray(esempi) ? esempi : [])
     .filter(
       (voce) =>
@@ -18928,37 +19501,18 @@ async function chiediLuogoAIA({ env, luogo, esempi = [] }) {
     .join("\n");
 
   try {
-    const risultato = await conTimeout(
-      env.AI.run(modello, {
-        messages: [
-          { role: "system", content: messaggioSistema },
-          {
-            role: "user",
-            content: `Luogo dell'evento: «${String(luogo || "").slice(0, 140)}»`
-          }
-        ],
-        temperature: 0,
-        max_tokens: 350,
-        response_format: { type: "json_object" }
-      }),
-      "Workers AI luoghi",
-      15000
-    );
-    const contenuto =
-      typeof risultato === "string"
-        ? risultato
-        : typeof risultato?.response === "string"
-        ? risultato.response
-        : Array.isArray(risultato?.choices?.[0]?.message?.content)
-        ? risultato.choices[0].message.content
-            .map((parte) =>
-              typeof parte === "string"
-                ? parte
-                : parte?.text || ""
-            )
-            .join("")
-        : String(risultato?.choices?.[0]?.message?.content || "");
-    const letto = estraiJsonLuogoIA(contenuto);
+    const rispostaIA = await generaTestoIA({
+      env,
+      accessToken,
+      configurazione,
+      sistema: messaggioSistema,
+      testo: `Luogo dell'evento: «${String(luogo || "").slice(0, 140)}»`,
+      funzione: "Luoghi eventi",
+      maxTokens: 350,
+      temperature: 0,
+      json: true
+    });
+    const letto = estraiJsonLuogoIA(rispostaIA.grezzo);
 
     if (!letto) return null;
 
@@ -18976,7 +19530,7 @@ async function chiediLuogoAIA({ env, luogo, esempi = [] }) {
       lat: Number.isFinite(lat) ? lat : null,
       lon: Number.isFinite(lon) ? lon : null,
       confidenza: String(letto.confidenza || "").toLowerCase(),
-      modello
+      modello: rispostaIA.modello || ""
     };
   } catch (errore) {
     console.warn(
@@ -18993,27 +19547,30 @@ async function risolviLuogoConIA({
   luogo,
   esempi = []
 }) {
+  let configurazione = null;
+
+  try {
+    configurazione = await leggiConfigurazioneModerazione({
+      env,
+      accessToken
+    });
+  } catch (erroreConfigurazione) {
+    console.warn(
+      "Configurazione IA non letta per il luogo:",
+      erroreConfigurazione.message
+    );
+    return null;
+  }
+
   const risposta = await chiediLuogoAIA({
     env,
+    accessToken,
+    configurazione,
     luogo,
     esempi
   });
 
   if (!risposta) return null;
-
-  if (accessToken) {
-    try {
-      await registraUsoAI({
-        env,
-        accessToken,
-        fornitore: "Workers AI",
-        funzione: "Luoghi eventi",
-        modello: risposta.modello || AI_MODELLO_PREDEFINITO
-      });
-    } catch (errore) {
-      // Il conteggio uso non deve bloccare la mappa.
-    }
-  }
 
   let risultato = null;
   const indirizzo = risposta.indirizzo;
@@ -19214,7 +19771,7 @@ async function geocodificaEventoLuogo(luogo, opzioni = {}) {
   }
 
   /* Ultima riserva: la AI capisce il luogo e propone un indirizzo. */
-  if (!risultato && env?.AI && typeof env.AI.run === "function") {
+  if (!risultato && accessToken) {
     const esempi = luoghiAppresi
       ? [...luoghiAppresi.values()]
       : [];
@@ -19915,10 +20472,34 @@ async function pulisciScadutiAutomatico(env) {
 
 export default {
   /*
-   * Cron Trigger: ogni ora, l'orario vero viene deciso in
-   * eseguiRiepiloghiAutomatici.
+   * Cron Trigger.
+   * - ogni ora: riepiloghi, controlli automatici e pulizia;
+   * - una volta al giorno (CRON_VERIFICA_MODERAZIONE): verifica dei
+   *   fornitori IA, in un'esecuzione separata per non consumare la
+   *   quota a ogni ora e non superare il limite di richieste.
    */
   async scheduled(event, env, ctx) {
+    const cron = String(event?.cron || "");
+
+    if (cron === CRON_VERIFICA_MODERAZIONE) {
+      const verifica = verificaModerazionePeriodica(env).catch(
+        (errore) => {
+          console.error(
+            "Errore verifica moderazione:",
+            errore
+          );
+        }
+      );
+
+      if (ctx?.waitUntil) {
+        ctx.waitUntil(verifica);
+      } else {
+        await verifica;
+      }
+
+      return;
+    }
+
     const esecuzione = eseguiRiepiloghiAutomatici(
       env
     ).catch((errore) => {
@@ -19966,20 +20547,6 @@ export default {
         (errore) => {
           console.error(
             "Errore recupero notifiche:",
-            errore
-          );
-        }
-      );
-
-    /*
-     * Una volta al giorno controlla che Gemini esista, sia aggiornato e
-     * risponda. Gli admin ricevono un avviso solo se qualcosa non va.
-     */
-    const verificaModerazione =
-      verificaModerazionePeriodica(env).catch(
-        (errore) => {
-          console.error(
-            "Errore verifica moderazione:",
             errore
           );
         }
@@ -20095,7 +20662,6 @@ export default {
       ctx.waitUntil(manutenzioneInstagram);
       ctx.waitUntil(analisiInstagram);
       ctx.waitUntil(recuperoNotifiche);
-      ctx.waitUntil(verificaModerazione);
       ctx.waitUntil(controlliEventi);
       ctx.waitUntil(geocodificaEventi);
       ctx.waitUntil(puliziaEventi);
@@ -20109,7 +20675,6 @@ export default {
       await manutenzioneInstagram;
       await analisiInstagram;
       await recuperoNotifiche;
-      await verificaModerazione;
       await controlliEventi;
       await geocodificaEventi;
       await puliziaEventi;
@@ -23097,6 +23662,8 @@ export default {
             ),
             statoFornitori:
               configurazione.statoFornitori,
+            fornitoriInPausa:
+              configurazione.fornitoriInPausa || {},
             ultimaVerifica:
               configurazione.ultimaVerifica,
             ultimaVerificaOk:
@@ -31265,6 +31832,28 @@ if (
             env,
             accessToken
           });
+        const configurazioneIA =
+          await leggiConfigurazioneModerazione({
+            env,
+            accessToken
+          });
+        const iaPronta = moderazioneDisponibile({
+          env,
+          configurazione: configurazioneIA
+        });
+        const fornitoriAttivi = [];
+
+        if (configurazioneIA.chiave) fornitoriAttivi.push("Gemini");
+        if (configurazioneIA.chiaveGroq) fornitoriAttivi.push("Groq");
+        if (configurazioneIA.chiaveOpenrouter) {
+          fornitoriAttivi.push("OpenRouter");
+        }
+        if (configurazioneIA.chiaveHuggingface) {
+          fornitoriAttivi.push("Hugging Face");
+        }
+        if (workersAiPronto(env, configurazioneIA)) {
+          fornitoriAttivi.push("Workers AI");
+        }
 
         const attive =
           configurazione?.aiSkills?.length
@@ -31274,13 +31863,14 @@ if (
         return rispostaJson(
           {
             success: true,
-            configured: Boolean(
-              env.AI || env.OPENAI_API_KEY
-            ),
-            gratuito: Boolean(env.AI),
+            configured: iaPronta,
+            gratuito: iaPronta,
+            fornitori: fornitoriAttivi,
+            inPausa: configurazioneIA.fornitoriInPausa || {},
             modello:
+              configurazioneIA.modello ||
               env.AI_MODEL ||
-              AI_MODELLO_PREDEFINITO,
+              MODELLO_GEMINI_PREDEFINITO,
             skills: SKILL_INSTAGRAM.map(
               (skill) => ({
                 id: skill.id,
