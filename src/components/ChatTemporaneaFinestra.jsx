@@ -35,7 +35,7 @@ function ChatTemporaneaFinestra({ onApri }) {
     const messaggiQuery = query(
       collection(db, "riverMessages"),
       orderBy("createdAtMs", "desc"),
-      limit(40)
+      limit(12)
     );
 
     return onSnapshot(

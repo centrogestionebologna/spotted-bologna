@@ -75,7 +75,8 @@ import {
   notificaPropostaGruppo,
   approvaCambioNickname,
   inviaPushDiProva,
-  verificaDisponibilitaUtente
+  verificaDisponibilitaUtente,
+  salvaImpostazioneGenerale
 } from "./services/pushSender";
 
 import {
@@ -2580,7 +2581,14 @@ const caricaPost = async () => {
    * cosa è stato scartato e perché.
    */
   useEffect(() => {
-    if (!puoModerare || !user) return undefined;
+    if (
+      !puoModerare ||
+      !user ||
+      !adminHubAperto ||
+      adminHubSezione !== "community"
+    ) {
+      return undefined;
+    }
 
     const rifiutatiQuery = query(
       collection(db, "pendingRifiutati"),
@@ -2605,11 +2613,18 @@ const caricaPost = async () => {
         );
       }
     );
-  }, [puoModerare, user]);
+  }, [puoModerare, user, adminHubAperto, adminHubSezione]);
 
-  /* Il registro generale: solo gli admin lo leggono. */
+  /* Il registro generale: solo gli admin lo leggono, quando serve. */
   useEffect(() => {
-    if (!isAdmin || !user) return undefined;
+    if (
+      !isAdmin ||
+      !user ||
+      !adminHubAperto ||
+      adminHubSezione !== "community"
+    ) {
+      return undefined;
+    }
 
     const registroQuery = query(
       collection(db, "registro"),
@@ -2634,7 +2649,7 @@ const caricaPost = async () => {
         );
       }
     );
-  }, [isAdmin, user]);
+  }, [isAdmin, user, adminHubAperto, adminHubSezione]);
 
   /*
    * Quando cambia la versione dei dati (per esempio dopo una modifica
@@ -6093,13 +6108,9 @@ await salvaLog(
 const toggleApprovalPosts =
 async () => {
 
-  await updateDoc(
-    doc(db, "settings", "general"),
-    {
-      approvalEnabledPosts:
-        !approvalEnabledPosts
-    }
-  );
+  await salvaImpostazioneGenerale({
+    approvalEnabledPosts: !approvalEnabledPosts
+  });
 
   setApprovalEnabledPosts(
     !approvalEnabledPosts
@@ -6110,13 +6121,9 @@ async () => {
 const toggleApprovalGroups =
 async () => {
 
-  await updateDoc(
-    doc(db, "settings", "general"),
-    {
-      approvalEnabledGroups:
-        !approvalEnabledGroups
-    }
-  );
+  await salvaImpostazioneGenerale({
+    approvalEnabledGroups: !approvalEnabledGroups
+  });
 
   setApprovalEnabledGroups(
     !approvalEnabledGroups
@@ -6127,13 +6134,9 @@ async () => {
 const toggleApprovalPhotos =
 async () => {
 
-  await updateDoc(
-    doc(db, "settings", "general"),
-    {
-      approvalEnabledPhotos:
-        !approvalEnabledPhotos
-    }
-  );
+  await salvaImpostazioneGenerale({
+    approvalEnabledPhotos: !approvalEnabledPhotos
+  });
 
   setApprovalEnabledPhotos(
     !approvalEnabledPhotos
@@ -6143,13 +6146,10 @@ async () => {
 
 const toggleApprovazioneEventiDrive = async () => {
 
-  await updateDoc(
-    doc(db, "settings", "general"),
-    {
-      approvazioneAutomaticaEventiDrive:
-        !approvazioneEventiDrive
-    }
-  );
+  await salvaImpostazioneGenerale({
+    approvazioneAutomaticaEventiDrive:
+      !approvazioneEventiDrive
+  });
 
   setApprovazioneEventiDrive(!approvazioneEventiDrive);
 
@@ -6157,13 +6157,10 @@ const toggleApprovazioneEventiDrive = async () => {
 
 const toggleApprovazioneEventiCollaboratori = async () => {
 
-  await updateDoc(
-    doc(db, "settings", "general"),
-    {
-      approvazioneAutomaticaEventiCollaboratori:
-        !approvazioneEventiCollaboratori
-    }
-  );
+  await salvaImpostazioneGenerale({
+    approvazioneAutomaticaEventiCollaboratori:
+      !approvazioneEventiCollaboratori
+  });
 
   setApprovazioneEventiCollaboratori(
     !approvazioneEventiCollaboratori
@@ -6176,12 +6173,9 @@ async () => {
   if (!isAdmin) return;
 
   try {
-    await updateDoc(
-      doc(db, "settings", "general"),
-      {
-        instagramAutoSpotted: !instagramAutoSpotted
-      }
-    );
+    await salvaImpostazioneGenerale({
+      instagramAutoSpotted: !instagramAutoSpotted
+    });
 
     setInstagramAutoSpotted((valore) => !valore);
   } catch (erroreToggle) {
@@ -6200,12 +6194,9 @@ async () => {
   if (!isAdmin) return;
 
   try {
-    await updateDoc(
-      doc(db, "settings", "general"),
-      {
-        instagramAutoEventi: !instagramAutoEventi
-      }
-    );
+    await salvaImpostazioneGenerale({
+      instagramAutoEventi: !instagramAutoEventi
+    });
 
     setInstagramAutoEventi((valore) => !valore);
   } catch (erroreToggle) {
@@ -6227,12 +6218,9 @@ const salvaInstagramHashtags = async (
     valore || ""
   ).trim();
 
-  await updateDoc(
-    doc(db, "settings", "general"),
-    {
-      instagramHashtags: hashtags
-    }
-  );
+  await salvaImpostazioneGenerale({
+    instagramHashtags: hashtags
+  });
 
   setInstagramHashtags(hashtags);
 
@@ -6966,6 +6954,19 @@ useEffect(() => {
     }
   );
 
+  return () => unsubscribeModuli();
+}, []);
+
+/*
+ * Le risposte ai moduli servono solo a chi ha fatto l'accesso (per i
+ * risultati) e agli admin: chi non ha un account non le legge.
+ */
+useEffect(() => {
+  if (!user || moduliServizio.length === 0) {
+    setRisposteModuli([]);
+    return undefined;
+  }
+
   const unsubscribeRisposte = onSnapshot(
     collection(db, "formAnswers"),
     (snapshot) => {
@@ -6984,11 +6985,8 @@ useEffect(() => {
     }
   );
 
-  return () => {
-    unsubscribeModuli();
-    unsubscribeRisposte();
-  };
-}, []);
+  return () => unsubscribeRisposte();
+}, [user, moduliServizio.length]);
 
 /*
  * Richiesta di cambio nickname dell'utente collegato.

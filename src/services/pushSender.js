@@ -111,6 +111,13 @@ export const aggiornaConteggioIscrittiServer = async (
   );
 };
 
+/* Salva un'impostazione generale del sito (solo admin). */
+export const salvaImpostazioneGenerale = async (campi) => {
+  return eseguiRichiestaWorker("/impostazioni/salva", {
+    campi
+  });
+};
+
 /* Statistiche di utilizzo per la Dashboard Community (solo admin). */
 export const statisticheUtilizzo = async (
   giorni = 30,

@@ -496,55 +496,72 @@ async function recuperaTokenUtente({
   recipientUserId,
   accessToken
 }) {
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents/users/` +
-    `${encodeURIComponent(recipientUserId)}/pushTokens`;
+  const carica = async () => {
+    const endpoint =
+      `https://firestore.googleapis.com/v1/projects/` +
+      `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+      `documents/users/` +
+      `${encodeURIComponent(recipientUserId)}/pushTokens`;
 
-  const risposta = await fetch(endpoint, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${accessToken}`
-    }
-  });
-
-  if (risposta.status === 404) {
-    return [];
-  }
-
-  const risultato = await risposta.json();
-
-  if (!risposta.ok) {
-    console.error(
-      "Errore lettura pushTokens:",
-      risultato
-    );
-
-    throw new Error(
-      "Impossibile recuperare i dispositivi del destinatario."
-    );
-  }
-
-  const documenti = risultato.documents || [];
-
-  return documenti
-    .map((documento) => {
-      const fields = documento.fields || {};
-
-      return {
-        documentName: documento.name,
-        token: valoreFirestore(fields.token),
-        enabled: valoreFirestore(fields.enabled)
-      };
-    })
-    .filter((elemento) => {
-      return (
-        typeof elemento.token === "string" &&
-        elemento.token.trim() !== "" &&
-        elemento.enabled !== false
-      );
+    const risposta = await fetch(endpoint, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${accessToken}`
+      }
     });
+
+    if (risposta.status === 404) {
+      return [];
+    }
+
+    const risultato = await risposta.json();
+
+    if (!risposta.ok) {
+      console.error(
+        "Errore lettura pushTokens:",
+        risultato
+      );
+
+      throw new Error(
+        "Impossibile recuperare i dispositivi del destinatario."
+      );
+    }
+
+    const documenti = risultato.documents || [];
+
+    await incrementaUsoFirestore(
+      env,
+      "letture",
+      documenti.length,
+      "pushTokens"
+    );
+
+    return documenti
+      .map((documento) => {
+        const fields = documento.fields || {};
+
+        return {
+          documentName: documento.name,
+          token: valoreFirestore(fields.token),
+          enabled: valoreFirestore(fields.enabled)
+        };
+      })
+      .filter((elemento) => {
+        return (
+          typeof elemento.token === "string" &&
+          elemento.token.trim() !== "" &&
+          elemento.enabled !== false
+        );
+      });
+  };
+
+  return leggiConCacheTTLFirestore(
+    env,
+    `pushTokens:${recipientUserId}`,
+    60000,
+    carica,
+    "pushTokens"
+  );
 }
 
 /*
@@ -968,38 +985,44 @@ async function leggiDocumentoConServiceAccount({
     return documentoDaRiga(env, bersaglio.tabella, riga);
   }
 
-  const endpoint =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-    `documents/${percorso}`;
+  const fonte =
+    String(percorso || "").split("/")[0] || "documenti";
 
-  const risposta = await fetch(endpoint, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${accessToken}`
-    }
+  if (percorsoInCacheDocumento(percorso)) {
+    return leggiDocumentoFirestoreConCache(
+      env,
+      percorso,
+      () =>
+        leggiDocumentoFirestoreDiretto({
+          env,
+          accessToken,
+          percorso,
+          fonte
+        }),
+      fonte
+    );
+  }
+
+  const collezione = percorsoCollezioneDocumento(percorso);
+
+  if (
+    collezione &&
+    COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)
+  ) {
+    return leggiDocumentoDaCollezioneInCache({
+      env,
+      accessToken,
+      percorso,
+      fonte
+    });
+  }
+
+  return leggiDocumentoFirestoreDiretto({
+    env,
+    accessToken,
+    percorso,
+    fonte
   });
-
-  await incrementaUsoFirestore(env, "letture", 1);
-
-  if (risposta.status === 404) {
-    return null;
-  }
-
-  const risultato = await risposta.json();
-
-  if (!risposta.ok) {
-    console.error(
-      "Errore lettura documento Firestore:",
-      risultato
-    );
-
-    throw new Error(
-      "Impossibile leggere il documento Firestore."
-    );
-  }
-
-  return risultato;
 }
 
 /*
@@ -1015,7 +1038,9 @@ const COLLEZIONI_FIRESTORE_IN_CACHE = new Set([
   "eventi",
   "eventiCategorie",
   "eventiCategorieEliminate",
-  "usageDaily"
+  "config",
+  "riverPrefs",
+  "luoghiEventi"
 ]);
 const DIMENSIONE_BLOCCO_CACHE = 400000;
 let tabellaCachePronta = false;
@@ -1045,21 +1070,46 @@ async function assicuraTabellaUsoServizi(env) {
   }
 }
 
-async function incrementaUsoFirestore(env, chiave, quantita = 1) {
+function etichettaFonteUso(chiave, fonte) {
+  const pulita = String(fonte || "")
+    .replace(/[^a-zA-Z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+
+  if (!pulita) return "";
+  if (chiave === "letture") return `letture:${pulita}`;
+  if (chiave === "letture_cache") return `cache:${pulita}`;
+  return "";
+}
+
+async function incrementaUsoFirestore(
+  env,
+  chiave,
+  quantita = 1,
+  fonte = ""
+) {
   if (!env?.VERSIONE_DB || !chiave) return;
   const valore = Math.max(0, Math.trunc(Number(quantita) || 0));
   if (valore <= 0) return;
   await assicuraTabellaUsoServizi(env);
   try {
     const giorno = dataChiaveItalia(new Date());
-    await env.VERSIONE_DB.prepare(
+    const domandaUpsert = env.VERSIONE_DB.prepare(
       "INSERT INTO uso_servizi (giorno, chiave, valore) " +
         "VALUES (?, ?, ?) " +
         "ON CONFLICT(giorno, chiave) DO UPDATE SET " +
         "valore = valore + excluded.valore"
-    )
-      .bind(giorno, chiave, valore)
-      .run();
+    );
+    const etichetta = etichettaFonteUso(chiave, fonte);
+
+    if (etichetta) {
+      await env.VERSIONE_DB.batch([
+        domandaUpsert.bind(giorno, chiave, valore),
+        domandaUpsert.bind(giorno, etichetta, valore)
+      ]);
+    } else {
+      await domandaUpsert.bind(giorno, chiave, valore).run();
+    }
   } catch (errore) {
     console.warn(
       "Uso Firestore non contato:",
@@ -1090,11 +1140,25 @@ async function leggiUsoFirestore(env) {
         Number(riga.valore) || 0
       ])
     );
+    const fonti = {};
+    const cacheFonti = {};
+
+    mappa.forEach((valore, chiave) => {
+      if (valore <= 0) return;
+      if (chiave.startsWith("letture:")) {
+        fonti[chiave.slice("letture:".length)] = valore;
+      } else if (chiave.startsWith("cache:")) {
+        cacheFonti[chiave.slice("cache:".length)] = valore;
+      }
+    });
+
     return {
       letture: mappa.get("letture") || 0,
       scritture: mappa.get("scritture") || 0,
       eliminazioni: mappa.get("eliminazioni") || 0,
-      lettureCache: mappa.get("letture_cache") || 0
+      lettureCache: mappa.get("letture_cache") || 0,
+      fonti,
+      cacheFonti
     };
   } catch (errore) {
     console.warn(
@@ -1226,7 +1290,8 @@ async function leggiConCacheFirestore(env, collezione, carica) {
     await incrementaUsoFirestore(
       env,
       "letture_cache",
-      Array.isArray(valoreSalvato) ? valoreSalvato.length : 1
+      Array.isArray(valoreSalvato) ? valoreSalvato.length : 1,
+      collezione
     );
     return valoreSalvato;
   }
@@ -1244,6 +1309,564 @@ async function leggiConCacheFirestore(env, collezione, carica) {
     }
     throw errore;
   }
+}
+
+/*
+ * Cache D1 dei singoli documenti Firestore che cambiano spesso
+ * (usageDaily, usageAI): si salvano per percorso, non per intera
+ * raccolta, cosi' un aggiornamento non obbliga a rileggere tutto.
+ */
+function percorsoCollezioneDocumento(percorso) {
+  const parti = String(percorso || "").split("/").filter(Boolean);
+  if (parti.length < 2) return "";
+  return parti.slice(0, -1).join("/");
+}
+
+function percorsoInCacheDocumento(percorso) {
+  const pulito = String(percorso || "");
+  return (
+    /^usageDaily\/\d{4}-\d{2}-\d{2}$/.test(pulito) ||
+    /^usageAI\/\d{4}-\d{2}-\d{2}$/.test(pulito) ||
+    pulito === "settings/general"
+  );
+}
+
+function nomeCompletoDocumentoFirestore(env, percorso) {
+  return (
+    `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/` +
+    String(percorso || "")
+  );
+}
+
+function percorsoDaNomeDocumentoFirestore(nome) {
+  const parti = String(nome || "").split("/documents/");
+  return parti.length > 1 ? parti[1] : "";
+}
+
+function chiaveCacheDocumentoFirestore(percorso) {
+  return `firestore_doc:${percorso}`;
+}
+
+async function segnaCacheDocumentoFirestoreSporco(env, percorso) {
+  if (!env?.VERSIONE_DB || !percorso) return;
+  await assicuraTabellaCache(env);
+  try {
+    await env.VERSIONE_DB.prepare(
+      "UPDATE cache_blocchi SET sporco = 1 " +
+        "WHERE chiave = ? AND sporco = 0"
+    )
+      .bind(chiaveCacheDocumentoFirestore(percorso))
+      .run();
+  } catch (errore) {
+    console.warn(
+      "Documento non segnato da aggiornare:",
+      errore?.message || errore
+    );
+  }
+}
+
+async function salvaDocumentoFirestoreInCache(
+  env,
+  percorso,
+  documento
+) {
+  if (!env?.VERSIONE_DB || !percorso) return;
+  await scriviCacheBlocchi(
+    env,
+    chiaveCacheDocumentoFirestore(percorso),
+    documento === undefined ? null : documento
+  );
+}
+
+async function leggiDocumentoFirestoreConCache(
+  env,
+  percorso,
+  carica,
+  fonte = ""
+) {
+  if (!env?.VERSIONE_DB) return carica();
+
+  const chiave = chiaveCacheDocumentoFirestore(percorso);
+  const salvata = await leggiCacheBlocchi(env, chiave);
+  let valore = null;
+  let valida = false;
+
+  if (salvata) {
+    try {
+      valore = JSON.parse(salvata.testo);
+      valida = true;
+    } catch (errore) {
+      valida = false;
+    }
+  }
+
+  if (valida && !salvata.sporco) {
+    await incrementaUsoFirestore(
+      env,
+      "letture_cache",
+      1,
+      fonte || "documenti"
+    );
+    return valore;
+  }
+
+  const fresco = await carica();
+
+  await scriviCacheBlocchi(
+    env,
+    chiave,
+    fresco === undefined ? null : fresco
+  );
+
+  return fresco === undefined ? null : fresco;
+}
+
+/*
+ * Cache breve (TTL) per dati letti spesso ma scritti anche dal
+ * browser: token push e membri delle chat di gruppo.
+ */
+async function leggiConCacheTTLFirestore(
+  env,
+  chiave,
+  ttlMs,
+  carica,
+  fonte = ""
+) {
+  if (!env?.VERSIONE_DB) return carica();
+
+  const chiaveCache = `firestore_ttl:${chiave}`;
+  const salvata = await leggiCacheBlocchi(env, chiaveCache);
+
+  if (salvata && !salvata.sporco) {
+    try {
+      const contenuto = JSON.parse(salvata.testo);
+      if (
+        contenuto &&
+        Number.isFinite(Number(contenuto.quando)) &&
+        Date.now() - Number(contenuto.quando) < ttlMs
+      ) {
+        const valore = contenuto.valore;
+        await incrementaUsoFirestore(
+          env,
+          "letture_cache",
+          Array.isArray(valore) ? valore.length : 1,
+          fonte
+        );
+        return valore;
+      }
+    } catch (errore) {
+      /* Si rilegge dal database. */
+    }
+  }
+
+  const fresco = await carica();
+
+  await scriviCacheBlocchi(env, chiaveCache, {
+    quando: Date.now(),
+    valore: fresco
+  });
+
+  return fresco;
+}
+
+async function invalidaCacheTTLFirestore(env, chiave) {
+  if (!env?.VERSIONE_DB || !chiave) return;
+  await assicuraTabellaCache(env);
+  try {
+    await env.VERSIONE_DB.prepare(
+      "DELETE FROM cache_blocchi WHERE chiave = ?"
+    )
+      .bind(`firestore_ttl:${chiave}`)
+      .run();
+  } catch (errore) {
+    console.warn(
+      "Cache breve non invalidata:",
+      errore?.message || errore
+    );
+  }
+}
+
+async function invalidaCacheBreveDaPercorso(env, percorso) {
+  const parti = String(percorso || "")
+    .split("/")
+    .filter(Boolean)
+    .map((parte) => {
+      try {
+        return decodeURIComponent(parte);
+      } catch (errore) {
+        return parte;
+      }
+    });
+
+  if (
+    parti[0] === "groupChats" &&
+    parti.length >= 4 &&
+    parti[2] === "members"
+  ) {
+    await invalidaCacheTTLFirestore(
+      env,
+      `membriGruppo:${parti[1]}`
+    );
+  }
+}
+
+function documentoCorrispondeAlPercorso(documento, percorso) {
+  const nome = percorsoDaNomeDocumentoFirestore(documento?.name);
+  if (!nome) return false;
+  const partiNome = nome.split("/");
+  const partiPercorso = String(percorso || "").split("/");
+  const idNome = partiNome.pop();
+  const idPercorso = partiPercorso.pop();
+  return (
+    decodeURIComponent(idNome || "") ===
+      decodeURIComponent(idPercorso || "") &&
+    partiNome.join("/") === partiPercorso.join("/")
+  );
+}
+
+async function leggiDocumentoDaCollezioneInCache({
+  env,
+  accessToken,
+  percorso,
+  fonte = ""
+}) {
+  const collezione = percorsoCollezioneDocumento(percorso);
+  const chiave = chiaveCacheFirestore(collezione);
+  const salvata = await leggiCacheBlocchi(env, chiave);
+
+  if (salvata && !salvata.sporco) {
+    try {
+      const elenco = JSON.parse(salvata.testo);
+      if (Array.isArray(elenco)) {
+        const trovato =
+          elenco.find((documento) =>
+            documentoCorrispondeAlPercorso(documento, percorso)
+          ) || null;
+        await incrementaUsoFirestore(
+          env,
+          "letture_cache",
+          1,
+          collezione || fonte
+        );
+        return trovato;
+      }
+    } catch (errore) {
+      /* Si ricarica la collezione. */
+    }
+  }
+
+  const elenco = await leggiCollezioneConServiceAccount({
+    env,
+    accessToken,
+    percorso: collezione
+  });
+
+  return (
+    (Array.isArray(elenco) ? elenco : []).find((documento) =>
+      documentoCorrispondeAlPercorso(documento, percorso)
+    ) || null
+  );
+}
+
+async function leggiDocumentoFirestoreDiretto({
+  env,
+  accessToken,
+  percorso,
+  fonte = ""
+}) {
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
+    `documents/${percorso}`;
+
+  const risposta = await fetch(endpoint, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${accessToken}`
+    }
+  });
+
+  await incrementaUsoFirestore(
+    env,
+    "letture",
+    1,
+    fonte || String(percorso || "").split("/")[0] || "documenti"
+  );
+
+  if (risposta.status === 404) {
+    return null;
+  }
+
+  const risultato = await risposta.json();
+
+  if (!risposta.ok) {
+    console.error(
+      "Errore lettura documento Firestore:",
+      risultato
+    );
+
+    throw new Error(
+      "Impossibile leggere il documento Firestore."
+    );
+  }
+
+  return risultato;
+}
+
+/*
+ * Aggiorna in D1 le raccolte in cache senza rileggerle da Firestore:
+ * dopo una scrittura del Worker si sostituisce, unisce o toglie solo
+ * il documento cambiato. Se la cache non c'e' o e' gia' sporca, la
+ * prossima lettura la ricarica da Firestore come prima.
+ */
+async function aggiornaCacheCollezioniFirestore(env, operazioni) {
+  if (!env?.VERSIONE_DB || !Array.isArray(operazioni)) return;
+  if (operazioni.length === 0) return;
+
+  const perCollezione = new Map();
+  const daSporcare = new Set();
+
+  operazioni.forEach((operazione) => {
+    if (!operazione || !operazione.percorso) return;
+    const collezione = percorsoCollezioneDocumento(operazione.percorso);
+    if (!collezione) return;
+    if (!COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) return;
+    if (operazione.tipo === "sporca") {
+      daSporcare.add(collezione);
+      return;
+    }
+    if (!perCollezione.has(collezione)) {
+      perCollezione.set(collezione, []);
+    }
+    perCollezione.get(collezione).push(operazione);
+  });
+
+  for (const collezione of daSporcare) {
+    await segnaCacheFirestoreSporca(env, collezione);
+    perCollezione.delete(collezione);
+  }
+
+  for (const [collezione, elencoOperazioni] of perCollezione) {
+    const chiave = chiaveCacheFirestore(collezione);
+    const salvata = await leggiCacheBlocchi(env, chiave);
+    if (!salvata || salvata.sporco) continue;
+
+    let documenti;
+    try {
+      documenti = JSON.parse(salvata.testo);
+    } catch (errore) {
+      continue;
+    }
+    if (!Array.isArray(documenti)) continue;
+
+    let modificata = false;
+    let sporca = false;
+
+    for (const operazione of elencoOperazioni) {
+      if (sporca) break;
+      const nome =
+        operazione.nome ||
+        nomeCompletoDocumentoFirestore(env, operazione.percorso);
+      let indice = documenti.findIndex(
+        (documento) => String(documento?.name || "") === nome
+      );
+      if (indice < 0) {
+        indice = documenti.findIndex((documento) =>
+          documentoCorrispondeAlPercorso(
+            documento,
+            operazione.percorso
+          )
+        );
+      }
+
+      if (operazione.tipo === "delete") {
+        if (indice >= 0) {
+          documenti.splice(indice, 1);
+          modificata = true;
+        }
+        continue;
+      }
+
+      if (operazione.tipo === "set") {
+        const documento = {
+          ...operazione.documento,
+          name: operazione.documento?.name || nome
+        };
+        if (indice >= 0) documenti[indice] = documento;
+        else documenti.push(documento);
+        modificata = true;
+        continue;
+      }
+
+      if (operazione.tipo === "merge") {
+        if (indice < 0) {
+          sporca = true;
+          break;
+        }
+        const campiDoc =
+          documenti[indice].fields ||
+          (documenti[indice].fields = {});
+        Object.entries(operazione.campi || {}).forEach(
+          ([campo, valore]) => {
+            if (valore === undefined) delete campiDoc[campo];
+            else campiDoc[campo] = valore;
+          }
+        );
+        modificata = true;
+      }
+    }
+
+    if (sporca) {
+      await segnaCacheFirestoreSporca(env, collezione);
+      continue;
+    }
+    if (modificata) {
+      await scriviCacheBlocchi(env, chiave, documenti);
+    }
+  }
+}
+
+function operazioniCacheDaCommitFirestore(scritture) {
+  const operazioni = [];
+
+  (Array.isArray(scritture) ? scritture : []).forEach((scrittura) => {
+    if (!scrittura) return;
+
+    if (typeof scrittura.delete === "string") {
+      const percorso = percorsoDaNomeDocumentoFirestore(
+        scrittura.delete
+      );
+      if (percorso) {
+        operazioni.push({
+          tipo: "delete",
+          percorso,
+          nome: scrittura.delete
+        });
+      }
+      return;
+    }
+
+    const documento = scrittura.update;
+    if (!documento || !documento.name) return;
+
+    const percorso = percorsoDaNomeDocumentoFirestore(
+      documento.name
+    );
+    if (!percorso) return;
+
+    const campi = documento.fields || {};
+    const trasformazioni =
+      scrittura.updateTransforms ||
+      scrittura.transform ||
+      scrittura.fieldTransforms;
+
+    if (
+      Array.isArray(trasformazioni) &&
+      trasformazioni.length > 0
+    ) {
+      operazioni.push({
+        tipo: "sporca",
+        percorso,
+        nome: documento.name
+      });
+      return;
+    }
+
+    const maschera = scrittura.updateMask?.fieldPaths;
+
+    if (Array.isArray(maschera) && maschera.length > 0) {
+      const campiParziali = {};
+      let semplice = true;
+
+      for (const campo of maschera) {
+        if (
+          !campo ||
+          campo.includes(".") ||
+          campo.includes("`")
+        ) {
+          semplice = false;
+          break;
+        }
+        campiParziali[campo] = Object.prototype.hasOwnProperty.call(
+          campi,
+          campo
+        )
+          ? campi[campo]
+          : undefined;
+      }
+
+      if (!semplice) {
+        operazioni.push({
+          tipo: "sporca",
+          percorso,
+          nome: documento.name
+        });
+      } else {
+        operazioni.push({
+          tipo: "merge",
+          percorso,
+          nome: documento.name,
+          campi: campiParziali
+        });
+      }
+      return;
+    }
+
+    operazioni.push({
+      tipo: "set",
+      percorso,
+      nome: documento.name,
+      documento: { name: documento.name, fields: campi }
+    });
+  });
+
+  return operazioni;
+}
+
+async function eseguiQueryFirestore({
+  env,
+  accessToken,
+  padre,
+  structuredQuery,
+  fonte = ""
+}) {
+  const endpoint =
+    `https://firestore.googleapis.com/v1/projects/` +
+    `${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/` +
+    `${padre}:runQuery`;
+
+  const risposta = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ structuredQuery })
+  });
+
+  const risultato = await risposta.json().catch(() => null);
+
+  if (!risposta.ok) {
+    console.error("Errore query Firestore:", risultato);
+    throw new Error(
+      "Impossibile eseguire la query Firestore."
+    );
+  }
+
+  const documenti = [];
+
+  (Array.isArray(risultato) ? risultato : []).forEach((voce) => {
+    if (voce?.document) documenti.push(voce.document);
+  });
+
+  await incrementaUsoFirestore(
+    env,
+    "letture",
+    documenti.length,
+    fonte || String(padre || "").split("/")[0] || "query"
+  );
+
+  return documenti;
 }
 
 /*
@@ -1302,7 +1925,12 @@ async function leggiCollezioneFirestoreDiretta({
     if (!pageToken) break;
   }
 
-  await incrementaUsoFirestore(env, "letture", tutti.length);
+  await incrementaUsoFirestore(
+    env,
+    "letture",
+    tutti.length,
+    String(percorso || "").split("/")[0] || "collezione"
+  );
   return tutti;
 }
 
@@ -1377,8 +2005,42 @@ async function creaDocumentoConServiceAccount({
 
   await incrementaUsoFirestore(env, "scritture", 1);
 
-  if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collectionId)) {
-    await segnaCacheFirestoreSporca(env, collectionId);
+  const percorsoCreato =
+    percorsoDaNomeDocumentoFirestore(risultato?.name) ||
+    `${collectionId}/${String(risultato?.name || "")
+      .split("/")
+      .pop()}`;
+
+  if (percorsoCreato) {
+    await aggiornaCacheCollezioniFirestore(env, [
+      {
+        tipo: "set",
+        percorso: percorsoCreato,
+        nome: risultato?.name || "",
+        documento: {
+          ...risultato,
+          name:
+            risultato?.name ||
+            nomeCompletoDocumentoFirestore(env, percorsoCreato),
+          fields
+        }
+      }
+    ]);
+
+    const partiCollection = String(collectionId || "")
+      .split("/")
+      .filter(Boolean);
+
+    if (
+      partiCollection[0] === "groupChats" &&
+      partiCollection.length >= 3 &&
+      partiCollection[2] === "members"
+    ) {
+      await invalidaCacheTTLFirestore(
+        env,
+        `membriGruppo:${partiCollection[1]}`
+      );
+    }
   }
 
   return risultato;
@@ -1445,24 +2107,10 @@ async function eseguiCommitFirestore({
     await incrementaUsoFirestore(env, "eliminazioni", eliminazioniCommit);
   }
 
-  const collezioniDaAggiornare = new Set();
-  scrittureValide.forEach((scrittura) => {
-    const nome = String(
-      scrittura?.update?.name ||
-        scrittura?.delete ||
-        ""
-    );
-    const trovato = /\/documents\/([^/]+)\//.exec(nome);
-    if (
-      trovato &&
-      COLLEZIONI_FIRESTORE_IN_CACHE.has(trovato[1])
-    ) {
-      collezioniDaAggiornare.add(trovato[1]);
-    }
-  });
-  for (const collezione of collezioniDaAggiornare) {
-    await segnaCacheFirestoreSporca(env, collezione);
-  }
+  await aggiornaCacheCollezioniFirestore(
+    env,
+    operazioniCacheDaCommitFirestore(scrittureValide)
+  );
 
   return risultato;
 }
@@ -1540,10 +2188,76 @@ async function scriviDocumentoConServiceAccount({
 
   const risultato = await risposta.json();
   await incrementaUsoFirestore(env, "scritture", 1);
-  const collezione = collezioneDaPercorso(percorso);
-  if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) {
-    await segnaCacheFirestoreSporca(env, collezione);
+
+  if (percorsoInCacheDocumento(percorso)) {
+    if (campiAggiornati.length === 0) {
+      await salvaDocumentoFirestoreInCache(env, percorso, {
+        name:
+          risultato?.name ||
+          nomeCompletoDocumentoFirestore(env, percorso),
+        fields
+      });
+    } else {
+      await segnaCacheDocumentoFirestoreSporco(env, percorso);
+    }
+  } else if (campiAggiornati.length > 0) {
+    const campiParziali = {};
+    let semplice = true;
+
+    for (const campo of campiAggiornati) {
+      if (
+        !campo ||
+        campo.includes(".") ||
+        campo.includes("`")
+      ) {
+        semplice = false;
+        break;
+      }
+      campiParziali[campo] = Object.prototype.hasOwnProperty.call(
+        fields,
+        campo
+      )
+        ? fields[campo]
+        : undefined;
+    }
+
+    if (semplice) {
+      await aggiornaCacheCollezioniFirestore(env, [
+        {
+          tipo: "merge",
+          percorso,
+          nome:
+            risultato?.name ||
+            nomeCompletoDocumentoFirestore(env, percorso),
+          campi: campiParziali
+        }
+      ]);
+    } else {
+      await segnaCacheFirestoreSporca(
+        env,
+        percorsoCollezioneDocumento(percorso)
+      );
+    }
+  } else {
+    await aggiornaCacheCollezioniFirestore(env, [
+      {
+        tipo: "set",
+        percorso,
+        nome:
+          risultato?.name ||
+          nomeCompletoDocumentoFirestore(env, percorso),
+        documento: {
+          ...risultato,
+          name:
+            risultato?.name ||
+            nomeCompletoDocumentoFirestore(env, percorso),
+          fields
+        }
+      }
+    ]);
   }
+
+  await invalidaCacheBreveDaPercorso(env, percorso);
 
   return risultato;
 }
@@ -1587,10 +2301,20 @@ async function eliminaDocumentoConServiceAccount({
   if (risposta.ok) {
     await incrementaUsoFirestore(env, "eliminazioni", 1);
   }
-  const collezione = collezioneDaPercorso(percorso);
-  if (COLLEZIONI_FIRESTORE_IN_CACHE.has(collezione)) {
-    await segnaCacheFirestoreSporca(env, collezione);
+
+  if (percorsoInCacheDocumento(percorso)) {
+    await segnaCacheDocumentoFirestoreSporco(env, percorso);
+  } else {
+    await aggiornaCacheCollezioniFirestore(env, [
+      {
+        tipo: "delete",
+        percorso,
+        nome: nomeCompletoDocumentoFirestore(env, percorso)
+      }
+    ]);
   }
+
+  await invalidaCacheBreveDaPercorso(env, percorso);
 
   return true;
 }
@@ -4067,14 +4791,20 @@ async function recuperaMembriGruppo({
   accessToken,
   postId
 }) {
-  const documenti =
-    await leggiCollezioneConServiceAccount({
-      env,
-      accessToken,
-      percorso:
-        `groupChats/${encodeURIComponent(postId)}` +
-        `/members`
-    });
+  const documenti = await leggiConCacheTTLFirestore(
+    env,
+    `membriGruppo:${postId}`,
+    30000,
+    () =>
+      leggiCollezioneFirestoreDiretta({
+        env,
+        accessToken,
+        percorso:
+          `groupChats/${encodeURIComponent(postId)}` +
+          `/members`
+      }),
+    "groupChats"
+  );
 
   return documenti
     .map((documento) => {
@@ -4515,12 +5245,30 @@ async function pulisciMessaggiGruppiScaduti(env) {
     let documenti = [];
 
     try {
-      documenti = await leggiCollezioneConServiceAccount({
+      documenti = await eseguiQueryFirestore({
         env,
         accessToken,
-        percorso:
-          `groupChats/${encodeURIComponent(gruppo.id)}` +
-          `/messages`
+        padre: `groupChats/${encodeURIComponent(gruppo.id)}`,
+        structuredQuery: {
+          from: [{ collectionId: "messages" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "createdAt" },
+              op: "LESS_THAN",
+              value: {
+                stringValue: new Date(taglio).toISOString()
+              }
+            }
+          },
+          orderBy: [
+            {
+              field: { fieldPath: "createdAt" },
+              direction: "ASCENDING"
+            }
+          ],
+          limit: MASSIMO_ELIMINAZIONI_GRUPPO_ORA
+        },
+        fonte: "groupChats"
       });
     } catch (errore) {
       console.error(
@@ -4629,12 +5377,34 @@ async function pulisciFotoChatScadute(env) {
     let documenti = [];
 
     try {
-      documenti = await leggiCollezioneConServiceAccount({
+      const restanti = Math.max(
+        1,
+        MASSIMO_FOTO_PULITE_ORA - pulite
+      );
+      documenti = await eseguiQueryFirestore({
         env,
         accessToken,
-        percorso:
-          `groupChats/${encodeURIComponent(gruppoId)}` +
-          "/messages"
+        padre: `groupChats/${encodeURIComponent(gruppoId)}`,
+        structuredQuery: {
+          from: [{ collectionId: "messages" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "photoExpiresAt" },
+              op: "LESS_THAN_OR_EQUAL",
+              value: {
+                stringValue: new Date(adesso).toISOString()
+              }
+            }
+          },
+          orderBy: [
+            {
+              field: { fieldPath: "photoExpiresAt" },
+              direction: "ASCENDING"
+            }
+          ],
+          limit: restanti
+        },
+        fonte: "groupChats"
       });
     } catch (errore) {
       console.error(
@@ -6069,7 +6839,10 @@ async function registraUtilizzo({
     await inviaCommit([writes[0]]);
   }
 
-  await segnaCacheFirestoreSporca(env, "usageDaily");
+  await segnaCacheDocumentoFirestoreSporco(
+    env,
+    `usageDaily/${giorno}`
+  );
 
   return giorno;
 }
@@ -6135,7 +6908,10 @@ async function registraVisitaLogin({
     );
   }
 
-  await segnaCacheFirestoreSporca(env, "usageDaily");
+  await segnaCacheDocumentoFirestoreSporco(
+    env,
+    `usageDaily/${giorno}`
+  );
 
   return giorno;
 }
@@ -6236,7 +7012,10 @@ async function registraUsoMappaOspite({
     );
   }
 
-  await segnaCacheFirestoreSporca(env, "usageDaily");
+  await segnaCacheDocumentoFirestoreSporco(
+    env,
+    `usageDaily/${giorno}`
+  );
 
   return giorno;
 }
@@ -17545,45 +18324,22 @@ async function pulisciEventiPassati({
   accessToken,
   adesso = new Date()
 }) {
-  const documenti = [];
-  let pageToken = "";
+  /*
+   * Gli eventi stanno nella cache D1: il cron orario non rilegge piu'
+   * tutta la raccolta da Firestore a ogni giro.
+   */
+  const documenti = await leggiCollezioneConServiceAccount({
+    env,
+    accessToken,
+    percorso: "eventi"
+  });
 
-  for (let passo = 0; passo < 20; passo += 1) {
-    const parametri = new URLSearchParams({ pageSize: "300" });
-
-    if (pageToken) parametri.set("pageToken", pageToken);
-
-    const endpoint =
-      `https://firestore.googleapis.com/v1/projects/` +
-      `${env.FIREBASE_PROJECT_ID}/databases/(default)/` +
-      `documents/eventi?${parametri.toString()}`;
-    const risposta = await fetch(endpoint, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`
-      }
-    });
-
-    if (risposta.status === 404) break;
-
-    const risultato = await risposta
-      .json()
-      .catch(() => null);
-
-    if (!risposta.ok) {
-      throw new Error(
-        "Impossibile leggere gli eventi da pulire."
-      );
-    }
-
-    documenti.push(...(risultato?.documents || []));
-    pageToken = risultato?.nextPageToken || "";
-
-    if (!pageToken) break;
-  }
-
+  const scritture = [];
   const eliminati = [];
 
-  for (const documento of documenti) {
+  for (const documento of Array.isArray(documenti)
+    ? documenti
+    : []) {
     const fields = documento.fields || {};
     const evento = {
       titolo: valoreFirestore(fields.titolo) || "",
@@ -17596,22 +18352,25 @@ async function pulisciEventiPassati({
 
     if (!eventoPassato(evento, adesso)) continue;
 
-    const percorso = String(documento.name || "").split(
-      "/documents/"
-    )[1];
+    const nome = String(documento.name || "");
+    const percorso = nome.split("/documents/")[1];
 
     if (!percorso) continue;
 
-    await eliminaDocumentoConServiceAccount({
-      env,
-      accessToken,
-      percorso
-    });
+    scritture.push({ delete: nome });
     eliminati.push(evento.titolo);
   }
 
+  for (let inizio = 0; inizio < scritture.length; inizio += 400) {
+    await eseguiCommitFirestore({
+      env,
+      accessToken,
+      scritture: scritture.slice(inizio, inizio + 400)
+    });
+  }
+
   return {
-    controllati: documenti.length,
+    controllati: Array.isArray(documenti) ? documenti.length : 0,
     eliminati: eliminati.length,
     titoli: eliminati
   };
@@ -18299,7 +19058,7 @@ async function calcolaConsumiServizi({ env, accessToken }) {
         limite: 50000,
         unita: "letture",
         testo: `${numeroIt(usoFirestore.letture)} di 50.000 letture oggi`,
-        nota: "Letture contate dal Worker; la cache D1 evita quelle ripetute"
+        nota: "Letture Firestore fatte dal Worker; quelle servite dalla cache D1 sono a parte"
       })
     );
     consumo.push(
@@ -18333,6 +19092,30 @@ async function calcolaConsumiServizi({ env, accessToken }) {
       })
     );
 
+    const fontiLetture = Object.entries(
+      usoFirestore.fonti || {}
+    )
+      .sort((primo, secondo) => secondo[1] - primo[1])
+      .slice(0, 5)
+      .map(
+        ([nomeFonte, valoreFonte]) =>
+          `${String(nomeFonte).replace(/_/g, " ")} ${numeroIt(
+            valoreFonte
+          )}`
+      )
+      .join(" · ");
+
+    if (fontiLetture) {
+      consumo.push(
+        voceConsumo({
+          chiave: "fonti_letture",
+          nome: "Principali letture Firestore",
+          testo: fontiLetture,
+          nota: "Ripartizione per collezione delle letture fatte dal Worker oggi"
+        })
+      );
+    }
+
     servizi.push({
       id: "firebase",
       nome: "Firebase",
@@ -18343,7 +19126,7 @@ async function calcolaConsumiServizi({ env, accessToken }) {
       limiti: [
         "1 GiB di archivio Firestore",
         "50.000 letture, 20.000 scritture, 20.000 eliminazioni al giorno",
-        "Letture, scritture ed eliminazioni sono contate dal Worker"
+        "Letture, scritture ed eliminazioni fatte dal Worker sono contate qui"
       ],
       top:
         firebase.ok && firebase.top
@@ -29533,6 +30316,111 @@ if (
     }
 
     /*
+     * Impostazioni generali del sito (solo admin): le scritture
+     * passano dal Worker cosi' la copia in cache D1 resta allineata
+     * senza rileggere il documento a ogni controllo automatico.
+     */
+    if (
+      request.method === "POST" &&
+      urlRichiesta.pathname === "/impostazioni/salva"
+    ) {
+      try {
+        const controllo = await verificaAdminRichiesta(request, env);
+
+        if (controllo.errore) {
+          return rispostaJson(
+            {
+              success: false,
+              error: controllo.errore.messaggio
+            },
+            controllo.errore.stato,
+            origin,
+            env
+          );
+        }
+
+        const corpo = await request.json().catch(() => ({}));
+        const richieste = corpo?.campi;
+        const campiAmmessi = new Set([
+          "approvalEnabledPosts",
+          "approvalEnabledGroups",
+          "approvalEnabledPhotos",
+          "approvazioneAutomaticaEventiDrive",
+          "approvazioneAutomaticaEventiCollaboratori",
+          "instagramAutoSpotted",
+          "instagramAutoEventi",
+          "instagramHashtags"
+        ]);
+        const fields = {};
+
+        if (richieste && typeof richieste === "object") {
+          Object.entries(richieste).forEach(([campo, valore]) => {
+            if (!campiAmmessi.has(campo)) return;
+
+            if (campo === "instagramHashtags") {
+              fields[campo] = {
+                stringValue: String(valore || "").slice(0, 1000)
+              };
+            } else {
+              fields[campo] = { booleanValue: Boolean(valore) };
+            }
+          });
+        }
+
+        if (Object.keys(fields).length === 0) {
+          return rispostaJson(
+            {
+              success: false,
+              error: "Nessuna impostazione da salvare."
+            },
+            400,
+            origin,
+            env
+          );
+        }
+
+        const serviceAccount = JSON.parse(
+          env.FIREBASE_SERVICE_ACCOUNT
+        );
+        const accessToken = await ottieniAccessToken(
+          serviceAccount
+        );
+
+        await scriviDocumentoConServiceAccount({
+          env,
+          accessToken,
+          percorso: "settings/general",
+          fields,
+          campiAggiornati: Object.keys(fields)
+        });
+
+        return rispostaJson(
+          { success: true },
+          200,
+          origin,
+          env
+        );
+      } catch (errore) {
+        console.error(
+          "Errore endpoint /impostazioni/salva:",
+          errore
+        );
+
+        return rispostaJson(
+          {
+            success: false,
+            error:
+              errore.message ||
+              "Errore durante il salvataggio dell'impostazione."
+          },
+          500,
+          origin,
+          env
+        );
+      }
+    }
+
+    /*
      * Consumi e limiti di Cloudflare, Firebase, Supabase e AI per la
      * Panoramica della Dashboard Community (solo admin).
      */
@@ -29678,12 +30566,33 @@ if (
             serviceAccount
           );
 
-        const documenti =
-          await leggiCollezioneConServiceAccount({
-            env,
-            accessToken,
-            percorso: "usageDaily"
-          });
+        const giorniRichiesti = [];
+        const oggiPerGiorni = new Date();
+
+        for (
+          let indietro = giorni - 1;
+          indietro >= 0;
+          indietro -= 1
+        ) {
+          const dataGiorno = new Date(
+            oggiPerGiorni.getFullYear(),
+            oggiPerGiorni.getMonth(),
+            oggiPerGiorni.getDate() - indietro
+          );
+          giorniRichiesti.push(dataChiaveItalia(dataGiorno));
+        }
+
+        const documenti = (
+          await Promise.all(
+            giorniRichiesti.map((chiave) =>
+              leggiDocumentoConServiceAccount({
+                env,
+                accessToken,
+                percorso: `usageDaily/${chiave}`
+              }).catch(() => null)
+            )
+          )
+        ).filter(Boolean);
 
         const perGiorno = new Map();
 

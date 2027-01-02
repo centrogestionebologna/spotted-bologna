@@ -291,6 +291,7 @@ function RiverChat({
   const [suono, setSuono] = useState(false);
   const [memoria, setMemoria] = useState([]);
   const [memoriaAperta, setMemoriaAperta] = useState(false);
+  const [memoriaLetta, setMemoriaLetta] = useState(false);
   const [svuotamentoMemoria, setSvuotamentoMemoria] =
     useState(false);
   const [inviate, setInviate] = useState({});
@@ -617,6 +618,16 @@ function RiverChat({
   }, [messaggi]);
 
   /*
+   * La memoria del fiume si legge solo quando l'admin apre l'archivio:
+   * così non consuma letture a ogni apertura della chat.
+   */
+  useEffect(() => {
+    if (isAdmin && memoriaAperta && !memoriaLetta) {
+      setMemoriaLetta(true);
+    }
+  }, [isAdmin, memoriaAperta, memoriaLetta]);
+
+  /*
    * La memoria del fiume arriva dal database e la legge solo l'admin:
    * contiene tutto quello che è stato scritto nella corrente, anche
    * dopo che le foglie sono sparite. Da qui una foglia può diventare
@@ -627,6 +638,8 @@ function RiverChat({
       setMemoria([]);
       return undefined;
     }
+
+    if (!memoriaLetta) return undefined;
 
     const memoriaQuery = query(
       collection(db, COLLEZIONE_MEMORIA),
@@ -650,7 +663,7 @@ function RiverChat({
         );
       }
     );
-  }, [isAdmin]);
+  }, [isAdmin, memoriaLetta]);
 
   /* Chiudo il fiume sonoro quando la card sparisce. */
   useEffect(() => {
