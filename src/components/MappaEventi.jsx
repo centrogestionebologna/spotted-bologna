@@ -66,6 +66,21 @@ const escapeHtml = (valore) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+/*
+ * Sulla mappa non si scrive mai se un evento e' ricorrente o
+ * singolo: l'etichetta serve solo a capire come si ripete.
+ */
+const pulisciTestoMappa = (valore) =>
+  String(valore || "")
+    .replace(/\s+/g, " ")
+    .replace(
+      /\b(?:ricorrente|ricorrenti|singolo|singola|singoli|singole)\b/gi,
+      " "
+    )
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+
 const posizioneEvento = (evento) => {
   const lat = numeroCoordinate(evento.luogoLat);
   const lon = numeroCoordinate(evento.luogoLon);
@@ -118,16 +133,18 @@ const contenutoPopupEventi = ({
   if (eventi.length === 1) {
     const evento = eventi[0];
     const dateTesto = testoDateEvento(evento);
+    const titoloEvento = pulisciTestoMappa(evento.titolo);
+    const descrizioneEvento = pulisciTestoMappa(evento.descrizione);
 
     return (
       '<div class="mappa-popup">' +
       categoriaHtml +
       `<strong class="mappa-popup-titolo">${escapeHtml(
-        evento.titolo
+        titoloEvento
       )}</strong>` +
-      (evento.descrizione
+      (descrizioneEvento
         ? `<p class="mappa-popup-descrizione">${escapeHtml(
-            evento.descrizione
+            descrizioneEvento
           )}</p>`
         : "") +
       '<div class="mappa-popup-dettagli">' +
@@ -151,6 +168,8 @@ const contenutoPopupEventi = ({
   const eventiHtml = eventi
     .map((evento, indice) => {
       const dateTesto = testoDateEvento(evento);
+      const titoloEvento = pulisciTestoMappa(evento.titolo);
+      const descrizioneEvento = pulisciTestoMappa(evento.descrizione);
 
       return (
         '<article class="mappa-popup-evento">' +
@@ -159,11 +178,11 @@ const contenutoPopupEventi = ({
         }</span>` +
         '<div class="mappa-popup-evento-testi">' +
         `<strong class="mappa-popup-titolo">${escapeHtml(
-          evento.titolo
+          titoloEvento
         )}</strong>` +
-        (evento.descrizione
+        (descrizioneEvento
           ? `<p class="mappa-popup-descrizione">${escapeHtml(
-              evento.descrizione
+              descrizioneEvento
             )}</p>`
           : "") +
         (dateTesto
@@ -886,6 +905,9 @@ function MappaEventi({
           .map((evento) => evento.luogo)
           .find((valore) => Boolean(valore)) || "";
       const plurale = eventiGruppo.length > 1;
+      const titoloPrincipale =
+        pulisciTestoMappa(eventoPrincipale.titolo) ||
+        (community ? "Proposta gruppo" : "Evento");
 
       element.className = `mappa-pin${
         community ? " is-community" : ""
@@ -897,10 +919,8 @@ function MappaEventi({
             luogoGruppo ? ` · ${luogoGruppo}` : ""
           }`
         : community
-        ? `${
-            eventoPrincipale.titolo || "Proposta gruppo"
-          } · dalla community Spotted`
-        : eventoPrincipale.titolo || "Evento";
+        ? `${titoloPrincipale} · dalla community Spotted`
+        : titoloPrincipale;
       element.setAttribute("role", "button");
       element.setAttribute("tabindex", "0");
       element.setAttribute(
@@ -912,10 +932,8 @@ function MappaEventi({
               luogoGruppo ? `, ${luogoGruppo}` : ""
             }, sulla mappa`
           : community
-          ? `${
-              eventoPrincipale.titolo || "Proposta gruppo"
-            } dalla community Spotted sulla mappa`
-          : `${eventoPrincipale.titolo || "Evento"} sulla mappa`
+          ? `${titoloPrincipale} dalla community Spotted sulla mappa`
+          : `${titoloPrincipale} sulla mappa`
       );
       punto.className = classiPunto;
       testoEmoji.className = classiEmoji;

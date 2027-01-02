@@ -12358,13 +12358,14 @@ function promptEventiGmail({
     "Leggi il testo ricevuto e rispondi solo con un oggetto JSON valido, senza altro testo:",
     '{"eventi":[{"titolo":"...","categorie":["..."],"data":"AAAA-MM-GG","ora":"HH:MM","oraFine":"HH:MM","luogo":"...","descrizione":"...","fonte":"...","ripetizioni":[]}]}',
     "Regole:",
-    "- Il testo può essere una newsletter, una pagina web o un foglio Excel/Google con una riga per evento (colonne Data, Locale, Via, Zona, Evento / Artisti, Genere, Categoria, Data e orario, Prezzo, Tessera, Fonte, Link).",
+    "- Il testo può essere una newsletter, una pagina web o un foglio Excel/Google con una riga per evento (colonne Data, Locale, Via, Zona, Evento / Artisti, Genere, Categoria, Ricorrenza, Data e orario, Prezzo, Tessera, Fonte, Link).",
     "- Se il testo è un foglio o un elenco con più righe di eventi, crea un evento per ogni riga con data da oggi in poi. Leggi tutte le righe: non fermarti alle prime e non saltare nessun evento.",
     "- Non inventare eventi che non sono scritti. Unisci più righe o passaggi solo quando descrivono chiaramente lo stesso evento (vedi la regola sugli eventi doppi).",
     "- Eventi doppi: se lo stesso evento compare più volte nel testo, anche con titolo o descrizione scritti in modo diverso, nello stesso posto e nella stessa data, mettilo una volta sola. È quasi sempre lo stesso evento quando l'ora manca in una delle versioni o è uguale in tutte; con lo stesso luogo e titolo o descrizione simili, uniscili in un solo evento.",
     "- Tieni separati due eventi nello stesso posto e data solo se hanno orari diversi e indicati in entrambe le versioni, oppure titoli chiaramente diversi.",
     "- Quando unisci due versioni dello stesso evento non perdere i dettagli utili: tieni la data e l'ora più precise, il luogo con l'indirizzo più completo, il titolo e la descrizione più ricchi e la fonte più affidabile (sito ufficiale o organizzatore) o più recente. Non ripetere due volte le stesse informazioni.",
     "- Per i fogli: titolo = Evento / Artisti; luogo = «Locale, Via, Comune» usando la Via e il comune della Zona (se la Zona è un quartiere di Bologna o è vuota usa Bologna; se è un altro comune usa quel comune, es. Anzola dell'Emilia o Nonantola); se manca la Via usa «Locale, Comune»; categorie = scegli tra quelle ammesse in base alla colonna Categoria (puoi metterne due, es. Musica live + Dj set); ora e oraFine = prendile dalla colonna Data e orario se indicate; descrizione = massimo due frasi con le informazioni utili (genere, prezzo, tessera), senza la fonte; fonte = testata o sito indicato, altrimenti stringa vuota.",
+    "- La colonna «Ricorrenza» del foglio dice «Ricorrente» o «Singolo»: se dice «Ricorrente» compila «ripetizioni» leggendo la colonna «Data e orario» (giorni della settimana, «ogni ...», data di fine se c'è); se dice «Singolo» lascia «ripetizioni» vuoto. Non scrivere mai «ricorrente», «ricorrenti», «singolo» o «singola» nel titolo, nel luogo o nella descrizione: l'informazione va solo in «ripetizioni».",
     ...(righeAttese > 0
       ? [
           `- Questo blocco contiene ${righeAttese} righe di eventi del foglio: crea un evento per ogni riga, una per una, senza saltarne nessuna. Anche se il titolo è solo «Dj set» o «Capodanno», è un evento e va inserito. Se più righe descrivono chiaramente lo stesso evento (stesso posto e data, ora uguale o mancante, titolo o descrizione simili), uniscile in un solo evento completo invece di ripeterlo.`
@@ -13285,10 +13286,13 @@ function normalizzaEventoGrezzo(grezzo) {
     return null;
   }
 
-  const titolo = String(grezzo.titolo || "")
+  const titoloGrezzo = String(grezzo.titolo || "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 120);
+  const titolo =
+    pulisciEtichetteRicorrenza(titoloGrezzo).slice(0, 120) ||
+    titoloGrezzo;
   const data = dataValidaEvento(grezzo.data);
 
   if (!titolo || !data) return null;
@@ -13406,10 +13410,14 @@ function normalizzaEventoGrezzo(grezzo) {
    */
   if (!luogo) return null;
 
-  const { descrizione, fonte } = separaFonteDaDescrizione(
+  const separate = separaFonteDaDescrizione(
     grezzo.descrizione,
     grezzo.fonte
   );
+  const descrizione = pulisciEtichetteRicorrenza(
+    separate.descrizione
+  ).slice(0, 600);
+  const fonte = separate.fonte;
 
   const prezzo = String(grezzo.prezzo || "")
     .replace(/\s+/g, " ")
@@ -16334,10 +16342,22 @@ function scegliTestoEventoUnito(vecchio, nuovo) {
 
 function calcolaUnioneEvento(esistente, evento) {
   const aggiorna = {};
-  const titolo = scegliTestoEventoUnito(
-    esistente.titolo,
-    evento.titolo
+  const ripetizioniNuove = Array.isArray(evento.ripetizioni)
+    ? evento.ripetizioni
+    : [];
+  const ripetizioniVecchie = Array.isArray(
+    esistente.ripetizioni
+  )
+    ? esistente.ripetizioni
+    : [];
+  const titoloEsistente = pulisciEtichetteRicorrenza(
+    esistente.titolo
   );
+  const titoloNuovo = pulisciEtichetteRicorrenza(evento.titolo);
+  const titolo =
+    ripetizioniNuove.length > 0 && titoloNuovo
+      ? titoloNuovo
+      : scegliTestoEventoUnito(titoloEsistente, titoloNuovo);
   const ora = scegliTestoEventoUnito(
     esistente.ora,
     evento.ora
@@ -16351,8 +16371,8 @@ function calcolaUnioneEvento(esistente, evento) {
     evento.luogo
   );
   const descrizione = scegliTestoEventoUnito(
-    esistente.descrizione,
-    evento.descrizione
+    pulisciEtichetteRicorrenza(esistente.descrizione),
+    pulisciEtichetteRicorrenza(evento.descrizione)
   );
   const fonte = scegliTestoEventoUnito(
     esistente.fonte,
@@ -16388,15 +16408,6 @@ function calcolaUnioneEvento(esistente, evento) {
   if (fonte && fonte !== pulisciTestoEvento(esistente.fonte)) {
     aggiorna.fonte = fonte;
   }
-
-  const ripetizioniNuove = Array.isArray(evento.ripetizioni)
-    ? evento.ripetizioni
-    : [];
-  const ripetizioniVecchie = Array.isArray(
-    esistente.ripetizioni
-  )
-    ? esistente.ripetizioni
-    : [];
 
   if (
     ripetizioniVecchie.length === 0 &&
@@ -16628,7 +16639,7 @@ function campiPosizioneEventoNonAssegnata() {
  * Lettura diretta dei fogli Excel / Google Sheet: ogni riga del
  * foglio diventa un evento, senza passare dall'IA. Prima colonna =
  * Data, poi Locale, Via, Zona, Evento / Artisti, Genere, Categoria,
- * Data e orario, Prezzo, Tessera, Fonte, Link.
+ * Ricorrenza, Data e orario, Prezzo, Tessera, Fonte, Link.
  */
 const QUARTIERI_BOLOGNA_FOGLIO = [
   "bolognina",
@@ -16836,9 +16847,218 @@ async function migraFontiEventi({ env, accessToken }) {
   return { aggiornati: scritture.length };
 }
 
+/*
+ * La colonna «Ricorrenza» del foglio dice se un evento e' singolo o
+ * ricorrente. Le parole «ricorrente» e «singolo» non devono mai
+ * arrivare nel titolo o nella descrizione mostrati sulla mappa.
+ */
+function pulisciEtichetteRicorrenza(testo) {
+  return String(testo || "")
+    .replace(/\s+/g, " ")
+    .replace(
+      /\b(?:ricorrente|ricorrenti|singolo|singola|singoli|singole)\b/gi,
+      " "
+    )
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/([,;:])\s*([,;:])/g, "$1")
+    .replace(/^[\s,;:.-]+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const GIORNI_SETTIMANA_FOGLIO = {
+  domenica: 0,
+  domeniche: 0,
+  dom: 0,
+  lunedi: 1,
+  lun: 1,
+  martedi: 2,
+  mar: 2,
+  mercoledi: 3,
+  mer: 3,
+  giovedi: 4,
+  gio: 4,
+  venerdi: 5,
+  ven: 5,
+  sabato: 6,
+  sabati: 6,
+  sab: 6
+};
+
+function testoNormalizzatoRicorrenza(valore) {
+  return String(valore || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function giornoSettimanaDaDataIso(dataIso) {
+  const parti = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+    String(dataIso || "")
+  );
+
+  if (!parti) return null;
+
+  return new Date(
+    Date.UTC(
+      Number(parti[1]),
+      Number(parti[2]) - 1,
+      Number(parti[3])
+    )
+  ).getUTCDay();
+}
+
+function giorniSettimanaDaFraseFoglio(frase) {
+  const testo = testoNormalizzatoRicorrenza(frase)
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\b(?:eccezione|tranne|eccetto)\b[\s\S]*$/i, " ");
+  const modelloGiorno =
+    "(domenica|lunedi|martedi|mercoledi|giovedi|venerdi|sabato|dom|lun|mar|mer|gio|ven|sab)";
+  const giorni = new Set();
+  const intervallo = new RegExp(
+    `\\b${modelloGiorno}\\s*(?:-|–|—|\\bal\\b|\\balla\\b|\\ba\\b)\\s*${modelloGiorno}\\b`,
+    "gi"
+  );
+  const singoli = new RegExp(`\\b${modelloGiorno}\\b`, "gi");
+  let trovato;
+
+  while ((trovato = intervallo.exec(testo))) {
+    const inizio = GIORNI_SETTIMANA_FOGLIO[trovato[1]];
+    const fine = GIORNI_SETTIMANA_FOGLIO[trovato[2]];
+
+    if (inizio === undefined || fine === undefined) continue;
+
+    let giorno = inizio;
+
+    for (let passo = 0; passo < 7; passo += 1) {
+      giorni.add(giorno);
+      if (giorno === fine) break;
+      giorno = (giorno + 1) % 7;
+    }
+  }
+
+  while ((trovato = singoli.exec(testo))) {
+    const giorno = GIORNI_SETTIMANA_FOGLIO[trovato[1]];
+
+    if (giorno !== undefined) giorni.add(giorno);
+  }
+
+  return [...giorni].sort((primo, secondo) => primo - secondo);
+}
+
+function regoleRicorrenzaDaFoglio({
+  ricorrenza,
+  data,
+  orario,
+  titolo,
+  genere
+}) {
+  const tipoRicorrenza = normalizzaTestoConfronto(ricorrenza);
+
+  if (!tipoRicorrenza.includes("ricorrent")) return [];
+
+  const testoOrario = String(orario || "");
+  const partiVisibili = [titolo, genere]
+    .map((valore) =>
+      String(valore || "").replace(/\([^)]*\)/g, " ")
+    )
+    .join(" ");
+  let giorni = giorniSettimanaDaFraseFoglio(testoOrario);
+
+  if (giorni.length === 0) {
+    giorni = giorniSettimanaDaFraseFoglio(partiVisibili);
+  }
+
+  const testo = testoNormalizzatoRicorrenza(
+    [testoOrario, partiVisibili].join(" ")
+  )
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\b(?:eccezione|tranne|eccetto)\b[\s\S]*$/i, " ");
+  const numeroMassimo = 365;
+  const leggiNumero = (trovato) =>
+    Math.min(
+      numeroMassimo,
+      Math.max(1, Math.trunc(Number(trovato?.[1]) || 1))
+    );
+  const giorniTrovati = /ogni\s+(\d{1,3})\s+giorn/.exec(testo);
+  const settimaneTrovate = /ogni\s+(\d{1,3})\s+settiman/.exec(testo);
+  const mesiTrovati = /ogni\s+(\d{1,3})\s+(?:mese|mesi)/.exec(testo);
+  let tipo = "";
+  let ogni = 1;
+
+  if (giorniTrovati) {
+    tipo = "giornaliera";
+    ogni = leggiNumero(giorniTrovati);
+  } else if (
+    /ogni\s+giorno\b|tutti\s+i\s+giorni\b|giornalier/.test(testo)
+  ) {
+    tipo = "giornaliera";
+  } else if (settimaneTrovate) {
+    tipo = "settimanale";
+    ogni = leggiNumero(settimaneTrovate);
+  } else if (
+    giorni.length > 0 ||
+    /ogni\s+settimana\b|settimanal/.test(testo)
+  ) {
+    tipo = "settimanale";
+  } else if (mesiTrovati) {
+    tipo = "mensile";
+    ogni = leggiNumero(mesiTrovati);
+  } else if (/ogni\s+mese\b|mensil/.test(testo)) {
+    tipo = "mensile";
+  } else {
+    tipo = "settimanale";
+  }
+
+  if (tipo === "settimanale" && giorni.length === 0) {
+    const giornoInizio = giornoSettimanaDaDataIso(data);
+
+    if (giornoInizio !== null) giorni = [giornoInizio];
+  }
+
+  if (tipo === "settimanale" && giorni.length === 0) {
+    return [];
+  }
+
+  const dataGrezza =
+    "(\\d{1,2}\\/\\d{1,2}\\/\\d{4}|\\d{4}-\\d{2}-\\d{2})";
+  const fineTrovata = new RegExp(
+    `(?:fino\\s+al|fino\\s+a|sino\\s+al|sino\\s+a|fino\\s+all['’]?)\\s*(?:il\\s+)?${dataGrezza}`
+  ).exec(testo);
+  const intervalloDate = new RegExp(
+    `(?:^|\\s)dal\\s+${dataGrezza}\\s+al\\s+${dataGrezza}`
+  ).exec(testo);
+  let fine = "";
+  const dataFineGrezza =
+    fineTrovata?.[1] || intervalloDate?.[2] || "";
+
+  if (dataFineGrezza) {
+    const dataFine = dataIsoDaFoglio(dataFineGrezza);
+
+    if (dataFine && dataFine >= data) fine = dataFine;
+  }
+
+  const volteTrovate = /(?:per\s+|solo\s+)?(\d{1,3})\s+volte\b/.exec(
+    testo
+  );
+  const volte = volteTrovate
+    ? Math.min(999, Math.max(1, Number(volteTrovate[1]) || 0))
+    : 0;
+
+  return [
+    {
+      tipo,
+      ogni,
+      giorni: tipo === "settimanale" ? giorni : [],
+      fine,
+      volte
+    }
+  ];
+}
+
 function descrizioneDaFoglio({ genere, prezzo, tessera }) {
   const conPunto = (valore) => {
-    const testo = String(valore || "").replace(/\s+/g, " ").trim();
+    const testo = pulisciEtichetteRicorrenza(valore);
 
     if (!testo) return "";
     if (/[.!?]$/.test(testo)) {
@@ -16847,11 +17067,11 @@ function descrizioneDaFoglio({ genere, prezzo, tessera }) {
 
     return `${testo.charAt(0).toUpperCase() + testo.slice(1)}.`;
   };
-  const parti = [];
-
-  if (genere) parti.push(conPunto(genere));
-  if (prezzo) parti.push(conPunto(`Prezzo: ${prezzo}`));
-  if (tessera) parti.push(conPunto(`Tessera: ${tessera}`));
+  const parti = [
+    conPunto(genere),
+    conPunto(prezzo ? `Prezzo: ${prezzo}` : ""),
+    conPunto(tessera ? `Tessera: ${tessera}` : "")
+  ].filter(Boolean);
 
   return parti.join(" ").slice(0, 600);
 }
@@ -16893,10 +17113,12 @@ function leggiEventiDaFoglio(testo) {
         titolo: indiceTitolo,
         genere: trova("genere"),
         categoria: trova("categoria"),
+        ricorrenza: trova("ricorrenza"),
         orario: trova("data e orario"),
         prezzo: trova("prezzo"),
         tessera: trova("tessera"),
-        fonte: trova("fonte")
+        fonte: trova("fonte"),
+        link: trova("link")
       };
       continue;
     }
@@ -16906,10 +17128,13 @@ function leggiEventiDaFoglio(testo) {
     const valore = (indice) =>
       indice >= 0 ? celle[indice] || "" : "";
     const data = dataIsoDaFoglio(valore(colonne.data));
-    const titolo = valore(colonne.titolo)
+    const titoloGrezzo = valore(colonne.titolo)
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 120);
+    const titolo =
+      pulisciEtichetteRicorrenza(titoloGrezzo).slice(0, 120) ||
+      titoloGrezzo;
 
     if (!data || !titolo) continue;
 
@@ -16923,7 +17148,8 @@ function leggiEventiDaFoglio(testo) {
 
     if (!luogo) continue;
 
-    const { ora, oraFine } = orariDaFoglio(valore(colonne.orario));
+    const orarioTesto = valore(colonne.orario);
+    const { ora, oraFine } = orariDaFoglio(orarioTesto);
     const categorie = valore(colonne.categoria)
       .split(",")
       .map((nome) => nome.trim())
@@ -16938,6 +17164,13 @@ function leggiEventiDaFoglio(testo) {
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 200);
+    const ripetizioni = regoleRicorrenzaDaFoglio({
+      ricorrenza: valore(colonne.ricorrenza),
+      data,
+      orario: orarioTesto,
+      titolo: titoloGrezzo,
+      genere: valore(colonne.genere)
+    });
 
     eventi.push({
       titolo,
@@ -16949,7 +17182,7 @@ function leggiEventiDaFoglio(testo) {
       categorie,
       descrizione,
       fonte,
-      ripetizioni: []
+      ripetizioni
     });
   }
 
